@@ -17,6 +17,8 @@ events, the request log and traces are stored under it
 | 502 `upstream_error` / 504 `upstream_timeout` | The upstream failed after retries and fallbacks. | **Test now** on the upstream and the model; `lumewarp_upstream_errors_total`. |
 | 502 `upstream_auth_failed` | The upstream's WASM auth plugin failed, timed out or returned a refused header. | `lumewarp_upstream_auth_total{upstream,result}` and the `upstream_auth` span; the plugin's secrets (`LUMEWARP_PLUGIN_SECRET_*`) and whether every gateway loaded it. |
 | 503 `not_ready` | The gateway has no snapshot. | See below. |
+| 503 `upstream_credential_missing` | Every upstream that could serve the call (or the MCP server or A2A agent) lacks its credential on this gateway. | The upstream's or target's **Credential missing** badge and the gateway's warnings on the Gateways page; set the environment variable named by `api_key_ref` or `secret_ref` on every gateway of the zone ([behaviour](./gateway.md#a-missing-credential-degrades-one-upstream)). |
+| A response stops mid-stream | The upstream sent no frame for longer than the stream idle timeout. | The request log's `stream_idle_timeout` error code and `lumewarp_upstream_errors_total{kind="stream"}`; the upstream's health, or raise `server.stream_idle_timeout_ms`. |
 | MCP or A2A answers 503 | `LUMEWARP_GATEWAY_ID_KEY` (and, for A2A, `LUMEWARP_GATEWAY_PUBLIC_URL`) is not set on the gateway. | The gateway's environment. |
 
 ## A gateway is not ready
@@ -73,6 +75,13 @@ admin listener answers 503 until then.
 ## Usage is missing
 
 - Usage arrives about a second after a request. A gateway that cannot reach the control
-  plane queues up to 100,000 events in memory and drops the rest
-  (`lumewarp_usage_events_dropped_total`); a gateway restart loses what was queued.
+  plane keeps the events in its disk spool and sends them when reporting works again, so a
+  backlog (`lumewarp_usage_spool_bytes`) is delayed usage, not lost usage. Events are lost only when
+  the spool is full (`lumewarp_usage_spool_dropped_total{reason="full"}`; raise
+  `--usage-spool-max-bytes` and the volume), when the state directory is not persistent and
+  the pod was replaced, or in the last ~100 ms before a crash
+  ([Usage spool](./gateway.md#usage-spool)).
+- Events older than `LUMEWARP_USAGE_RETENTION_DAYS` are discarded on arrival
+  (`lumewarp_cp_usage_partitions_late_events_dropped_total`); the Requests page only has what
+  retention keeps, while the Usage page keeps its hourly totals.
 - MCP and A2A requests are recorded but have no tokens or cost.

@@ -160,6 +160,7 @@ status banner reads the firing alerts themselves, so grouping does not change wh
 | `LumewarpUpstreamCircuitOpen` | `down` | `model` |
 | `LumewarpModelUnhealthy` | `down` | `model` |
 | `LumewarpUpstreamUnhealthy` | `down` | `upstream` |
+| `LumewarpCredentialMissing` | `down` | `upstream` (an MCP server or A2A agent has `kind` and `target` instead, which match nothing, so that alert is for administrators) |
 | `LumewarpGatewayHigh5xxRatio` | `degraded` | `requested` |
 | `LumewarpTTFTHigh` | `congested` | `requested` |
 | `LumewarpVLLMQueueHigh` | `congested` | `model` |
@@ -173,7 +174,7 @@ exist while the target is down.
 
 ::: warning Roll the gateways out first
 The joined alerts need `lumewarp_gateway_info`. A gateway that does not export it yet
-produces no zone, and for these seven alerts no alert at all. Upgrade the gateways before
+produces no zone, and for these eight alerts no alert at all. Upgrade the gateways before
 the rules. A standalone gateway has no zone, so its `zone` label is empty and its alerts apply
 to every zone.
 :::

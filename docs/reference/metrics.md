@@ -41,7 +41,14 @@ the whole process, so counters are never reset by a config change.
 | `lumewarp_config_apply_failures_total` | Counter | `code` (`base_mismatch`, `invalid_config`, `unsupported_feature`, `persist_failed`, `unspecified`) |
 | `lumewarp_config_stream_connected` | Gauge | None; `1` while connected to the control plane. |
 | `lumewarp_usage_events_dropped_total` / `_reported_total` / `_failed_total` | Counter | None |
-| `lumewarp_usage_queue_depth` | Gauge | None; events waiting to be reported. |
+| `lumewarp_usage_queue_depth` | Gauge | None; events in the memory queue that the spool writer has not taken yet. |
+| `lumewarp_usage_spool_bytes` | Gauge | None; bytes the usage spool holds on disk (up to one 64 MiB segment is normal even when everything is delivered). |
+| `lumewarp_usage_spool_segments` | Gauge | None; segment files of the spool. |
+| `lumewarp_usage_spool_dropped_total` | Counter | `reason` (`full`: size cap or full disk; `corrupt`: a damaged frame or tail; `rejected`: a batch the control plane refused as invalid). |
+| `lumewarp_upstream_credential_missing` | Gauge | `upstream`; `1` while the gateway has no credential for the upstream and excludes it from routing, `0` otherwise. One series per configured upstream, rewritten at every config swap. |
+| `lumewarp_target_credential_missing` | Gauge | `kind` (`mcp`, `a2a`), `target`; `1` while an MCP server or A2A agent has no resolvable credential. |
+| `lumewarp_budget_guard_rejections_total` | Counter | `scope_kind` (`org`, `team`, `member`, `service_account`, `other`); requests the local budget guard refused with 429 `insufficient_quota`. |
+| `lumewarp_budget_guard_scopes` | Gauge | None; budget scopes this gateway tracks, refreshed once a second. |
 | `lumewarp_usage_capture_total` | Counter | `state` (`unspecified`, `reported`, `missing`, `partial`, `invalid`); metering gaps. |
 | `lumewarp_tokens_total` | Counter | `requested`, `team`, `direction` (`input`/`output`) |
 | `lumewarp_spend_total` | Counter | `team`; USD. |
@@ -50,6 +57,7 @@ the whole process, so counters are never reset by a config change.
 | `lumewarp_shared_limits_fallback` | Gauge | None; `1` while the gateway counts limits per gateway because Redis is unreachable. |
 | `lumewarp_shared_limits_last_sync_age_seconds` | Gauge | None; seconds since the last successful sync. |
 | `lumewarp_shared_limits_scopes` | Gauge | None; scopes in the last sync. |
+| `lumewarp_shared_limits_budget_scopes` | Gauge | None; budget scopes whose spend was shared in the last budget sync. Budget sync failures count in `lumewarp_shared_limits_sync_errors_total`. |
 
 The `lumewarp_shared_limits_*` series exist only when
 `--shared-limits-redis-url` is set and carry no scope or key labels. The same
@@ -57,7 +65,7 @@ URL, namespace and interval carry the session-affinity override exchange;
 `lumewarp_session_affinity_sync_errors_total` exists only then too. The
 config-stream
 series move in control-plane mode; `lumewarp_config_info` is
-set only in standalone mode. Usage event counters and queue depth move in
+set only in standalone mode. Usage event counters, queue depth, the spool and budget-guard series move in
 control-plane mode. Token and spend series move in both modes whenever the
 upstream reports usage; control-plane mode forces stream usage where the
 upstream supports it.
@@ -104,7 +112,9 @@ Label semantics:
   or dropped before routing completes is not observed.
 - `kind` is `connect`, `protocol` (other upstream request failures), `timeout`
   (response headers), or `stream` (upstream body failure, including non-stream
-  response bodies). A truncated 200 response increments `kind="stream"` while
+  response bodies, and an upstream body that stayed silent longer than the
+  [stream idle timeout](../operations/gateway.md#stream-idle-timeout), which also records the
+  usage `error_code` `stream_idle_timeout`). A truncated 200 response increments `kind="stream"` while
   its request counter still records 200.
 - `upstream` in `lumewarp_upstream_auth_total` is the configured upstream name;
   `result` is the auth decision class. The matching `upstream_auth` span carries
@@ -168,6 +178,11 @@ these names.
 | `lumewarp_cp_api_mcp_tool_calls_total` | counter | `toolset` = `me` \| `keys` \| `usage` \| `incidents` \| `tenancy` \| `other`, `kind` = `read` \| `write` \| `other`, `outcome` = `ok` \| `rest_error` \| `refused` \| `invalid` \| `error` \| `unknown` | MCP `tools/call`, by toolset and read/write kind; a tool name outside the table is `other`/`other`/`unknown`. |
 | `lumewarp_cp_a2a_agent_cards_total` | counter | `result` = `stored` \| `discarded` | A2A agent cards recorded from gateway reports. |
 | `lumewarp_cp_usage_events_ingested_total` | counter | | Events accepted by a committed `UsageService.Report` (an identical replay is accepted again but not re-costed). |
+| `lumewarp_cp_usage_partitions` | gauge | | Daily `usage_events` partitions that exist, refreshed by every maintenance pass. |
+| `lumewarp_cp_usage_partitions_created_total` | counter | | Partitions created at startup, by the daily pass or on demand for a late event. |
+| `lumewarp_cp_usage_partitions_dropped_total` | counter | | Partitions dropped by retention (`LUMEWARP_USAGE_RETENTION_DAYS`). |
+| `lumewarp_cp_usage_partitions_errors_total` | counter | `operation` = `startup` \| `maintain` | Failed maintenance passes; the daily pass retries. |
+| `lumewarp_cp_usage_partitions_late_events_dropped_total` | counter | | Events older than retention, discarded instead of stored. |
 | `lumewarp_cp_usage_events_skipped_total` | counter | `reason` = `invalid_event` \| `request_id_conflict` \| `key_mismatch` | Events skipped by per-event validation of a committed report: malformed fields; a request id reused with different data in the batch or vs. a stored event; unknown key or key not in the event's team. Batch-level rejections (`INVALID_ARGUMENT`) count nothing. |
 | `lumewarp_cp_authz_checks_total` | counter | `backend`, `decision` = `allow` \| `deny` \| `error` | Every `Authorizer.check` and every item of `Authorizer.batch_check` (native batch failures count one `error` per item). `backend` is `LUMEWARP_AUTHZ_BACKEND`. |
 | `lumewarp_cp_keys_suspended_total` | counter | `reason` = `owner_removed` \| `owner_deactivated` \| `admin` \| `owner` | Keys moved from active to suspended: key reconciler and member removal (`owner_removed`), user deactivation (`owner_deactivated`), `PATCH /keys/{id}` (`admin`/`owner`). |

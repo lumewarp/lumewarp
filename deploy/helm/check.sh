@@ -216,6 +216,23 @@ refute "external redis: no Valkey image" 'valkey/valkey' "$whole"
 refute "external redis: no chart-created valkey Secret" '^  password: "' "$whole"
 refute "external redis: no requirepass anywhere" 'requirepass' "$whole"
 
+# --- usage spool, retention and idle timeout --------------------------------------------
+render defaults-spool
+refute "defaults: no spool limit variable" 'LUMEWARP_USAGE_SPOOL_MAX_BYTES' "$(cat "$file")"
+refute "defaults: no retention variable" 'LUMEWARP_USAGE_RETENTION_DAYS' "$(cat "$file")"
+expect "defaults: stream idle timeout in the gateway config" 'stream_idle_timeout_ms: 300000' "$(doc gateway-configmap.yaml)"
+
+render spool --set gateway.usageSpool.maxBytes=2147483648 \
+  --set gateway.persistence.emptyDirSizeLimit=3Gi --set controlPlane.usageRetentionDays=90 \
+  --set gateway.server.streamIdleTimeoutMs=0
+expect "spool: max bytes on the gateway" '^              value: "2147483648"$' "$(doc gateway-deployment.yaml)"
+expect "spool: emptyDir size limit" '^            sizeLimit: "3Gi"$' "$(doc gateway-deployment.yaml)"
+expect "retention: days on the control plane" '^              value: "90"$' "$(doc control-plane-deployment.yaml)"
+expect "idle timeout: disabled in the gateway config" 'stream_idle_timeout_ms: 0' "$(doc gateway-configmap.yaml)"
+
+reject spool-max-bytes-type 'usageSpool.maxBytes must be a non-negative integer' --set gateway.usageSpool.maxBytes=lots
+reject retention-type 'usageRetentionDays must be a non-negative integer' --set controlPlane.usageRetentionDays=-1
+
 # --- disruption budget -------------------------------------------------------------------
 render pdb --set gateway.replicaCount=3 --set gateway.podDisruptionBudget.enabled=true
 pdb="$(doc gateway-poddisruptionbudget.yaml)"

@@ -117,6 +117,8 @@ controlPlane:
   nodeSelector: {}
   tolerations: []
   affinity: {}
+  # Usage retention (LUMEWARP_USAGE_RETENTION_DAYS): the current UTC day plus this many previous days of per-request usage events are kept, older daily partitions are dropped; the hourly rollup behind /usage stays. 0 or empty = keep everything.
+  usageRetentionDays: ""
   # Extra container env entries (an `http` authz backend's settings, LUMEWARP_OIDC_SCOPES, ...).
   extraEnv: []
   # Readiness drains background services; uvicorn allows about 10 s of graceful shutdown.
@@ -148,14 +150,22 @@ gateway:
     shutdownGraceMs: 25000
     headerReadTimeoutMs: 30000
     bodyReadTimeoutMs: 30000
+    # Longest gap between two frames of an upstream response body (LLM stream, MCP, A2A) before the response is aborted; 0 disables. Gateway-local.
+    streamIdleTimeoutMs: 300000
   # Off = a Deployment with an emptyDir state directory (a new pod is unready until the control plane sends a snapshot).
   # On = a StatefulSet with one ReadWriteOnce claim per pod, so a restarted pod serves its cached snapshot at once.
   persistence:
     enabled: false
+    # emptyDir only: cap on the state directory (snapshot, usage spool, budget ledger); exceeding it evicts the pod, so keep it above usageSpool.maxBytes. Empty = no cap.
+    emptyDirSizeLimit: ""
     # Fixed once the StatefulSet exists; changing size, storageClass or annotations needs the StatefulSet deleted with --cascade=orphan.
     size: 1Gi
     storageClass: ""
     annotations: {}
+  # Disk spool of usage events under the state directory (<state dir>/usage-spool): events survive a gateway restart and a control-plane outage. Needs a persistent state directory to survive a pod being rescheduled (persistence.enabled); the claim must hold at least maxBytes plus the snapshot and the budget ledger.
+  usageSpool:
+    # Bytes after which the newest events are dropped (LUMEWARP_USAGE_SPOOL_MAX_BYTES); 0 = unlimited; empty = the gateway default (1 GiB).
+    maxBytes: ""
   # WASM plugins (router strategies, upstream auth, A2A middleware): `.wasm` files read once at startup, so a replaced file needs a pod restart.
   plugins:
     # Existing volume source rendered as is (mounted at /etc/lumewarp/plugins with router/, auth/ and a2a-middleware/ below it, all three must exist); empty = no plugins.

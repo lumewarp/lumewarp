@@ -48,12 +48,42 @@
 //! ledger is ignored (counting restarts from zero). Standalone mode has no
 //! budget scopes and no ledger.
 //!
-//! # For a cross-gateway sync
+//! # Sharing between gateways
 //!
-//! [`Scope::cum`] is the local counter, [`Scope::id`] its name, and
-//! [`Guard::scopes`] lists them; a sync task can publish `cum - baseline`
-//! per scope and fold the other gateways' spend into a second atomic that
-//! [`BudgetRef::exceeded`] adds.
+//! Without Redis every gateway of a zone counts for itself, so N gateways can
+//! together spend up to N times the remaining budget (the same "N x"
+//! fallback as rpm). With `--shared-limits-redis-url` the shared-limits sync
+//! task (`shared_limits`, never the request path) also exchanges budget spend,
+//! every [`SYNC_MIN_MS`] at the earliest:
+//!
+//! * Each gateway publishes, per referenced scope whose window is open, its
+//!   absolute `cum` and a thinned `(time, cum)` history ([`PUBLISHED_SAMPLES`]
+//!   samples) as one field of the hash `{lw:<ns>}:b:<window_end>:<scope>`;
+//!   `window_end` is the budget window's end, so each UTC month has its own
+//!   hash and the old one expires (TTL: window end plus three days). The field
+//!   name is the ledger's *lineage* id: a random id stored in the ledger, so a
+//!   restart that restores the ledger overwrites its own field (the other
+//!   gateways and this gateway's own `remote` never see the same spend twice),
+//!   while a lost ledger starts a new lineage whose predecessor's field stays
+//!   behind (its spend is counted by the others, and by the restarted gateway
+//!   itself as "remote": an over-count, never an under-count).
+//! * The sync reads every other field of the hash. For one field and one
+//!   cutoff (`as_of - REPORT_LAG_MS`, the same cutoff the local baseline
+//!   uses), the other gateway's spend since the cutoff is `latest - cum_at(cutoff)`
+//!   with `cum_at` the last published sample at or before the cutoff (the first
+//!   sample if none): spend that the other gateway completed before the cutoff
+//!   is inside the control plane's `remaining` already and is not counted.
+//!   Floor lookup and the lag margin can only over-count.
+//! * The result is stored in an `AtomicI64` interned per `(scope, cutoff)`
+//!   and held by the [`BudgetRef`] (so a routing table keeps the remote value
+//!   that matches its own baseline; a refused snapshot leaves nothing but an
+//!   entry that the next sync sweeps). The check is
+//!   `cum - baseline + remote >= remaining`.
+//! * Own spend is never counted twice: a gateway's own lineage field is
+//!   skipped when reading. Redis down for [`crate::shared_limits`]'s fallback
+//!   delay clears every `remote` (per-gateway counting, N x). Spend completed
+//!   by other gateways within one sync interval is not visible yet, so a zone
+//!   can overshoot by about (gateways - 1) x (spend per interval).
 
 use std::{
     collections::HashMap,
@@ -80,7 +110,18 @@ const PERSISTED_SAMPLES: usize = 32;
 const RETAIN_MS: i64 = 40 * 24 * 3_600_000;
 /// An unreferenced scope is forgotten after this long.
 const UNUSED_GRACE_MS: i64 = 10 * 60_000;
-const MAGIC: &[u8; 8] = b"LWBGL001";
+/// The previous ledger format (no lineage), still readable.
+const MAGIC_V1: &[u8; 8] = b"LWBGL001";
+const MAGIC: &[u8; 8] = b"LWBGL002";
+/// Shortest interval between two budget syncs with Redis.
+pub const SYNC_MIN_MS: u64 = 250;
+/// Samples published per scope.
+const PUBLISHED_SAMPLES: usize = 16;
+/// A scope unchanged for this long is republished anyway (heals a Redis that
+/// lost its data).
+const REPUBLISH_MS: i64 = 60_000;
+/// The hash outlives its window by this much.
+const TTL_GRACE_MS: i64 = 3 * 86_400_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Sample {
@@ -97,6 +138,69 @@ pub struct Scope {
     samples: Mutex<Vec<Sample>>,
     /// Last time a compile referenced the scope.
     touched: AtomicI64,
+    /// End of the latest bound budget window; names the shared hash.
+    window_end: AtomicI64,
+    shared: Mutex<Shared>,
+}
+
+/// What the cross-gateway sync knows about a scope.
+#[derive(Default)]
+struct Shared {
+    /// The other gateways' last published fields.
+    fields: Vec<RemoteField>,
+    /// Others' spend since a cutoff, one cell per cutoff in use.
+    remotes: Vec<(i64, Arc<AtomicI64>)>,
+    /// `cum` last written to Redis and when.
+    published: i64,
+    published_at: i64,
+    /// The newest history sample the published value carried; a newer one is
+    /// republished even when `cum` did not move, or the others would look up
+    /// their cutoff in a stale history.
+    published_sample: Option<Sample>,
+}
+
+/// One other gateway's published spend.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoteField {
+    latest: i64,
+    samples: Vec<Sample>,
+}
+
+impl RemoteField {
+    /// Parses `latest;ts:cum,ts:cum`; `None` for anything else.
+    fn parse(value: &str) -> Option<Self> {
+        let (latest, rest) = value.split_once(';')?;
+        let mut samples = Vec::new();
+        for pair in rest.split(',').filter(|p| !p.is_empty()) {
+            let (ts, cum) = pair.split_once(':')?;
+            samples.push(Sample {
+                ts: ts.parse().ok()?,
+                cum: cum.parse().ok()?,
+            });
+        }
+        samples.sort_by_key(|s| s.ts);
+        Some(Self {
+            latest: latest.parse::<i64>().ok()?.max(0),
+            samples,
+        })
+    }
+
+    /// Spend since `cutoff`: `latest` minus the last sample at or before it
+    /// (the first sample when the history starts later).
+    fn since(&self, cutoff: i64) -> i64 {
+        let at = self.samples.partition_point(|s| s.ts <= cutoff);
+        let base = match at {
+            0 => self.samples.first().map_or(0, |s| s.cum),
+            n => self.samples[n - 1].cum,
+        };
+        (self.latest - base).max(0)
+    }
+}
+
+fn remote_since(fields: &[RemoteField], cutoff: i64) -> i64 {
+    fields
+        .iter()
+        .fold(0i64, |sum, f| sum.saturating_add(f.since(cutoff)))
 }
 
 impl Scope {
@@ -106,19 +210,51 @@ impl Scope {
             cum: AtomicI64::new(cum),
             samples: Mutex::new(samples),
             touched: AtomicI64::new(now),
+            window_end: AtomicI64::new(0),
+            shared: Mutex::new(Shared {
+                published: -1,
+                ..Shared::default()
+            }),
         }
     }
 
-    #[allow(dead_code)] // for the cross-gateway sync
-    pub fn id(&self) -> &str {
-        &self.id
-    }
-
-    /// Everything charged to this scope by this process (and its predecessors
-    /// through the ledger).
-    #[allow(dead_code)] // for the cross-gateway sync
+    #[cfg(test)]
     pub fn cum(&self) -> i64 {
         self.cum.load(Ordering::Relaxed)
+    }
+
+    fn shared(&self) -> std::sync::MutexGuard<'_, Shared> {
+        self.shared.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The cell holding the other gateways' spend since `cutoff`, created
+    /// from what the last sync read.
+    fn remote_for(&self, cutoff: i64) -> Arc<AtomicI64> {
+        let mut shared = self.shared();
+        shared
+            .remotes
+            .retain(|(_, cell)| Arc::strong_count(cell) > 1);
+        if let Some((_, cell)) = shared.remotes.iter().find(|(c, _)| *c == cutoff) {
+            return cell.clone();
+        }
+        let cell = Arc::new(AtomicI64::new(remote_since(&shared.fields, cutoff)));
+        shared.remotes.push((cutoff, cell.clone()));
+        cell
+    }
+
+    fn apply_remote(&self, fields: Vec<RemoteField>) {
+        let mut shared = self.shared();
+        shared
+            .remotes
+            .retain(|(_, cell)| Arc::strong_count(cell) > 1);
+        for (cutoff, cell) in &shared.remotes {
+            cell.store(remote_since(&fields, *cutoff), Ordering::Relaxed);
+        }
+        shared.fields = fields;
+    }
+
+    fn clear_remote(&self) {
+        self.apply_remote(Vec::new());
     }
 
     fn samples(&self) -> std::sync::MutexGuard<'_, Vec<Sample>> {
@@ -173,6 +309,8 @@ pub struct BudgetRef {
     window_end_ms: i64,
     /// `cum` at the snapshot's cutoff.
     baseline: i64,
+    /// The other gateways' spend since the same cutoff (0 without Redis).
+    remote: Arc<AtomicI64>,
     kind: &'static str,
 }
 
@@ -186,7 +324,9 @@ impl BudgetRef {
     #[inline]
     fn exceeded(&self, now: i64) -> bool {
         now < self.window_end_ms
-            && self.scope.cum.load(Ordering::Relaxed) - self.baseline >= self.remaining
+            && self.scope.cum.load(Ordering::Relaxed) - self.baseline
+                + self.remote.load(Ordering::Relaxed)
+                >= self.remaining
     }
 }
 
@@ -225,6 +365,44 @@ fn kind_of(id: &str) -> &'static str {
 pub struct Guard {
     scopes: Mutex<HashMap<Arc<str>, Arc<Scope>>>,
     last_fingerprint: Mutex<u64>,
+    /// The field this process publishes under; restored from the ledger.
+    lineage: Mutex<Arc<str>>,
+}
+
+/// One scope's write and read for a sync.
+#[derive(Clone, Debug)]
+pub struct Publish {
+    pub id: Arc<str>,
+    pub window_end_ms: i64,
+    /// TTL to set on the hash when writing.
+    pub ttl_ms: i64,
+    /// False: only read the other gateways.
+    pub write: bool,
+    /// `latest;ts:cum,...`, the field value.
+    pub value: String,
+    cum: i64,
+    last_sample: Option<Sample>,
+}
+
+impl Publish {
+    #[cfg(test)]
+    pub fn for_test(id: &str, window_end_ms: i64, write: bool, value: &str) -> Self {
+        Self {
+            id: id.into(),
+            window_end_ms,
+            ttl_ms: window_end_ms - clock::unix_ms() + TTL_GRACE_MS,
+            write,
+            value: value.into(),
+            cum: 0,
+            last_sample: None,
+        }
+    }
+}
+
+/// The other gateways' raw fields of one scope: `(field, value)` pairs.
+pub struct View {
+    pub id: Arc<str>,
+    pub fields: Vec<(String, String)>,
 }
 
 impl Guard {
@@ -232,6 +410,95 @@ impl Guard {
         Self {
             scopes: Mutex::new(HashMap::new()),
             last_fingerprint: Mutex::new(0),
+            lineage: Mutex::new(uuid::Uuid::now_v7().simple().to_string().into()),
+        }
+    }
+
+    /// The field this process publishes its spend under.
+    pub fn lineage(&self) -> Arc<str> {
+        self.lineage
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// The scopes a sync covers: referenced by a routing table, window open.
+    /// A scope is written when its spend changed (or on a slow refresh) and
+    /// never before it has spent anything.
+    pub fn pending_sync(&self, now: i64) -> Vec<Publish> {
+        self.scopes()
+            .into_iter()
+            .filter_map(|scope| {
+                let window_end = scope.window_end.load(Ordering::Relaxed);
+                // The map and this clone; anything more is a routing table.
+                if Arc::strong_count(&scope) <= 2 || window_end <= now {
+                    return None;
+                }
+                let cum = scope.cum.load(Ordering::Relaxed);
+                let samples = scope.samples().clone();
+                let last_sample = samples.last().copied();
+                let shared = scope.shared();
+                let write = cum > 0
+                    && (cum != shared.published
+                        || last_sample != shared.published_sample
+                        || now - shared.published_at >= REPUBLISH_MS);
+                drop(shared);
+                let value = if write {
+                    let samples = thin(&samples, PUBLISHED_SAMPLES);
+                    let list: Vec<String> = samples
+                        .iter()
+                        .map(|s| format!("{}:{}", s.ts, s.cum))
+                        .collect();
+                    format!("{cum};{}", list.join(","))
+                } else {
+                    String::new()
+                };
+                Some(Publish {
+                    id: scope.id.clone(),
+                    window_end_ms: window_end,
+                    ttl_ms: window_end - now + TTL_GRACE_MS,
+                    write,
+                    value,
+                    cum,
+                    last_sample,
+                })
+            })
+            .collect()
+    }
+
+    /// Records that a batch reached Redis.
+    pub fn mark_published(&self, batch: &[Publish], now: i64) {
+        let map = self.map();
+        for item in batch.iter().filter(|p| p.write) {
+            if let Some(scope) = map.get(&item.id) {
+                let mut shared = scope.shared();
+                shared.published = item.cum;
+                shared.published_at = now;
+                shared.published_sample = item.last_sample;
+            }
+        }
+    }
+
+    /// Folds the other gateways' fields into every scope of the batch.
+    pub fn apply_views(&self, views: &[View]) {
+        let map = self.map();
+        for view in views {
+            if let Some(scope) = map.get(&view.id) {
+                let fields = view
+                    .fields
+                    .iter()
+                    .filter_map(|(_, value)| RemoteField::parse(value))
+                    .collect();
+                scope.apply_remote(fields);
+            }
+        }
+    }
+
+    /// Drops everything learned from other gateways (Redis unreachable): each
+    /// gateway counts for itself again.
+    pub fn clear_remote(&self) {
+        for scope in self.scopes() {
+            scope.clear_remote();
         }
     }
 
@@ -261,8 +528,13 @@ impl Guard {
     /// snapshot that is later refused changes nothing.
     pub fn bind(&self, scope: &BudgetScope, as_of_unix_ms: i64) -> BudgetRef {
         let counter = self.scope(&scope.id, clock::unix_ms());
+        let cutoff = as_of_unix_ms.saturating_sub(REPORT_LAG_MS);
+        counter
+            .window_end
+            .fetch_max(scope.window_end_unix_ms, Ordering::Relaxed);
         BudgetRef {
-            baseline: counter.cum_at(as_of_unix_ms.saturating_sub(REPORT_LAG_MS)),
+            baseline: counter.cum_at(cutoff),
+            remote: counter.remote_for(cutoff),
             scope: counter,
             remaining: scope.remaining_nano_usd.max(0),
             window_end_ms: scope.window_end_unix_ms,
@@ -271,7 +543,6 @@ impl Guard {
     }
 
     /// Every tracked scope.
-    #[allow(dead_code)] // for the cross-gateway sync
     pub fn scopes(&self) -> Vec<Arc<Scope>> {
         self.map().values().cloned().collect()
     }
@@ -301,6 +572,9 @@ impl Guard {
         let scopes = self.scopes();
         let mut out = Vec::with_capacity(16 + scopes.len() * 64);
         out.extend_from_slice(MAGIC);
+        let lineage = self.lineage();
+        out.extend_from_slice(&(lineage.len() as u16).to_le_bytes());
+        out.extend_from_slice(lineage.as_bytes());
         out.extend_from_slice(&(scopes.len() as u32).to_le_bytes());
         for scope in scopes {
             let id = scope.id.as_bytes();
@@ -321,7 +595,10 @@ impl Guard {
 
     /// Loads ledger bytes into an empty guard. A corrupt ledger loads nothing.
     pub fn restore(&self, bytes: &[u8], now: i64) -> Result<usize, &'static str> {
-        let loaded = decode(bytes)?;
+        let (lineage, loaded) = decode(bytes)?;
+        if let Some(lineage) = lineage {
+            *self.lineage.lock().unwrap_or_else(|e| e.into_inner()) = lineage.into();
+        }
         let mut map = self.map();
         let count = loaded.len();
         for (id, cum, mut samples) in loaded {
@@ -379,7 +656,7 @@ fn thin(samples: &[Sample], max: usize) -> Vec<Sample> {
 
 type Loaded = (String, i64, Vec<Sample>);
 
-fn decode(bytes: &[u8]) -> Result<Vec<Loaded>, &'static str> {
+fn decode(bytes: &[u8]) -> Result<(Option<String>, Vec<Loaded>), &'static str> {
     let (body, crc) = bytes
         .split_last_chunk::<4>()
         .map(|(body, crc)| (body, u32::from_le_bytes(*crc)))
@@ -387,7 +664,13 @@ fn decode(bytes: &[u8]) -> Result<Vec<Loaded>, &'static str> {
     if crc32(body) != crc {
         return Err("checksum mismatch");
     }
-    let mut cursor = body.strip_prefix(MAGIC.as_slice()).ok_or("bad magic")?;
+    let (mut cursor, v2) = match body.strip_prefix(MAGIC.as_slice()) {
+        Some(rest) => (rest, true),
+        None => (
+            body.strip_prefix(MAGIC_V1.as_slice()).ok_or("bad magic")?,
+            false,
+        ),
+    };
     fn take<'a>(cursor: &mut &'a [u8], n: usize) -> Result<&'a [u8], &'static str> {
         if cursor.len() < n {
             return Err("truncated");
@@ -401,6 +684,14 @@ fn decode(bytes: &[u8]) -> Result<Vec<Loaded>, &'static str> {
             take(cursor, 8)?.try_into().expect("8 bytes"),
         ))
     }
+    let lineage = if v2 {
+        let len = u16::from_le_bytes(take(&mut cursor, 2)?.try_into().expect("2 bytes"));
+        let name =
+            std::str::from_utf8(take(&mut cursor, usize::from(len))?).map_err(|_| "bad lineage")?;
+        (!name.is_empty()).then(|| name.to_owned())
+    } else {
+        None
+    };
     let count = u32::from_le_bytes(take(&mut cursor, 4)?.try_into().expect("4 bytes"));
     let mut out = Vec::new();
     for _ in 0..count {
@@ -425,7 +716,7 @@ fn decode(bytes: &[u8]) -> Result<Vec<Loaded>, &'static str> {
     if !cursor.is_empty() {
         return Err("trailing bytes");
     }
-    Ok(out)
+    Ok((lineage, out))
 }
 
 /// The ledger task: every second samples the scopes, publishes the gauge and
@@ -726,5 +1017,140 @@ mod tests {
         assert_eq!(kind_of("member:1"), "member");
         assert_eq!(kind_of("sa:1"), "service_account");
         assert_eq!(kind_of("key:1"), "other");
+    }
+
+    fn field(latest: i64, samples: &[(i64, i64)]) -> RemoteField {
+        RemoteField {
+            latest,
+            samples: samples
+                .iter()
+                .map(|&(ts, cum)| Sample { ts, cum })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn remote_fields_round_trip_and_reject_garbage() {
+        let f = RemoteField::parse("900;1000:0,2000:400,3000:900").unwrap();
+        assert_eq!(f, field(900, &[(1000, 0), (2000, 400), (3000, 900)]));
+        assert!(RemoteField::parse("nonsense").is_none());
+        assert!(RemoteField::parse("5;x:y").is_none());
+        assert_eq!(RemoteField::parse("7;").unwrap(), field(7, &[]));
+    }
+
+    #[test]
+    fn remote_spend_counts_only_what_followed_the_cutoff() {
+        let f = field(900, &[(1000, 0), (2000, 400), (3000, 900)]);
+        // Before the first sample: everything the history knows.
+        assert_eq!(f.since(500), 900);
+        // Floor lookup: the sample at or before the cutoff is the base, so
+        // spend inside the sample interval over-counts, never under-counts.
+        assert_eq!(f.since(2000), 500);
+        assert_eq!(f.since(2999), 500);
+        assert_eq!(f.since(3000), 0);
+        assert_eq!(f.since(9999), 0);
+        // A history that starts late falls back to its first sample.
+        let late = field(900, &[(5000, 300)]);
+        assert_eq!(late.since(1000), 600);
+        // The sum over gateways; a field that went backwards counts zero.
+        assert_eq!(
+            remote_since(&[f, late, field(5, &[(0, 9)])], 2000),
+            500 + 600
+        );
+    }
+
+    #[test]
+    fn the_remote_cell_follows_syncs_per_cutoff_and_clears() {
+        let t = now();
+        let history = format!(
+            "600;{}:0,{}:400,{}:600",
+            t - 7_200_000,
+            t - 3_700_000,
+            t - 1_000
+        );
+        let guard = Guard::new();
+        // Cutoff an hour ago: the other gateway spent 200 since its 400 sample.
+        let far = [bound(&guard, "team:u", 1_000, t - 3_600_000)];
+        // Cutoff now: its 600 is already in the control plane's remaining.
+        let near = [bound(&guard, "team:u", 1_000, t)];
+        guard.apply_views(&[View {
+            id: "team:u".into(),
+            fields: vec![("o".into(), history)],
+        }]);
+        charge(&far, 799);
+        assert!(exceeded(&far).is_none(), "799 + 200 < 1000");
+        charge(&far, 1);
+        assert!(exceeded(&far).is_some(), "800 + 200 >= 1000");
+        // The other gateway's last sample is inside near's 3 s lag margin, so
+        // its 200 still counts there: an over-count, never a miss.
+        assert!(exceeded(&near).is_some());
+        // Redis down: back to the local count.
+        guard.clear_remote();
+        assert!(exceeded(&far).is_none());
+    }
+
+    #[test]
+    fn a_new_table_sees_the_remote_spend_already_read() {
+        let guard = Guard::new();
+        let _keep = bound(&guard, "team:t", 1_000, now());
+        guard.apply_views(&[View {
+            id: "team:t".into(),
+            fields: vec![("o".into(), format!("500;{}:0", now() - 60_000))],
+        }]);
+        // Bound after the sync, with an older cutoff than any sample.
+        let late = [bound(&guard, "team:t", 1_000, now() - 30_000)];
+        charge(&late, 499);
+        assert!(exceeded(&late).is_none());
+        charge(&late, 1);
+        assert!(exceeded(&late).is_some());
+    }
+
+    #[test]
+    fn pending_sync_covers_referenced_open_scopes_and_writes_on_change() {
+        let guard = Guard::new();
+        assert!(guard.pending_sync(now()).is_empty());
+        let refs = [bound(&guard, "team:t", 1_000, now())];
+        let batch = guard.pending_sync(now());
+        assert_eq!(batch.len(), 1);
+        assert!(!batch[0].write, "nothing spent, nothing to publish");
+        charge(&refs, 300);
+        // Published before the ledger tick sampled it ...
+        let early = guard.pending_sync(now());
+        guard.mark_published(&early, now());
+        assert!(!guard.pending_sync(now())[0].write);
+        // ... so the new sample is published although `cum` did not move.
+        assert!(guard.tick(now()));
+        let batch = guard.pending_sync(now());
+        assert!(batch[0].write);
+        assert!(batch[0].value.starts_with("300;"), "{}", batch[0].value);
+        assert!(RemoteField::parse(&batch[0].value).is_some());
+        guard.mark_published(&batch, now());
+        assert!(!guard.pending_sync(now())[0].write, "unchanged");
+        charge(&refs, 1);
+        assert!(guard.pending_sync(now())[0].write);
+        // A passed window or no referencing table: not synced.
+        assert!(guard.pending_sync(now() + 2 * 86_400_000).is_empty());
+        drop(refs);
+        assert!(guard.pending_sync(now()).is_empty());
+    }
+
+    #[test]
+    fn the_lineage_survives_the_ledger_and_a_lost_ledger_gets_a_new_one() {
+        let guard = Guard::new();
+        let lineage = guard.lineage();
+        let restored = Guard::new();
+        assert_ne!(restored.lineage(), lineage);
+        restored.restore(&guard.encode(), now()).unwrap();
+        assert_eq!(restored.lineage(), lineage);
+        // A v1 ledger has none and keeps the fresh one.
+        let mut v1 = Vec::new();
+        v1.extend_from_slice(MAGIC_V1);
+        v1.extend_from_slice(&0u32.to_le_bytes());
+        let crc = crc32(&v1);
+        v1.extend_from_slice(&crc.to_le_bytes());
+        let other = Guard::new();
+        let own = other.lineage();
+        other.restore(&v1, now()).unwrap();
+        assert_eq!(other.lineage(), own);
     }
 }

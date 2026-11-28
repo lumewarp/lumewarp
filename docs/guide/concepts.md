@@ -22,9 +22,10 @@ Two consequences are worth knowing:
 
 - **Changes are eventually enforced.** A revoked key stops working when the gateways have
   applied the next version, not at the instant you click.
-- **Budgets are eventually enforced too.** Spend is added up from usage reports, so a key
-  may overshoot its budget by what it spends in the few seconds before the gateways learn
-  that it is exhausted.
+- **Budgets are close to exact, not exact.** Each gateway counts the spend it sees on top of
+  the remaining budget in its snapshot, even while the control plane is down, and the control
+  plane adds up usage reports for the rest. A key may be refused slightly early, or overshoot
+  by what other gateways spent before they learned the total.
 
 ## Names: models, aliases and routers
 

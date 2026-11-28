@@ -453,7 +453,7 @@ async def get_org_usage(
         str | None, Query(description="Only this zone; omitted sums every zone.")
     ] = None,
 ) -> OrgUsageOut:
-    """Spend per team, summed from `usage_events` at query time.
+    """Spend per team, summed from the hourly usage rollup at query time.
 
     Archived teams are included (their history stays attributable), and every team of the
     org appears even without events. The default range is the current UTC month.

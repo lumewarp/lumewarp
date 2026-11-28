@@ -280,7 +280,11 @@ gateway 原生輸出 Prometheus `/metrics` 與（選用）OTLP traces；control 
 | `lumewarp_plugin_duration_seconds` | kind, plugin | 同一批呼叫的延遲直方圖 |
 | `lumewarp_upstream_auth_total` | upstream, result（ok／cached／plugin／timeout／trap／header／configure） | LLM upstream 出站認證；`cached` 未進 sandbox |
 | `lumewarp_shared_limits_sync_duration_seconds`、`lumewarp_shared_limits_sync_errors_total` | result；reason（connect／timeout／script） | 共享限流的 Redis 同步（只在設定 Redis 時存在） |
-| `lumewarp_shared_limits_fallback`、`lumewarp_shared_limits_last_sync_age_seconds`、`lumewarp_shared_limits_scopes` | — | 是否退回本機計數、距上次成功同步的秒數、上次同步的 scope 數 |
+| `lumewarp_shared_limits_fallback`、`lumewarp_shared_limits_last_sync_age_seconds`、`lumewarp_shared_limits_scopes`、`lumewarp_shared_limits_budget_scopes` | — | 是否退回本機計數、距上次成功同步的秒數、上次同步的 scope 數、上次預算同步的 budget scope 數 |
+| `lumewarp_usage_spool_bytes`、`lumewarp_usage_spool_segments`、`lumewarp_usage_spool_dropped_total` | `reason`（full／corrupt／rejected，只有 dropped） | 用量磁碟 spool 的大小、segment 數與丟棄數；`lumewarp_usage_queue_depth` 現在是尚未被 spool writer 取走的記憶體佇列 |
+| `lumewarp_upstream_credential_missing` | upstream | 1 表示此 gateway 沒有該 upstream 的憑證而把它排除出路由（每次 config swap 重寫） |
+| `lumewarp_target_credential_missing` | kind（mcp／a2a）, target | 同上，對象是 MCP server／A2A agent |
+| `lumewarp_budget_guard_rejections_total`、`lumewarp_budget_guard_scopes` | `scope_kind`（org／team／member／service_account／other，只有 rejections） | 本機預算守門拒絕的請求數、追蹤中的預算 scope 數 |
 | `lumewarp_config_version`、`lumewarp_config_apply_failures_total` | gateway | 設定同步 |
 | `lumewarp_cp_compile_duration_seconds`、`lumewarp_cp_compile_failures_total` | — | 設定編譯（CP） |
 | `lumewarp_cp_config_version`、`lumewarp_cp_outbox_pending` | `zone` | 每個 zone 的最新發布版本與 outbox 積壓（CP） |
@@ -292,6 +296,7 @@ gateway 原生輸出 Prometheus `/metrics` 與（選用）OTLP traces；control 
 | `lumewarp_cp_mcp_discover_requests_total` | result（ok／failed） | Discover now 呼叫（CP） |
 | `lumewarp_cp_a2a_agent_cards_total` | result（stored／discarded） | 從 gateway 回報記錄的 A2A card（CP） |
 | `lumewarp_cp_usage_events_ingested_total`、`lumewarp_cp_usage_events_skipped_total` | reason（skipped） | 用量匯入（CP） |
+| `lumewarp_cp_usage_partitions`、`..._created_total`、`..._dropped_total`、`..._errors_total`、`..._late_events_dropped_total` | `operation`（startup／maintain，只有 errors） | `usage_events` 每日分區的數量、建立、依保留期丟棄、維護失敗，以及超出保留期而被丟棄的遲到事件（CP） |
 | `lumewarp_cp_authz_checks_total` | backend, decision | 授權後端（CP） |
 | `lumewarp_cp_keys_suspended_total`、`lumewarp_cp_key_reconcile_last_success_timestamp_seconds` | reason（suspended） | key 停用與 reconciler 新鮮度（CP） |
 | `lumewarp_cp_key_writes_total` | operation（create／rotate）, result（success／rate_limited） | 自助建立／輪替 key 與其速率限制（CP） |
@@ -310,7 +315,7 @@ Lumewarp 自己不判斷「壅塞」或「掛了」；那是 Prometheus 規則�
 
 - **接收端：** `POST /api/v1/alerts/alertmanager` 接 webhook v4。認證是 `LUMEWARP_ALERTMANAGER_TOKEN`（至少 32 字元）的 bearer，常數時間比較，不走 session／CSRF；未設定時回 404；先驗 token 再讀 body（未設定 404、錯誤 401，與 body 內容無關），body 以分塊讀取、超過 1 MiB 回 413，`version` 必須是 `4`，每次最多 1000 個 alert；不逐筆稽核，也沒有請求速率限制（token 加上 body／alert 上限就是邊界）。每個 alert 以 `(fingerprint, startsAt)` upsert 進 `alerts`：重送冪等，`resolved` 寫入 `endsAt`（持續時間即 MTTR），已 resolved 的列不會被遲到的 firing 重送重新打開；列永不刪除。
 - **目標解析：** label `requested`／`model` 對應目錄名字（model、alias、router 同一個全域命名空間），`upstream` 對應 upstream（有 `zone` 只找該 zone，否則每個有該名稱的 zone），結果寫入 `alert_targets`，每次收到都重寫；找不到的名字不是錯誤，alert 照存，只有管理員看得到。`zone` label 限定範圍，缺少或空字串＝所有 zone（獨立 gateway 與 `LumewarpGatewayDown` 沒有 zone）。
-- **顯示契約：** label `lumewarp_status`（`down`、`degraded`、`congested` 或自訂文字）讓 alert 對使用者可見，annotation `lumewarp_summary` 是給使用者看的文字，`summary`／`description` 只給管理員。出貨的規則有七條帶 `lumewarp_status` 並以 `lumewarp_gateway_info` join 出 `zone`。
+- **顯示契約：** label `lumewarp_status`（`down`、`degraded`、`congested` 或自訂文字）讓 alert 對使用者可見，annotation `lumewarp_summary` 是給使用者看的文字，`summary`／`description` 只給管理員。出貨的規則有八條帶 `lumewarp_status`（含 `LumewarpCredentialMissing`） 並以 `lumewarp_gateway_info` join 出 `zone`。
 - **`GET /status`：** 任何登入者可讀。回傳 firing 且有 `lumewarp_status` 的 alert 中，與「呼叫者在某 zone 可呼叫的名字」相交者（有效 model 的算法同 `/users/me`；upstream 目標展開成該 zone 部署在其上的 model）：`name`、`zone`、`state`、`summary`、`since`；同一 zone 與名字只回一筆（狀態優先序 `down` > `congested` > `degraded` > 其他，`since` 取該狀態最早的 alert）；model 目標（或 upstream 展開的 model）也會對指向它的 alias 與 router（成員、split、fallback，及其 alias）呼叫者顯示，名字是呼叫者可呼叫的那個；可呼叫性比照 compiler（只有 fallback 部署的 router、有 split 未部署的 router、權重全為 0 的 router 都不算）。不回 upstream 名稱、label 或其他租戶；安裝管理員另有 `alert_id` 供連結。
 - **Incident 分組：** incident 是同一次事故的一組 alert。alert 第一次收到時，若與某個既有 incident 有相同 `alertname`、相同 zone（沒有 zone 只與沒有 zone 的相符）、相同的已解析目標（以 kind 與 id 比對；沒有目標的 alert 改比對 label，忽略 `instance`、`gateway_id`、`pod`、`job`、`endpoint`、`service`），且時間區間重疊（在 incident 結束前開始，或 incident 仍在 firing），就加入該 incident，否則開新的 incident。incident 的視窗是成員的聯集：最早的開始、任一成員 firing 即 firing、最後一個成員結束時結束；嚴重度與使用者可見狀態取最嚴重的成員。歸屬只在第一次收到時決定，之後不會移動（目標重寫不重新分組）。因此出貨的逐 gateway 規則在一次事故中只產生一個 incident，顯示「由 N 個 gateway 回報」（成員中不同 `instance` 的數量，沒有 `instance` 時用 `gateway_id`）；規則不需改成聚合。`/status` 與橫幅仍讀 firing 的 alert 本身，不受分組影響。
 - **Incident（安裝管理員）：** `GET /incidents`（keyset 分頁，可依 zone、status、影響範圍（使用者可見／僅管理員）、時間過濾，另有一個搜尋框比對 alert 名稱、summary 與目標名字）、`GET /incidents/{id}`（成員 alert、受影響的可呼叫名字、前後一小時內共用目標的相關 incident；`usage_events` 在 [start − 10 分鐘, end 或現在] 內、限於受影響名字與 zone 的流量：每分鐘請求數（成功、經 fallback、失敗）、失敗數、錯誤碼與狀態類別、fallback 比例與救回數（經 fallback 且未失敗、沒有錯誤碼，與每分鐘的 fallback 同一判準）、嘗試次數分佈、前 10 名 team 與 key（含失敗數）、最近 50 筆失敗請求的中繼資料（狀態 ≥ 400、有錯誤碼，或 200 之後串流中斷的 `upstream_error`）；視窗最多 24 小時，超過會裁切並標示）。`usage_events` 新增 `error_code` 與 `ttft_ms`，Requests 也顯示並可依 `error_code` 過濾。
@@ -338,7 +343,7 @@ Lumewarp 自己不判斷「壅塞」或「掛了」；那是 Prometheus 規則�
 - 開機先載入三種 plugin 目錄，再載入 `<state-dir>/snapshot.pb`（驗證 zone、長度與結尾 SHA-256）並立即服務，再背景連線；沒有可用快照時 `/v1/*` 與 `/readyz` 回 503，不會退回 open router。每次套用先持久化再 swap 再 ACK，重啟可回到最後 ACK 的版本。
 - MCP／A2A 端點（`/mcp`、`/mcp/servers/*`、`/a2a`、`/a2a/*`）與 LLM 端點共用同一個 listener；它們只讀設定快照與 `LUMEWARP_GATEWAY_ID_KEY`／`LUMEWARP_GATEWAY_PUBLIC_URL`，不碰資料庫或 control plane。
 - CP 模式一律要求 key；status／expiry／allowlist 與預算狀態照舊（401／403／429）。rpm、tpm、max_parallel 在本機判斷（rpm／tpm 為對齊牆鐘整分鐘的滑動窗口，max_parallel 為進行中請求數），設定 Redis 時跨 gateway 共享，429 帶 `Retry-After`。
-- 用量：串流在上游支援時注入 `stream_options.include_usage`，客戶端沒要求時剝除多出的 usage chunk；事件經有界佇列（100k）每 1 秒或 500 筆批次送出，滿了就丟並計數；token／spend 指標與 `model.price` 成本換算已接上。MCP／A2A 的請求也產生 usage event（`kind`、`target`、`method`、`tool`、`status`、duration），但不計成本、不進預算。
+- 用量：串流在上游支援時注入 `stream_options.include_usage`，客戶端沒要求時剝除多出的 usage chunk；事件經有界佇列（100k）進入磁碟 spool（見下節），每 1 秒或 500 筆批次送出，佇列或 spool 滿了就丟並計數；token／spend 指標與 `model.price` 成本換算已接上。MCP／A2A 的請求也產生 usage event（`kind`、`target`、`method`、`tool`、`status`、duration），但不計成本、不進預算。
 - 指標：config stream 連線／版本／NACK code、usage 佇列與 capture 狀態、tokens／spend 皆已輸出；`/metrics` 仍在 admin listener。
 
 **部署**
@@ -348,8 +353,16 @@ Lumewarp 自己不判斷「壅塞」或「掛了」；那是 Prometheus 規則�
 
 **已知限制**
 
-- 預算為 eventual；佇列滿或 gateway 重啟會遺失用量事件，進行中的串流不會因超額被切斷；月窗口固定為 UTC 日曆月。org 超額由推導花費判定，並行批次尚未互相可見時最多延後到下一次 ingest 或 compile。共享限流是近似值：兩次同步之間每個 gateway 只能用剩餘額度的公平份額，超出約 n 個請求（gateway 首次加入某 scope 時再加一個同步間隔的流量）；Redis 不可用時退回每個 gateway 各算一份。
+- 預算由 control plane（約 5 秒內翻 key 狀態）與 gateway 本機守門（見下節）兩層執行，後者近似而非精確；佇列或 spool 滿、或崩潰前約 100 ms 內會遺失用量事件，進行中的串流不會因超額被切斷；月窗口固定為 UTC 日曆月。org 超額由推導花費判定，並行批次尚未互相可見時最多延後到下一次 ingest 或 compile。共享限流是近似值：兩次同步之間每個 gateway 只能用剩餘額度的公平份額，超出約 n 個請求（gateway 首次加入某 scope 時再加一個同步間隔的流量）；Redis 不可用時退回每個 gateway 各算一份。
 - MCP／A2A 的已知邊界：聚合端點的 `GET /mcp` 回 405；聚合端點的反向 request（elicitation 等）與反向回應只在同一個 POST SSE 串流上，取消／進度通知的路由是 process-local；session 與 cursor 靠 `LUMEWARP_GATEWAY_ID_KEY` 跨 gateway，換金鑰會讓未到期的 session 與 task id 失效。TOFU 在回報與快照傳播前可能讓兩台 gateway 短暫服務同一名稱的不同定義。A2A `ListTasks` 只支援 `passthrough` agent。plugin 沒有熱載入，換檔要重啟。
+
+### 用量遞送、保留與預算守門（P0 hardening，已實作）
+
+- **磁碟 spool。** 請求路徑不變（仍只有 `try_send`）；writer 把事件以帶 CRC 的長度前綴框寫進 `<state-dir>/usage-spool` 的 64 MiB segment（`LUMEWARP_USAGE_SPOOL_DIR`／`--usage-spool-dir`，上限 `LUMEWARP_USAGE_SPOOL_MAX_BYTES`，預設 1 GiB，滿了丟最新並計數），約每 100 ms fsync；reporter 從 spool 讀，`Report` 成功（或 `INVALID_ARGUMENT`，計為 rejected，避免毒批次無限重試）才推進並 fsync 的 ACK offset，完整 ACK 的 segment 刪除，重啟時重送。語意是 at-least-once，崩潰最多遺失尚未 fsync 的約 100 ms；重送的事件與原本位元組相同，control plane 以 `(request_id, ts)` 去重。介面凍結的 `ReporterConfig`／`spawn_reporter` 不變，新增帶 spool 的建構式。state dir 必須持久（Helm 的 emptyDir 只撐過容器重啟）。
+- **用量分區與 rollup。** `usage_events` 依 UTC 日 range 分區（主鍵與唯一鍵含 `ts`，遷移 `0005` 一次交易複製並換表，維護窗口、約兩倍磁碟、先備份）。`LUMEWARP_USAGE_RETENTION_DAYS`（預設 0 = 全留）由每日 00:00 UTC 的工作丟整個分區並寫 audit（`usage.partition_drop`）；啟動時先建好今天前後各 7 天，遲到事件在保留期內即時建分區、超過則丟棄計數。同交易寫入 UTC 小時 rollup `usage_rollup`（所有 `/usage` 維度、可加總量與 20 桶對數延遲直方圖），`/usage`、leaderboard、`GET /orgs/{id}/usage` 讀 rollup；`/requests` 與 incident 流量仍讀明細，預算仍讀 `usage_totals`。時間範圍語意：小時桶屬於 `from <= bucket_start < to`；非整點時區看到的是 UTC 小時；p50／p95／p99 是直方圖近似（誤差在一個桶內），UI 不特別標示，只在手冊說明。
+- **預算守門。** 編譯器為每把 key 的 org／team／member／service account 層級（沒有 key 層級）發出 `EffectivePolicy.budget_scopes`（`BudgetScope{id, remaining_nano_usd, window_end_unix_ms}`，id 與限流 scope 相同）與 `Snapshot.budget_as_of_unix_ms`（讀花費前取的編譯時間）；`budget_guard` 只在 `Hello` 宣告，不列為必要 capability，舊 gateway 忽略欄位。Gateway 的 `budget.rs` 對每個 scope 累計 as_of 之後完成的 LLM 事件花費（請求路徑只有 atomic 加減），認證後、路由前檢查，超額回 429 `insufficient_quota`；以 as_of 前 3 秒起算、每秒取樣，刻意偏向提早拒絕；帳本每秒寫入 `<state-dir>/budget-ledger`，重啟後保留。CP 離線時預算仍然成立。跨 gateway：沒有共享限流 Redis 時每個 gateway 各算一份（N 倍）；設定時由同一個背景同步以獨立腳本 `shared_limits/budget.lua` 共享，每個 scope 每月一個 hash `{lw:<ns>}:b:<window_end_ms>:<scope>`（TTL 到月底後 3 天），各 gateway 以 ledger 的 lineage id 為 field 寫入絕對累計與最多 16 個取樣，讀取端以同一個 as_of−3 秒基準計算其他 gateway 的增量（只會多算），每 max(同步間隔, 250 ms) 一次；同步間隔內 zone 最多超支約（gateway 數−1）× 一個間隔的花費；Redis 斷線 1 秒後退回各算一份。ledger 遺失會開新 lineage，舊 field 留到月底，該 gateway 當月先前的花費被重複計算（偏向提早拒絕）。新 gauge `lumewarp_shared_limits_budget_scopes`。
+- **憑證降級。** 壞掉的 `api_key_ref`、打不開的 sealed key、MCP／A2A 的 `secret_ref` 不再讓整個 zone 收到 `INVALID_CONFIG`：gateway 照常 ACK，只降級該 upstream／target，`Ack.warnings` 與 `Hello.warnings`（`ConfigWarning{kind, name, reason}`）回報，`Hello.visible_env` 回報可見的環境變數名稱。LLM 路由的 `model_eligible` 在嚴格與寬鬆兩階段都排除它，fallback 照常；全部排除回 503 `upstream_credential_missing`；MCP 直連 503、聚合端點略過該 server；A2A 在 grant 檢查後回 503 `CREDENTIAL_MISSING` 並自 `GET /a2a` 移除。指標 `lumewarp_upstream_credential_missing`／`lumewarp_target_credential_missing` 與告警 `LumewarpCredentialMissing`。Control plane（遷移 `0006`）在 `gateway_sessions` 存 `config_warnings`、`visible_env`，API 的 `credential_missing_gateways`／`credential_env_visible` 與 UI badge、編輯頁提示由此而來。Plugin `configure` 失敗仍是 `INVALID_CONFIG`；standalone YAML 模式仍在啟動時失敗。
+- **Stream idle timeout。** `server.stream_idle_timeout_ms`／`LUMEWARP_STREAM_IDLE_TIMEOUT_MS`（預設 300000，0 停用，env 優先，gateway 本機設定）限制 upstream 回應 body 相鄰兩個 frame 的間隔；套用於 LLM、MCP relay 與 A2A pump。逾時時 body 出錯、guards 與 `max_parallel` 名額釋放、usage `error_code=stream_idle_timeout`、`lumewarp_upstream_errors_total{kind="stream"}` 增加。
 
 ### 跨 gateway 共享限流與多個 gateway
 
@@ -424,7 +437,7 @@ Lumewarp 自己不判斷「壅塞」或「掛了」；那是 Prometheus 規則�
 - **Metrics：** 標籤 `model` 是實際服務的 model，`requested` 是呼叫的名字，`endpoint` 是 API 路徑。改名後 label 換成新名字，舊名字的時間序列就此結束，這是 Prometheus 的正常行為。
 - **驗收：** `tests/e2e/test_catalog.py` 與 `tests/e2e/test_model_types.py`（真實 control plane + gateway），涵蓋所有型別端點、型別拒絕、typed probes、SSE 名字改寫與 token／音訊用量、成本彙總。
 
-**尚未包含：** 在 Models／Routers 顯示「已生效／被 NACK」、`api_key_ref` 錯誤的處理、成員自己 usage 列上的 model／`upstream_model` provenance 是否要再收窄、dropped spans 的 metric（span 遺失目前是無聲的）。
+**尚未包含：** 在 Models／Routers 顯示「已生效／被 NACK」、成員自己 usage 列上的 model／`upstream_model` provenance 是否要再收窄、dropped spans 的 metric（span 遺失目前是無聲的）。
 
 ### 已定的決定（Andy，2026-11-02）
 
@@ -467,7 +480,8 @@ Lumewarp 自己不判斷「壅塞」或「掛了」；那是 Prometheus 規則�
 
 - 註冊時的連線測試（確認 upstream 連得上、`upstream_model` 存在）。
 - 在 Models、Routers 顯示「已生效／被 NACK」。
-- `api_key_ref` 錯誤造成 gateway 收不到新設定的問題。這項尚未實測，應該獨立設計。
+- 每個 upstream 各自的 stream idle timeout 覆寫（目前只有 gateway 全域設定）。
+- usage spool 的 writer 遇到致命磁碟錯誤（無法輪替或截斷）時會關閉 spool，目前只有 error log，沒有專屬 metric，也不會重啟 writer。
 - Token 月配額。
 - 跨 replica 的 probe broker：已存的 Test now probe 只送到與服務該請求的 control-plane process 有連線的 gateway；其他 replica 上的合格 gateway 不會被選到，會回 409。
 - Rollback 不重新驗證 LLM upstream 的 auth plugin：`catalog_state` 會還原欄位，但 `check_stored_targets` 只檢查 MCP server／A2A agent；缺 plugin 的 gateway 以 `UNSUPPORTED_FEATURE` NACK 該版本，而不是 rollback 被拒或寫 `upstream.force_save`。

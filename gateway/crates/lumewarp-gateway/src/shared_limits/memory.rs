@@ -10,7 +10,10 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use crate::ratelimit::{ScopeCounts, ScopeView};
+use crate::{
+    budget,
+    ratelimit::{ScopeCounts, ScopeView},
+};
 
 use super::{Error, Store};
 
@@ -27,6 +30,8 @@ struct State {
     counts: HashMap<(String, String, &'static str, u64), HashMap<String, i64>>,
     /// `(namespace, scope)` -> gateway -> `(in_flight, unix-ish ms)`.
     in_flight: HashMap<(String, String), HashMap<String, (u32, u64)>>,
+    /// `(namespace, window end, scope)` -> lineage -> value.
+    budgets: HashMap<(String, i64, String), HashMap<String, String>>,
     /// The test clock; only in-flight freshness depends on it.
     now_ms: u64,
     failing: bool,
@@ -64,6 +69,40 @@ pub struct MemoryStore {
 impl Store for MemoryStore {
     async fn sync(&self, batch: &[ScopeCounts]) -> Result<Vec<ScopeView>, Error> {
         self.sync_inner(batch)
+    }
+
+    async fn budget_sync(
+        &self,
+        lineage: &str,
+        batch: &[budget::Publish],
+    ) -> Result<Vec<budget::View>, Error> {
+        let mut state = self.hub.state.lock().unwrap();
+        if state.failing {
+            return Err(Error::connect("in-memory store is failing"));
+        }
+        let mut views = Vec::with_capacity(batch.len());
+        for item in batch {
+            let hash = state
+                .budgets
+                .entry((
+                    self.namespace.clone(),
+                    item.window_end_ms,
+                    item.id.to_string(),
+                ))
+                .or_default();
+            if item.write {
+                hash.insert(lineage.to_owned(), item.value.clone());
+            }
+            views.push(budget::View {
+                id: item.id.clone(),
+                fields: hash
+                    .iter()
+                    .filter(|(field, _)| field.as_str() != lineage)
+                    .map(|(f, v)| (f.clone(), v.clone()))
+                    .collect(),
+            });
+        }
+        Ok(views)
     }
 }
 

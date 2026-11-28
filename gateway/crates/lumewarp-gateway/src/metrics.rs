@@ -304,6 +304,7 @@ struct SharedLimitsMetrics {
     fallback: Gauge,
     last_sync_age: Gauge<f64, AtomicU64>,
     scopes: Gauge,
+    budget_scopes: Gauge,
 }
 
 /// `lumewarp_plugin_calls_total` and `lumewarp_plugin_duration_seconds` for one
@@ -1002,7 +1003,14 @@ impl Metrics {
                 "Scopes in the last shared-limits sync",
                 scopes.clone(),
             );
+            let budget_scopes = Gauge::default();
+            registry.register(
+                "lumewarp_shared_limits_budget_scopes",
+                "Budget scopes in the last shared budget sync",
+                budget_scopes.clone(),
+            );
             SharedLimitsMetrics {
+                budget_scopes,
                 sync_duration,
                 sync_errors,
                 fallback,
@@ -1174,6 +1182,14 @@ impl Metrics {
     pub fn shared_limits_scopes(&self, scopes: usize) {
         if let Some(shared) = &self.shared_limits {
             shared.scopes.set(i64::try_from(scopes).unwrap_or(i64::MAX));
+        }
+    }
+
+    pub fn shared_limits_budget_scopes(&self, scopes: usize) {
+        if let Some(shared) = &self.shared_limits {
+            shared
+                .budget_scopes
+                .set(i64::try_from(scopes).unwrap_or(i64::MAX));
         }
     }
 

@@ -20,6 +20,11 @@ upstream URL and gateway probes are specific to that zone.
 | `passthrough` | The caller's own `Authorization` header, unchanged. |
 | a WASM plugin | Whatever the plugin computes; see [gateway plugins](../plugins.md). |
 
+A server or agent whose `secret_ref` environment variable is missing on a gateway is degraded
+on that gateway only: its calls answer 503 `upstream_credential_missing` (A2A: `CREDENTIAL_MISSING`), the aggregate MCP
+endpoint leaves the server out and `GET /a2a` omits the agent, and the list and edit pages show a
+**Credential missing** badge with the gateways ([behaviour](../operations/gateway.md#a-missing-credential-degrades-one-upstream)).
+
 **Review mode** decides which tool and prompt definitions clients see:
 
 | Mode | A definition seen for the first time | A known definition that changed |

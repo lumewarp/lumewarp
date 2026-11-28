@@ -260,6 +260,14 @@ impl Store for SlowStore {
         }
         self.inner.sync(batch).await
     }
+
+    async fn budget_sync(
+        &self,
+        lineage: &str,
+        batch: &[crate::budget::Publish],
+    ) -> Result<Vec<crate::budget::View>, Error> {
+        self.inner.budget_sync(lineage, batch).await
+    }
 }
 
 /// A store slower than the configured interval. The first sync times out;
@@ -276,6 +284,14 @@ impl Store for SteadyStore {
         self.completed
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.inner.sync(batch).await
+    }
+
+    async fn budget_sync(
+        &self,
+        lineage: &str,
+        batch: &[crate::budget::Publish],
+    ) -> Result<Vec<crate::budget::View>, Error> {
+        self.inner.budget_sync(lineage, batch).await
     }
 }
 
@@ -359,4 +375,154 @@ fn configuration_is_validated() {
     assert!(Config::from_args(Some("redis://localhost"), 100, None, None).is_err());
     assert!(Config::from_args(Some("http://localhost"), 100, Some("ns"), None).is_err());
     assert!(Config::from_args(Some("rediss://localhost"), 100, Some("a{b}"), None).is_err());
+}
+
+static WINDOW: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+
+fn budget_ref(runtime: &Arc<Runtime>, remaining: i64, as_of_ms: i64) -> crate::budget::BudgetRef {
+    runtime.budget.bind(
+        &lumewarp_proto::config::v1::BudgetScope {
+            id: "team:t".into(),
+            remaining_nano_usd: remaining,
+            // One window for every gateway, as the control plane compiles it.
+            window_end_unix_ms: *WINDOW
+                .get_or_init(|| crate::ratelimit::clock::unix_ms() + 86_400_000),
+        },
+        as_of_ms,
+    )
+}
+
+fn budget_task(runtime: &Arc<Runtime>, store: MemoryStore) -> SyncTask<MemoryStore> {
+    SyncTask::new(
+        runtime.clone(),
+        Duration::from_millis(10),
+        Arc::from("ns"),
+        Duration::ZERO,
+        store,
+    )
+}
+
+/// Runs the budget half of one sync of `task` (the task throttles it, so tests
+/// reset the throttle).
+async fn sync_budgets<S: Store>(task: &mut SyncTask<S>) {
+    task.last_budget_sync = None;
+    task.sync_budgets().await;
+}
+
+#[tokio::test]
+async fn two_gateways_reject_once_the_combined_spend_exceeds_the_remaining() {
+    let now = crate::ratelimit::clock::unix_ms();
+    let hub = MemoryHub::default();
+    let (a, b) = (Runtime::new(), Runtime::new());
+    let mut task_a = budget_task(&a, hub.store("ns", "a"));
+    let mut task_b = budget_task(&b, hub.store("ns", "b"));
+    let ref_a = [budget_ref(&a, 1_000, now)];
+    let ref_b = [budget_ref(&b, 1_000, now)];
+
+    crate::budget::charge(&ref_a, 600);
+    crate::budget::charge(&ref_b, 300);
+    assert!(crate::budget::exceeded(&ref_a).is_none());
+    assert!(crate::budget::exceeded(&ref_b).is_none());
+    a.budget.tick(now + 1_000);
+    b.budget.tick(now + 1_000);
+    sync_budgets(&mut task_a).await;
+    sync_budgets(&mut task_b).await;
+    sync_budgets(&mut task_a).await;
+    // 600 + 300 < 1000 on both.
+    assert!(crate::budget::exceeded(&ref_a).is_none());
+    assert!(crate::budget::exceeded(&ref_b).is_none());
+
+    crate::budget::charge(&ref_b, 100);
+    b.budget.tick(now + 2_000);
+    sync_budgets(&mut task_b).await;
+    sync_budgets(&mut task_a).await;
+    assert!(crate::budget::exceeded(&ref_a).is_some(), "A sees B's 400");
+    // B reads A's 600 on its next sync; its own 400 is not counted twice.
+    sync_budgets(&mut task_b).await;
+    assert!(crate::budget::exceeded(&ref_b).is_some());
+}
+
+#[tokio::test]
+async fn spend_before_the_as_of_is_not_counted() {
+    let now = crate::ratelimit::clock::unix_ms();
+    let hub = MemoryHub::default();
+    let (a, b) = (Runtime::new(), Runtime::new());
+    let mut task_a = budget_task(&a, hub.store("ns", "a"));
+    let mut task_b = budget_task(&b, hub.store("ns", "b"));
+    let ref_b = [budget_ref(&b, 10_000, now)];
+    crate::budget::charge(&ref_b, 900);
+    b.budget.tick(now + 1_000);
+    sync_budgets(&mut task_b).await;
+
+    // A's snapshot was read well after B's spend: the control plane counted it.
+    let late = [budget_ref(&a, 1_000, now + 60_000)];
+    sync_budgets(&mut task_a).await;
+    assert!(crate::budget::exceeded(&late).is_none());
+    crate::budget::charge(&late, 999);
+    assert!(crate::budget::exceeded(&late).is_none());
+    // A snapshot read before B spent counts it: 900 + 999 >= 1000.
+    let early = [budget_ref(&a, 1_000, now - 60_000)];
+    crate::budget::charge(&early, 1);
+    assert!(crate::budget::exceeded(&early).is_some());
+}
+
+#[tokio::test]
+async fn a_restart_with_the_same_lineage_does_not_double_count() {
+    let now = crate::ratelimit::clock::unix_ms();
+    let hub = MemoryHub::default();
+    let (a, b) = (Runtime::new(), Runtime::new());
+    let mut task_a = budget_task(&a, hub.store("ns", "a"));
+    let ref_a = [budget_ref(&a, 1_000, now)];
+    crate::budget::charge(&ref_a, 600);
+    a.budget.tick(now + 1_000);
+    sync_budgets(&mut task_a).await;
+    let ledger = a.budget.encode();
+
+    // A restarts from its ledger and a new process key.
+    let a2 = Runtime::new();
+    a2.budget.restore(&ledger, now + 2_000).unwrap();
+    let mut task_a2 = budget_task(&a2, hub.store("ns", "a-new-process"));
+    let ref_a2 = [budget_ref(&a2, 1_000, now)];
+    sync_budgets(&mut task_a2).await;
+    sync_budgets(&mut task_a2).await;
+    assert!(
+        crate::budget::exceeded(&ref_a2).is_none(),
+        "600 once, not 1200"
+    );
+    // A different gateway sees 600, once.
+    let mut task_b = budget_task(&b, hub.store("ns", "b"));
+    let ref_b = [budget_ref(&b, 1_000, now)];
+    sync_budgets(&mut task_b).await;
+    crate::budget::charge(&ref_b, 399);
+    assert!(crate::budget::exceeded(&ref_b).is_none());
+    crate::budget::charge(&ref_b, 1);
+    assert!(crate::budget::exceeded(&ref_b).is_some());
+}
+
+#[tokio::test]
+async fn budgets_fall_back_to_per_gateway_counting_when_the_store_fails() {
+    let now = crate::ratelimit::clock::unix_ms();
+    let hub = MemoryHub::default();
+    let (a, b) = (Runtime::new(), Runtime::new());
+    let mut task_a = budget_task(&a, hub.store("ns", "a"));
+    let mut task_b = budget_task(&b, hub.store("ns", "b"));
+    let ref_a = [budget_ref(&a, 1_000, now)];
+    let ref_b = [budget_ref(&b, 1_000, now)];
+    crate::budget::charge(&ref_b, 800);
+    b.budget.tick(now + 1_000);
+    sync_budgets(&mut task_b).await;
+    crate::budget::charge(&ref_a, 300);
+    sync_budgets(&mut task_a).await;
+    assert!(crate::budget::exceeded(&ref_a).is_some());
+
+    hub.fail(true);
+    sync_budgets(&mut task_a).await;
+    // Zero fallback delay: the first failure clears the shared half.
+    assert!(
+        crate::budget::exceeded(&ref_a).is_none(),
+        "per-gateway again"
+    );
+    hub.fail(false);
+    sync_budgets(&mut task_a).await;
+    assert!(crate::budget::exceeded(&ref_a).is_some(), "sharing resumed");
 }

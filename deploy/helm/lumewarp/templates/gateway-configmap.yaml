@@ -15,4 +15,5 @@ data:
       shutdown_grace_ms: {{ .Values.gateway.server.shutdownGraceMs }}
       header_read_timeout_ms: {{ .Values.gateway.server.headerReadTimeoutMs }}
       body_read_timeout_ms: {{ .Values.gateway.server.bodyReadTimeoutMs }}
+      stream_idle_timeout_ms: {{ .Values.gateway.server.streamIdleTimeoutMs }}
 {{- end }}

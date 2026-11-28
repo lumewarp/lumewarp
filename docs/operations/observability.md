@@ -183,8 +183,8 @@ Their sources of truth are `deploy/prometheus/rules.yaml` and
 so update the bundled copies whenever sources change; the CI observability job
 checks byte equality and validates all dashboard expressions with promtool.
 
-Seven of the alerts (circuit open, model and upstream unhealthy, 5xx ratio, TTFT, vLLM
-queue and KV cache) also carry a `lumewarp_status` label and a `lumewarp_summary`
+Eight of the alerts (circuit open, model and upstream unhealthy, 5xx ratio, TTFT, vLLM
+queue and KV cache, missing credential) also carry a `lumewarp_status` label and a `lumewarp_summary`
 annotation, and a `zone` label taken from `lumewarp_gateway_info`. With Alertmanager
 pointed at the control plane they become the users' status banner and the admin incident
 history; see [Alerts and incidents](./alerts-and-incidents.md). Upgrade the gateways before
@@ -196,7 +196,11 @@ for 10 minutes, TTFT p99 >5 s for 10 minutes, and queue >80,000 of the fixed
 100,000-event capacity. The MCP and A2A alerts cover plugin trap/timeout share,
 upstream 502/504 share per server and agent, MCP definitions stored as pending
 (the review backlog) and discarded catalog reports. The shared-limits fallback alert
-covers gateways whose Redis sync has been down for two minutes. Tune TTFT, vLLM queue
+covers gateways whose Redis sync has been down for two minutes. The usage pipeline has
+two more: `LumewarpUsageSpoolGrowing` (more than 128 MiB of undelivered events for ten
+minutes) and `LumewarpUsageSpoolDropped` (any event dropped from the spool). A missing
+credential is `LumewarpCredentialMissing` (two minutes), and failing partition maintenance on
+the control plane is `LumewarpCPUsagePartitionMaintenanceFailing`. Tune TTFT, vLLM queue
 depth and backlog limits against production baselines. Overhead's alert threshold is
 not the benchmark target.
 
@@ -221,8 +225,9 @@ model, while spend supports team only. Spend panels explicitly cover all models;
 model-level cost cannot be derived from the current metrics contract, so no dashboard
 offers spend by requested name. Latency histograms have no team label, and global
 pipeline and model gauges are not filtered by team. Gauge observations of the same vLLM
-upstream are aggregated with max/min, not summed across gateways. There is no budget
-metric, so budget burn stays in the Admin UI and API rather than on a dashboard.
+upstream are aggregated with max/min, not summed across gateways. The only budget metrics
+are the gateway guard's (`lumewarp_budget_guard_rejections_total`, `lumewarp_budget_guard_scopes`), so budget burn stays in the
+Admin UI and API rather than on a dashboard.
 
 Validate rules locally (pinned CI image):
 

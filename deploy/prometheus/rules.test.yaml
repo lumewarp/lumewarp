@@ -1715,6 +1715,278 @@
           "exp_alerts": []
         }
       ]
+    },
+    {
+      "name": "LumewarpUsageSpoolGrowing fires after hold",
+      "interval": "1m",
+      "input_series": [
+        {
+          "series": "lumewarp_usage_spool_bytes{namespace=\"demo\",job=\"lumewarp-gateway\",instance=\"gw:9464\"}",
+          "values": "200000000+0x40"
+        }
+      ],
+      "alert_rule_test": [
+        {
+          "eval_time": "0m",
+          "alertname": "LumewarpUsageSpoolGrowing",
+          "exp_alerts": []
+        },
+        {
+          "eval_time": "30m",
+          "alertname": "LumewarpUsageSpoolGrowing",
+          "exp_alerts": [
+            {
+              "exp_labels": {
+                "namespace": "demo",
+                "job": "lumewarp-gateway",
+                "instance": "gw:9464",
+                "severity": "warning"
+              },
+              "exp_annotations": {
+                "summary": "Usage spool is growing",
+                "description": "Gateway gw:9464 holds more than 128 MiB of unreported usage events for 10 minutes.",
+                "runbook": "Restore the control plane and its database; the spool is replayed in order once reporting works. Past LUMEWARP_USAGE_SPOOL_MAX_BYTES the newest events are dropped."
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "LumewarpUsageSpoolGrowing stays quiet within one segment",
+      "interval": "1m",
+      "input_series": [
+        {
+          "series": "lumewarp_usage_spool_bytes{namespace=\"demo\",job=\"lumewarp-gateway\",instance=\"gw:9464\"}",
+          "values": "67108864+0x40"
+        }
+      ],
+      "alert_rule_test": [
+        {
+          "eval_time": "30m",
+          "alertname": "LumewarpUsageSpoolGrowing",
+          "exp_alerts": []
+        }
+      ]
+    },
+    {
+      "name": "LumewarpUsageSpoolDropped fires on a drop",
+      "interval": "1m",
+      "input_series": [
+        {
+          "series": "lumewarp_usage_spool_dropped_total{namespace=\"demo\",job=\"lumewarp-gateway\",instance=\"gw:9464\",reason=\"full\"}",
+          "values": "0+60x40"
+        }
+      ],
+      "alert_rule_test": [
+        {
+          "eval_time": "0m",
+          "alertname": "LumewarpUsageSpoolDropped",
+          "exp_alerts": []
+        },
+        {
+          "eval_time": "30m",
+          "alertname": "LumewarpUsageSpoolDropped",
+          "exp_alerts": [
+            {
+              "exp_labels": {
+                "namespace": "demo",
+                "instance": "gw:9464",
+                "reason": "full",
+                "severity": "critical"
+              },
+              "exp_annotations": {
+                "summary": "Usage spool is dropping events",
+                "description": "Gateway gw:9464 dropped usage events from its spool (reason full) in the last 5 minutes.",
+                "runbook": "For full, restore reporting or raise LUMEWARP_USAGE_SPOOL_MAX_BYTES and the state volume; for corrupt, check the state volume's disk; for rejected, check the control-plane log for the invalid events."
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "LumewarpUsageSpoolDropped stays quiet without drops",
+      "interval": "1m",
+      "input_series": [
+        {
+          "series": "lumewarp_usage_spool_dropped_total{namespace=\"demo\",job=\"lumewarp-gateway\",instance=\"gw:9464\",reason=\"full\"}",
+          "values": "0+0x40"
+        }
+      ],
+      "alert_rule_test": [
+        {
+          "eval_time": "30m",
+          "alertname": "LumewarpUsageSpoolDropped",
+          "exp_alerts": []
+        }
+      ]
+    },
+    {
+      "name": "LumewarpCredentialMissing fires for an upstream",
+      "interval": "1m",
+      "input_series": [
+        {
+          "series": "lumewarp_gateway_info{namespace=\"demo\",job=\"lumewarp-gateway\",instance=\"gw:9464\",zone=\"z1\",gateway_id=\"gw-abc123\",version=\"0.5.0\"}",
+          "values": "1+0x40"
+        },
+        {
+          "series": "lumewarp_upstream_credential_missing{namespace=\"demo\",job=\"lumewarp-gateway\",instance=\"gw:9464\",upstream=\"u\"}",
+          "values": "1+0x40"
+        }
+      ],
+      "alert_rule_test": [
+        {
+          "eval_time": "0m",
+          "alertname": "LumewarpCredentialMissing",
+          "exp_alerts": []
+        },
+        {
+          "eval_time": "30m",
+          "alertname": "LumewarpCredentialMissing",
+          "exp_alerts": [
+            {
+              "exp_labels": {
+                "namespace": "demo",
+                "job": "lumewarp-gateway",
+                "instance": "gw:9464",
+                "zone": "z1",
+                "severity": "warning",
+                "lumewarp_status": "down",
+                "upstream": "u"
+              },
+              "exp_annotations": {
+                "summary": "A credential is missing on a gateway",
+                "description": "Upstream u has had no credential on gateway gw:9464 for 2 minutes.",
+                "lumewarp_summary": "A backend serving some models is unavailable on a gateway; requests to it are refused.",
+                "runbook": "Set the environment variable named by the upstream's api_key_ref or the target's secret_ref on every gateway of the zone, or fix the sealed key and LUMEWARP_ENCRYPTION_KEY; the Gateways page lists each gateway's warnings."
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "LumewarpCredentialMissing fires for an MCP target",
+      "interval": "1m",
+      "input_series": [
+        {
+          "series": "lumewarp_gateway_info{namespace=\"demo\",job=\"lumewarp-gateway\",instance=\"gw:9464\",zone=\"z1\",gateway_id=\"gw-abc123\",version=\"0.5.0\"}",
+          "values": "1+0x40"
+        },
+        {
+          "series": "lumewarp_target_credential_missing{namespace=\"demo\",job=\"lumewarp-gateway\",instance=\"gw:9464\",kind=\"mcp\",target=\"docs\"}",
+          "values": "1+0x40"
+        }
+      ],
+      "alert_rule_test": [
+        {
+          "eval_time": "0m",
+          "alertname": "LumewarpCredentialMissing",
+          "exp_alerts": []
+        },
+        {
+          "eval_time": "30m",
+          "alertname": "LumewarpCredentialMissing",
+          "exp_alerts": [
+            {
+              "exp_labels": {
+                "namespace": "demo",
+                "job": "lumewarp-gateway",
+                "instance": "gw:9464",
+                "zone": "z1",
+                "severity": "warning",
+                "lumewarp_status": "down",
+                "kind": "mcp",
+                "target": "docs"
+              },
+              "exp_annotations": {
+                "summary": "A credential is missing on a gateway",
+                "description": "mcp target docs has had no credential on gateway gw:9464 for 2 minutes.",
+                "lumewarp_summary": "An MCP server or A2A agent is unavailable on a gateway; requests to it are refused.",
+                "runbook": "Set the environment variable named by the upstream's api_key_ref or the target's secret_ref on every gateway of the zone, or fix the sealed key and LUMEWARP_ENCRYPTION_KEY; the Gateways page lists each gateway's warnings."
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "LumewarpCredentialMissing stays quiet when every credential is present",
+      "interval": "1m",
+      "input_series": [
+        {
+          "series": "lumewarp_gateway_info{namespace=\"demo\",job=\"lumewarp-gateway\",instance=\"gw:9464\",zone=\"z1\",gateway_id=\"gw-abc123\",version=\"0.5.0\"}",
+          "values": "1+0x40"
+        },
+        {
+          "series": "lumewarp_upstream_credential_missing{namespace=\"demo\",job=\"lumewarp-gateway\",instance=\"gw:9464\",upstream=\"u\"}",
+          "values": "0+0x40"
+        },
+        {
+          "series": "lumewarp_target_credential_missing{namespace=\"demo\",job=\"lumewarp-gateway\",instance=\"gw:9464\",kind=\"a2a\",target=\"agent\"}",
+          "values": "0+0x40"
+        }
+      ],
+      "alert_rule_test": [
+        {
+          "eval_time": "30m",
+          "alertname": "LumewarpCredentialMissing",
+          "exp_alerts": []
+        }
+      ]
+    },
+    {
+      "name": "LumewarpCPUsagePartitionMaintenanceFailing fires on an error",
+      "interval": "1m",
+      "input_series": [
+        {
+          "series": "lumewarp_cp_usage_partitions_errors_total{namespace=\"demo\",job=\"lumewarp-control-plane\",instance=\"cp:8091\",operation=\"maintain\"}",
+          "values": "0+1x40"
+        }
+      ],
+      "alert_rule_test": [
+        {
+          "eval_time": "0m",
+          "alertname": "LumewarpCPUsagePartitionMaintenanceFailing",
+          "exp_alerts": []
+        },
+        {
+          "eval_time": "30m",
+          "alertname": "LumewarpCPUsagePartitionMaintenanceFailing",
+          "exp_alerts": [
+            {
+              "exp_labels": {
+                "namespace": "demo",
+                "operation": "maintain",
+                "severity": "warning"
+              },
+              "exp_annotations": {
+                "summary": "Usage partition maintenance is failing",
+                "description": "Control plane demo failed usage partition maintenance (operation maintain) in the last 15 minutes.",
+                "runbook": "Read the control-plane log for the failing statement (permissions, locks, disk); until it succeeds, events for a day without a partition are created on demand and may be rejected."
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "LumewarpCPUsagePartitionMaintenanceFailing stays quiet without errors",
+      "interval": "1m",
+      "input_series": [
+        {
+          "series": "lumewarp_cp_usage_partitions_errors_total{namespace=\"demo\",job=\"lumewarp-control-plane\",instance=\"cp:8091\",operation=\"maintain\"}",
+          "values": "0+0x40"
+        }
+      ],
+      "alert_rule_test": [
+        {
+          "eval_time": "30m",
+          "alertname": "LumewarpCPUsagePartitionMaintenanceFailing",
+          "exp_alerts": []
+        }
+      ]
     }
   ]
 }

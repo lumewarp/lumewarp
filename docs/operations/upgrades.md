@@ -11,6 +11,28 @@ From v0.3.0 on, `migrate` upgrades the database in place: every schema change is
 Alembic revision that keeps existing rows. Downgrades are not supported: restore a database
 backup to roll back.
 
+## Migrations that need care
+
+- **`20261128_0005` (partitioned usage).** This revision rebuilds `usage_events` as a table
+  partitioned by day and builds the hourly rollup `usage_rollup` from the existing rows. It
+  copies the whole table in **one transaction**: plan a maintenance window (the table is locked while it is rebuilt, so run the
+  migration while the old control plane is stopped), expect it to take as long as copying and indexing the table, and have roughly **twice the table's size** free in the
+  database (the old table is dropped only at the end). Take a database backup first; a failure
+  rolls everything back, but there is no downgrade. An empty or small table takes seconds. The
+  Helm chart runs it as the pre-upgrade migration Job (`controlPlane.migrate`) and Compose as
+  the `migrate` service, so give either a long enough timeout. Gateways keep serving and spool
+  their usage while the control plane is down, and deliver it afterwards.
+- **`20261128_0006` (gateway warnings).** Adds two columns to `gateway_sessions`
+  (`config_warnings`, `visible_env`) with defaults; it keeps every row and is quick.
+
+After upgrading: set `LUMEWARP_USAGE_RETENTION_DAYS` if usage history should be bounded
+(default keeps everything, as before); give the gateways a persistent state directory so the
+[usage spool](./gateway.md#usage-spool) survives pod replacement; and roll the gateways out before relying on
+the budget guard, the credential degradation and the stream idle timeout, which are
+gateway behaviours (older gateways ignore the new snapshot fields and keep working). Percentile
+columns on the Usage page are approximate from this release on
+([how usage is stored](../admin/usage-and-audit.md#how-usage-is-stored)).
+
 ## Important limits
 
 - **Control plane replicas must stay at 1.** One process runs the compiler loop and rollover
@@ -27,7 +49,7 @@ backup to roll back.
 - **Rollback is installation-wide.** Selecting a version in one zone restores the catalog
   captured by that version and recompiles every live zone from its own deployments and
   zone-bound resources. Current keys, grants and policies remain in effect.
-- **Gateway state volume.** With the default `emptyDir`, a new pod has no cache and returns
+- **Gateway state volume.** It holds the snapshot, the usage spool and the budget ledger. With the default `emptyDir`, a new pod has no cache and returns
   503 on `/readyz` and `/v1/*` until the first full snapshot arrives. With
   `gateway.persistence.enabled` the gateway is a StatefulSet with one `ReadWriteOnce` claim
   per pod, so a restarted pod serves from its cached snapshot; `size`, `storageClass` and
@@ -42,9 +64,12 @@ backup to roll back.
   an L7 proxy or mesh sidecar sits between gateway and control plane, allow pings without
   data at least every 10 s, or it will reset the stream with `too_many_pings` (see
   [config protocol](../config-protocol.md)).
-- **Budgets are eventual.** A key can exceed its zone's budget briefly while usage batches
-  are in flight; in-flight streams are not cut. Usage events are dropped when the gateway's
-  bounded queue is full.
+- **Budgets are close, not exact.** The gateway enforces the remaining budget from its snapshot
+  plus its own spend, even without the control plane, and may refuse a key slightly early;
+  without shared limits Redis, N gateways can together overshoot by about N times the
+  remainder. In-flight streams are not cut. Usage events are spooled to the gateway's state
+  directory and are dropped only when the spool or the queue is full, or in the last ~100 ms
+  before a crash.
 - **A plugin change is a restart.** The gateway reads plugin directories once at startup;
   replacing a component needs a new pod (`kubectl rollout restart`). Sessions and A2A task
   ids survive the restart because they are sealed under `gateway.idKey`, not held in memory.

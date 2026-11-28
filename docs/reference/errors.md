@@ -21,6 +21,9 @@ every other 4xx and `gateway` for 5xx. The code itself is the metric's `code` la
 usage event's `error_code`. A status that an upstream answered and the gateway passed through
 unchanged has no code of the table above; it is recorded as `upstream_<status>`
 (`upstream_503`), and a request the client dropped before any response as `client_cancelled`.
+A response that an upstream started and then left silent for longer than
+`server.stream_idle_timeout_ms` is cut by the gateway and recorded as `stream_idle_timeout`; it
+is not an HTTP error code, since the status line was already sent.
 
 <!--@include: ./generated/gateway-errors.md-->
 

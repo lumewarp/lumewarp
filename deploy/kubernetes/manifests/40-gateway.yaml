@@ -18,6 +18,7 @@ data:
       shutdown_grace_ms: 25000
       header_read_timeout_ms: 30000
       body_read_timeout_ms: 30000
+      stream_idle_timeout_ms: 300000
 ---
 apiVersion: v1
 kind: Service
@@ -71,7 +72,7 @@ spec:
         app.kubernetes.io/instance: lumewarp
         app.kubernetes.io/component: gateway
       annotations:
-        checksum/config: 576aef657448d1ba9ad01ad9225b64623cad7b5e911d99502db33bb729c66ac5
+        checksum/config: b4f095419e3543cbf9f52dad5ffb24e28377df911ba1506d3d5af8181591a2ea
     spec:
       automountServiceAccountToken: false
       securityContext:

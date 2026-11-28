@@ -387,7 +387,7 @@ class OrgAdminOut(ReadModel):
 
 
 class OrgTeamUsageOut(ApiModel):
-    """One team's usage inside an org, aggregated from `usage_events` at query time."""
+    """One team's usage inside an org, aggregated from the hourly usage rollup at query time."""
 
     zone: str | None = Field(default=None, description="The zone filter, null = all zones.")
     team_id: uuid.UUID

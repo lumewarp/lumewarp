@@ -179,7 +179,7 @@ export interface paths {
         };
         /**
          * Get Org Usage
-         * @description Spend per team, summed from `usage_events` at query time.
+         * @description Spend per team, summed from the hourly usage rollup at query time.
          *
          *     Archived teams are included (their history stays attributable), and every team of the
          *     org appears even without events. The default range is the current UTC month.
@@ -1405,9 +1405,13 @@ export interface paths {
          *     other caller gets 403 `routing_detail_forbidden` and never receives `served_by`,
          *     `via_aliases`, `via_routers` or `upstream_model(s)`.
          *
-         *     Every row carries fallback/retry counts and p50/p95/p99 durations. The percentiles are
-         *     null on the monthly totals fast path, which stores no durations. `compare=previous`
-         *     adds the equal-length range immediately before `from` as ungrouped totals.
+         *     The data is read from the hourly rollup (UTC hour buckets): an hour belongs to the
+         *     range when `from` <= its start < `to`, so a `to` inside an hour includes that hour.
+         *     Every row carries fallback/retry counts and p50/p95/p99 durations; the percentiles are
+         *     approximate, derived from a fixed log-scale latency histogram and within one bucket of
+         *     the exact value, and null on the monthly totals fast path, which stores no durations.
+         *     `compare=previous` adds the equal-length range immediately before `from` as ungrouped
+         *     totals.
          *
          *     A plain member gets whole-team totals when neither `owner` nor `key` is grouped and no
          *     `user_id`/`service_account_id`/`key_id` filter is set. Grouping or filtering by owner or
@@ -1427,7 +1431,7 @@ export interface paths {
          *     day,requested loads. Empty upstream_model means unavailable; null means mixed.
          *     `kind`, `target`, `method` and `tool` filter the gateway protocol and what an
          *     MCP or A2A request named; the team totals fast path covers LLM requests only,
-         *     so any of them (and every non-LLM kind) reads raw events.
+         *     so any of them (and every non-LLM kind) reads the hourly rollup.
          */
         get: operations["getUsage"];
         put?: never;
@@ -4459,7 +4463,7 @@ export interface components {
         };
         /**
          * OrgTeamUsageOut
-         * @description One team's usage inside an org, aggregated from `usage_events` at query time.
+         * @description One team's usage inside an org, aggregated from the hourly usage rollup at query time.
          */
         OrgTeamUsageOut: {
             /**

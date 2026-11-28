@@ -34,6 +34,13 @@ notifications are unavailable.
 Task and context ids are opaque values starting with `lwt.`. They belong to the key that
 received them: another key, even one of the same person, cannot use them.
 
+## Errors worth knowing
+
+- An agent whose credential is missing on the gateway answers 503 with the JSON-RPC reason
+  `CREDENTIAL_MISSING` and is left out of `GET /a2a`; ask an operator.
+- A response that the agent leaves silent for longer than the gateway's stream idle timeout
+  (5 minutes by default) is cut.
+
 ## Not supported
 
 - Push notification configuration is refused.
