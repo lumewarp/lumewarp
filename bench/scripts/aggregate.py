@@ -16,6 +16,10 @@ rows are marked informational.
 With repetitions (REPEAT > 1), scenario metrics are medians across repetitions
 and overhead p99 additionally reports min/max.
 
+`--p50` manifests (kind "p50") group by mock latency and produce the `p50`
+section; a `soak` manifest produces the `soak` section with memory/fd stats and
+least-squares slopes in MB/h. Runs without those entries aggregate unchanged.
+
 Stdlib only; `python3 -I aggregate.py --run-dir DIR` or `--selftest`.
 """
 
@@ -174,6 +178,56 @@ def read_cpu(path: Path) -> dict[str, Any]:
         "mem_kind": mem_kind,
         "samples": len(rows),
     }
+
+
+def read_samples(path: Path) -> tuple[str | None, list[dict[str, Any]]]:
+    """Per-second samples from a proc_sampler CSV (fd_count is optional).
+
+    Returns (mem_kind, rows) where each row has `elapsed_s`, `mem_kb` and `fd`
+    (either may be None). Old CSVs without `fd_count` still parse.
+    """
+    try:
+        with path.open(newline="", encoding="utf-8") as fh:
+            rows = list(csv.DictReader(fh))
+    except OSError:
+        return None, []
+    if not rows:
+        return None, []
+    if "pss_kb" in rows[0]:
+        mem_col, mem_kind = "pss_kb", "pss"
+    elif "rss_kb" in rows[0]:
+        mem_col, mem_kind = "rss_kb", "rss"
+    else:
+        mem_col, mem_kind = None, None
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        elapsed = _num(row.get("elapsed_s"))
+        if elapsed is None:
+            continue
+        mem = _num(row.get(mem_col)) if mem_col else None
+        fd = _num(row.get("fd_count"))
+        out.append(
+            {
+                "elapsed_s": elapsed,
+                "mem_kb": mem,
+                "fd": int(fd) if fd is not None else None,
+            }
+        )
+    return mem_kind, out
+
+
+def _slope_mb_h(points: list[tuple[float, float]]) -> float | None:
+    """Least-squares slope of (elapsed_s, mem_kb) in MB/h."""
+    if len(points) < 2:
+        return None
+    hours = [(elapsed / 3600.0, kb / 1024.0) for elapsed, kb in points]
+    xbar = statistics.fmean(x for x, _ in hours)
+    ybar = statistics.fmean(y for _, y in hours)
+    denom = sum((x - xbar) ** 2 for x, _ in hours)
+    if denom <= 0:
+        return None
+    slope = sum((x - xbar) * (y - ybar) for x, y in hours) / denom
+    return round(slope, 3)
 
 
 # --------------------------------------------------------------------------- #
@@ -431,6 +485,9 @@ def build_results(run_dir: Path, meta: dict[str, Any], manifest: list[dict[str, 
     nonstream_reps: dict[int, dict[str, list[dict[str, Any]]]] = {}
     stream_reps: dict[int, dict[str, list[dict[str, Any]]]] = {}
     embeddings_reps: dict[int, dict[str, list[dict[str, Any]]]] = {}
+    p50_reps: dict[int, dict[str, list[dict[str, Any]]]] = {}
+    soak_entries: list[dict[str, Any]] = []
+    sse50k_entry: dict[str, Any] | None = None
 
     for entry in manifest:
         target = entry["target"]
@@ -475,6 +532,40 @@ def build_results(run_dir: Path, meta: dict[str, Any], manifest: list[dict[str, 
                 }
             )
             stream_reps.setdefault(concurrency, {}).setdefault(target, []).append(scenario)
+        elif entry["kind"] == "p50":
+            latency = int(entry["mock_latency_ms"])
+            rate = int(entry["rate"])
+            scenario = summarize_oha(doc)
+            scenario.update(
+                {
+                    "target": target,
+                    "rate": rate,
+                    "repetition": repetition,
+                    "connections": entry.get("connections"),
+                    "duration_secs": entry.get("duration_secs"),
+                    "mock_latency_ms": latency,
+                    "cpu": cpu,
+                    "raw": entry["raw"],
+                }
+            )
+            p50_reps.setdefault(latency, {}).setdefault(target, []).append(scenario)
+        elif entry["kind"] == "sse50k":
+            # One entry per run (no repetitions); the raw sse-bench document
+            # carries the per-phase detail.
+            sse50k_entry = entry
+        elif entry["kind"] == "soak":
+            scenario = summarize_oha(doc)
+            scenario.update(
+                {
+                    "target": target,
+                    "rate": int(entry["rate"]),
+                    "repetition": repetition,
+                    "duration_secs": entry.get("duration_secs"),
+                    "cpu": entry["cpu"],
+                    "raw": entry["raw"],
+                }
+            )
+            soak_entries.append(scenario)
         else:
             raise SystemExit(f"aggregate: unknown scenario kind {entry['kind']!r}")
 
@@ -515,14 +606,273 @@ def build_results(run_dir: Path, meta: dict[str, Any], manifest: list[dict[str, 
         _finalize_nonstream(group, per_target, rate, flags, "embeddings")
         embeddings[rate] = group
 
+    p50 = _p50(p50_reps, flags)
+    soak = _soak(run_dir, soak_entries, meta, flags)
+    sse50k = _sse50k(run_dir, sse50k_entry, flags)
+
     return {
         "meta": meta,
         "nonstream": {str(k): v for k, v in sorted(nonstream.items())},
         "stream": {str(k): v for k, v in sorted(stream.items())},
         "embeddings": {str(k): v for k, v in sorted(embeddings.items())},
+        "p50": p50,
+        "soak": soak,
+        "sse50k": sse50k,
+        "litellm": _sidecar(run_dir, "litellm-run.json"),
+        "lumewarp": _sidecar(run_dir, "lumewarp-run.json"),
         "rewrite": _rewrite(nonstream_reps, stream_reps, embeddings_reps, nonstream, stream, embeddings),
         "a6": _a6(nonstream),
         "flags": flags,
+    }
+
+
+def _p50(
+    p50_reps: dict[int, dict[str, list[dict[str, Any]]]],
+    flags: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Group --p50 scenarios by mock latency and compute overhead vs direct.
+
+    The p50-overhead gate is judged at 100 RPS per latency setting; p90/p99 are
+    reported for context. Each latency group reuses the non-stream
+    saturation/overhead logic, so an incomplete or saturated run is marked.
+    """
+    if not p50_reps:
+        return {}
+    latencies: dict[str, Any] = {}
+    rate = 100
+    duration = None
+    reps_max = 0
+    for latency, per_target in sorted(p50_reps.items()):
+        group: dict[str, dict[str, Any]] = {}
+        for target in TARGETS:
+            reps = per_target.get(target)
+            if not reps:
+                continue
+            reps.sort(key=lambda r: r["repetition"])
+            rate = int(reps[0].get("rate") or rate)
+            duration = reps[0].get("duration_secs", duration)
+            reps_max = max(reps_max, len(reps))
+            group[target] = _median_scenario(reps, "nonstream", rate)
+        if not group:
+            continue
+        _finalize_nonstream(group, per_target, rate, flags, kind=f"p50@{latency}ms")
+        latencies[str(latency)] = {
+            "mock_latency_ms": latency,
+            "repetitions": max(len(reps) for reps in per_target.values()),
+            "targets": group,
+        }
+    return {
+        "rate": rate,
+        "duration_secs": duration,
+        "repetitions": reps_max,
+        "latencies": latencies,
+    }
+
+
+def _soak(
+    run_dir: Path,
+    entries: list[dict[str, Any]],
+    meta: dict[str, Any],
+    flags: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    """Memory/fd statistics for the single --soak scenario.
+
+    The slope is a least-squares fit over the whole run and over the last 75%
+    of samples, in MB/h. The last-75% slope flags the run when it exceeds the
+    threshold recorded by run.sh in meta.config.soak.max_slope_mb_h.
+    """
+    if not entries:
+        return None
+    entry = entries[-1]
+    cpu_rel = entry.get("cpu")
+    cpu_path = run_dir / cpu_rel if cpu_rel else Path("/nonexistent")
+    mem_kind, series = read_samples(cpu_path)
+    mem_points = [(s["elapsed_s"], s["mem_kb"]) for s in series if s["mem_kb"] is not None]
+    fds = [s["fd"] for s in series if s["fd"] is not None]
+
+    threshold = 5.0
+    try:
+        threshold = float(((meta.get("config") or {}).get("soak") or {}).get("max_slope_mb_h", 5.0))
+    except (TypeError, ValueError):
+        threshold = 5.0
+
+    start_mb = round(mem_points[0][1] / 1024.0, 1) if mem_points else None
+    end_mb = round(mem_points[-1][1] / 1024.0, 1) if mem_points else None
+    max_mb = round(max(kb for _, kb in mem_points) / 1024.0, 1) if mem_points else None
+    slope_whole = _slope_mb_h(mem_points)
+    # The last 75% of the elapsed time, not the last quarter: a 1 h soak fits
+    # 45 min of 1 Hz samples. The first sample anchors the window so a series
+    # that starts at t > 0 (a restarted sampler) is still handled.
+    last_start = (
+        mem_points[0][0] + 0.25 * (mem_points[-1][0] - mem_points[0][0])
+        if mem_points
+        else 0.0
+    )
+    slope_last = _slope_mb_h([point for point in mem_points if point[0] >= last_start])
+    flagged = bool(slope_last is not None and slope_last > threshold)
+
+    limits = None
+    limits_path = Path(str(cpu_path) + ".meta.json")
+    if limits_path.is_file():
+        try:
+            doc = _load_json(limits_path)
+            limits = {"soft": doc.get("nofile_soft"), "hard": doc.get("nofile_hard")}
+        except (OSError, ValueError, json.JSONDecodeError):
+            limits = None
+
+    if flagged:
+        flags.append(
+            {
+                "scenario": "soak",
+                "reasons": [
+                    f"memory slope over the last 75% is {slope_last:.2f} MB/h > {threshold:g} MB/h"
+                ],
+            }
+        )
+
+    return {
+        "target": entry["target"],
+        "rate": entry["rate"],
+        "duration_secs": entry.get("duration_secs"),
+        "rps": entry["rps"],
+        "error_rate": entry["error_rate"],
+        "responses": entry["responses"],
+        "samples": len(series),
+        "memory": {
+            "kind": mem_kind or "none",
+            "start_mb": start_mb,
+            "end_mb": end_mb,
+            "max_mb": max_mb,
+            "slope_mb_h": slope_whole,
+            "slope_last_75pct_mb_h": slope_last,
+            "threshold_mb_h": round(threshold, 3),
+            "flag": flagged,
+        },
+        "fds": {
+            "start": fds[0] if fds else None,
+            "end": fds[-1] if fds else None,
+            "max": max(fds) if fds else None,
+        },
+        "nofile": limits,
+        "raw": entry["raw"],
+        "cpu": cpu_rel,
+    }
+
+
+def _sidecar(run_dir: Path, name: str) -> dict[str, Any] | None:
+    """Optional engine metadata written by run.sh (LiteLLM/Lumewarp mode)."""
+    path = run_dir / name
+    if not path.is_file():
+        return None
+    try:
+        return _load_json(path)
+    except (OSError, ValueError, json.JSONDecodeError):
+        return None
+
+
+def _sse50k(
+    run_dir: Path,
+    entry: dict[str, Any] | None,
+    flags: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    """The --sse50k scenario: concurrency, ramp/hold and per-phase stream stats.
+
+    `peak_open_streams` counts streams the gateway had accepted (2xx
+    `text/event-stream`), while `peak_in_flight` is the old attempt count
+    (including connections still queued). The flag fires when the run had any
+    error, never reached the requested established concurrency, or used more
+    than the 2 GiB PSS target for 50k held streams. The reported `ttft_ms` is
+    the hold probe's histogram (`steady_ttft`) when present, because the main
+    streams are opened during the ramp and held through the run.
+    """
+    if entry is None:
+        return None
+    doc = _load_json(run_dir / entry["raw"])
+    concurrency = int(entry.get("concurrency") or 0)
+    requests = int(doc.get("requests") or 0)
+    errors = int(doc.get("errors") or 0)
+    peak = int(doc.get("peak_open_streams") or 0)
+    peak_in_flight = int(doc.get("peak_in_flight") or peak)
+    retries = int(doc.get("retries") or 0)
+    all_ttft = doc.get("ttft_ms") or {}
+    total = doc.get("total_ms") or {}
+    steady = doc.get("steady_ttft") or {}
+    probe_requests = int(steady.get("requests") or 0)
+    steady_hist = (steady.get("ttft_ms") or {}) if probe_requests else {}
+    ttft = steady_hist or all_ttft
+
+    def _hist(raw: dict[str, Any]) -> dict[str, float | None]:
+        return {key: _num(raw.get(key)) for key in ("p50", "p90", "p99", "max")}
+
+    phases: dict[str, Any] = {}
+    for name in ("ramp", "steady", "drain"):
+        raw = (doc.get("phases") or {}).get(name) or {}
+        phases[name] = {
+            "requests": int(raw.get("requests") or 0),
+            "errors": int(raw.get("errors") or 0),
+            "errors_by_kind": raw.get("errors_by_kind") or {},
+            "ttft_ms": _hist(raw.get("ttft_ms") or {}),
+            "total_ms": _hist(raw.get("total_ms") or {}),
+            "peak_open_streams": int(raw.get("peak_open_streams") or 0),
+            "open_at_start": int(raw.get("open_at_start") or 0),
+            "duration_secs": _num(raw.get("duration_secs")),
+            "rps": _num(raw.get("rps")),
+        }
+
+    cpu_path = run_dir / entry["cpu"] if entry.get("cpu") else Path("/nonexistent")
+    cpu = read_cpu(cpu_path)
+    _, samples = read_samples(cpu_path)
+    fds = [sample["fd"] for sample in samples if sample["fd"] is not None]
+    mem_max = cpu.get("max_mem_mb")
+
+    reasons: list[str] = []
+    if errors:
+        reasons.append(f"{errors} error(s) in the stream run")
+    if peak < concurrency:
+        reasons.append(f"peak established streams {peak} < requested concurrency {concurrency}")
+    if mem_max is not None and mem_max > 2048:
+        kind = cpu.get("mem_kind") or "memory"
+        reasons.append(f"peak {kind.upper()} {mem_max:.0f} MiB > 2048 MiB for {concurrency} streams")
+    if reasons:
+        flags.append({"scenario": "sse50k", "reasons": reasons})
+
+    return {
+        "target": entry.get("target", "lumewarp"),
+        "concurrency": concurrency,
+        "ramp_secs": entry.get("ramp_secs"),
+        "hold_secs": entry.get("hold_secs"),
+        "stream_ms": entry.get("stream_ms"),
+        "probe_rps": entry.get("probe_rps"),
+        "source_ips": entry.get("source_ips") or [],
+        "requests": requests,
+        "errors": errors,
+        "error_rate": round(errors / requests, 6) if requests else 0.0,
+        "errors_by_kind": doc.get("errors_by_kind") or {},
+        "retries": retries,
+        "peak_open_streams": peak,
+        "peak_in_flight": peak_in_flight,
+        "ttft_ms": _hist(ttft),
+        "ttft_source": "steady_probe" if steady_hist else "all_streams",
+        "all_ttft_ms": _hist(all_ttft),
+        "steady_ttft": {
+            "requests": int(steady.get("requests") or 0),
+            "errors": int(steady.get("errors") or 0),
+            "rps": _num(steady.get("rps")),
+            "ttft_ms": _hist(steady_hist),
+            "duration_secs": _num(steady.get("duration_secs")),
+        },
+        "total_ms": _hist(total),
+        "phases": phases,
+        "cpu": cpu,
+        "memory": {
+            "kind": cpu.get("mem_kind"),
+            "max_mb": mem_max,
+            "target_mb": 2048,
+        },
+        "fds": {"max": max(fds) if fds else None},
+        "ok": not reasons,
+        "raw": entry["raw"],
+        "cpu_csv": entry.get("cpu"),
     }
 
 
@@ -693,6 +1043,8 @@ def render_summary(results: dict[str, Any]) -> str:
     config = meta.get("config") or {}
     git = meta.get("git") or {}
     auth = meta.get("auth") or "off"
+    litellm_info = results.get("litellm") or {}
+    lumewarp_info = results.get("lumewarp") or {}
     lines: list[str] = []
     add = lines.append
 
@@ -704,16 +1056,74 @@ def render_summary(results: dict[str, Any]) -> str:
         f"({machine.get('kernel', '?')})"
     )
     add(f"- lumewarp: `{git.get('describe') or git.get('sha') or '?'}`")
-    add(f"- litellm: `{versions.get('litellm', '?')}` (pinned)")
-    add(f"- oha: `{versions.get('oha', '?')}`")
+    if litellm_info.get("ran") is False:
+        litellm_line = f"- litellm: not run ({litellm_info.get('mode', '?')} mode)"
+    else:
+        litellm_line = f"- litellm: `{versions.get('litellm', '?')}`"
+        if litellm_info.get("mode"):
+            litellm_line += f" ({litellm_info['mode']}"
+            if litellm_info.get("spend_logs") is not None:
+                litellm_line += f", {litellm_info['spend_logs']} spend rows"
+            litellm_line += ")"
+    if not litellm_info.get("mode"):
+        litellm_line += " (pinned)"
+    add(litellm_line)
+    if litellm_info.get("image_digest"):
+        add(
+            f"- litellm image: `{litellm_info.get('image') or '?'}` "
+            f"(`{litellm_info['image_digest']}`)"
+        )
+    if litellm_info.get("cpuset") or litellm_info.get("workers") is not None:
+        add(
+            f"- litellm resources: cpuset `{litellm_info.get('cpuset') or 'shared'}` "
+            f"with {litellm_info.get('workers', '?')} workers"
+        )
+    if lumewarp_info:
+        lumewarp_line = f"- lumewarp mode: {lumewarp_info.get('mode', '?')}"
+        if lumewarp_info.get("usage_events") is not None:
+            lumewarp_line += f", {lumewarp_info['usage_events']} usage rows"
+        lumewarp_line += f" (cpuset `{lumewarp_info.get('cpuset') or 'shared'}`)"
+        add(lumewarp_line)
     add(
-        f"- mock: latency {config.get('mock_latency_ms', '?')} ms, "
-        f"{config.get('mock_stream_chunks', '?')} stream chunks × "
-        f"{config.get('mock_chunk_interval_ms', '?')} ms"
+        f"- mode: lumewarp={lumewarp_info.get('mode', '?')}, "
+        f"litellm={litellm_info.get('mode', '?')} "
+        f"({'ran' if litellm_info.get('ran') is not False else 'not run'})"
     )
+    cpusets = machine.get("cpusets") or {}
+    if cpusets.get("mode") == "on":
+        add(
+            f"- CPU split: gateway {cpusets.get('gateway') or '–'}, "
+            f"upstream {cpusets.get('upstream') or '–'}, db {cpusets.get('db') or '–'}, "
+            f"cp {cpusets.get('cp') or '–'}, load {cpusets.get('load') or '–'}; the control "
+            "plane has its own core, both Postgres instances share the db core, and LiteLLM "
+            "is paused while another target is measured."
+        )
+    add(f"- oha: `{versions.get('oha', '?')}`")
+    p50_config = config.get("p50") or {}
+    if p50_config.get("latencies"):
+        latency_text = "/".join(str(v) for v in p50_config["latencies"])
+        add(
+            f"- mock: latency {latency_text} ms (p50 profile), "
+            f"{config.get('mock_stream_chunks', '?')} stream chunks × "
+            f"{config.get('mock_chunk_interval_ms', '?')} ms"
+        )
+    else:
+        add(
+            f"- mock: latency {config.get('mock_latency_ms', '?')} ms, "
+            f"{config.get('mock_stream_chunks', '?')} stream chunks × "
+            f"{config.get('mock_chunk_interval_ms', '?')} ms"
+        )
     add(f"- repetitions: {config.get('repetitions', 1)} (medians shown)")
     if auth == "on":
-        add("- client auth: on (`BENCH_AUTH=1`, one per-run bearer key on both gateways)")
+        if litellm_info.get("mode") == "quickstart" or (
+            lumewarp_info.get("mode") == "control-plane"
+        ):
+            add(
+                "- client auth: quickstart keys (Lumewarp control-plane API key, "
+                "LiteLLM virtual key)"
+            )
+        else:
+            add("- client auth: on (`BENCH_AUTH=1`, one per-run bearer key on both gateways)")
     else:
         add("- client auth: none on both gateways (bench config)")
     add("")
@@ -821,6 +1231,149 @@ def render_summary(results: dict[str, Any]) -> str:
             )
         add("")
 
+    if results.get("p50"):
+        p50 = results["p50"]
+        latencies = p50.get("latencies") or {}
+        add(f"## p50 (low load, {p50.get('rate', 100)} RPS)")
+        add("")
+        add("Overhead p50 is the gate (< 0.1 ms); p90/p99 are context. Each mock")
+        add("latency setting is a separate group; `cmp` is the usual comparability check.")
+        add("")
+        add(
+            "| mock latency ms | target | p50 ms | p90 ms | p99 ms | rps | err % | cmp | "
+            "ovh p50 ms | ovh p90 ms | ovh p99 ms |"
+        )
+        add("|---:|---|---:|---:|---:|---:|---:|---|---:|---:|---:|")
+        for latency in sorted(latencies, key=lambda k: float(k)):
+            group = (latencies[latency] or {}).get("targets") or {}
+            for target in TARGETS:
+                s = group.get(target)
+                if not s:
+                    continue
+                lat = s.get("latency_ms") or {}
+                ovh = s.get("overhead_ms") or {}
+                add(
+                    f"| {latency} | {target} | {_fmt(lat.get('p50'))} | {_fmt(lat.get('p90'))} | "
+                    f"{_fmt(lat.get('p99'))} | {_fmt(s.get('rps'), 0)} | "
+                    f"{_fmt((s.get('error_rate') or 0) * 100, 2)} | {_cmp_text(s, target)} | "
+                    f"{_fmt(ovh.get('p50'))} | {_fmt(ovh.get('p90'))} | {_fmt(ovh.get('p99'))} |"
+                )
+        add("")
+
+    sse50k = results.get("sse50k")
+    if sse50k:
+        ttft = sse50k.get("ttft_ms") or {}
+        total = sse50k.get("total_ms") or {}
+        cpu = sse50k.get("cpu") or {}
+        memory = sse50k.get("memory") or {}
+        fds = sse50k.get("fds") or {}
+        kinds = sse50k.get("errors_by_kind") or {}
+        kind_text = "/".join(
+            str(kinds.get(kind, 0))
+            for kind in ("connect", "status", "timeout", "body", "other")
+        )
+        add("## 50k streams (Lumewarp, SSE, held concurrency)")
+        add("")
+        add("`peak open` counts streams after a 2xx `text/event-stream` header; `peak")
+        add("in-flight` also counts connecting and queued attempts. `steady ttft` is measured")
+        add("by short probe streams opened at a fixed rate during the hold (own client), so")
+        add("it reflects TTFT at full concurrency; `ttft` falls back to all streams when")
+        add("no probe ran. The run is flagged when it had errors, never established the")
+        add("requested concurrency, or exceeded the 2 GiB PSS target.")
+        add("")
+        add(
+            "| conc | ramp s | hold s | stream s | requests | errors "
+            "(connect/status/timeout/body/other) | peak open | peak in-flight | "
+            "steady ttft p50 ms | steady ttft p90 ms | ttft p99 ms | total p99 ms | "
+            "cpu avg/max % | PSS max MiB | fd max | flag |"
+        )
+        add("|---:|---:|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|")
+        add(
+            f"| {sse50k.get('concurrency')} | {sse50k.get('ramp_secs')} | "
+            f"{sse50k.get('hold_secs')} | "
+            f"{_fmt((sse50k.get('stream_ms') or 0) / 1000.0, 1)} | "
+            f"{sse50k.get('requests')} | {kind_text} | "
+            f"{sse50k.get('peak_open_streams')} | {sse50k.get('peak_in_flight')} | "
+            f"{_fmt(ttft.get('p50'))} | "
+            f"{_fmt(ttft.get('p90'))} | {_fmt(ttft.get('p99'))} | "
+            f"{_fmt(total.get('p99'))} | {_fmt(cpu.get('avg_pct'), 1)}/"
+            f"{_fmt(cpu.get('max_pct'), 1)} | {_fmt(memory.get('max_mb'), 1)} | "
+            f"{fds.get('max')} | {'ok' if sse50k.get('ok') else '⚠'} |"
+        )
+        add("")
+        add(
+            f"TTFT source: `{sse50k.get('ttft_source')}`"
+            + (
+                f"; all-streams p99 {_fmt((sse50k.get('all_ttft_ms') or {}).get('p99'))} ms"
+                if sse50k.get("ttft_source") == "steady_probe"
+                else ""
+            )
+            + (
+                f"; {sse50k.get('retries')} retry backoff(s)"
+                if sse50k.get("retries")
+                else ""
+            )
+            + "."
+        )
+        add("")
+        phases = sse50k.get("phases") or {}
+        if phases:
+            add(
+                "| phase | requests | errors | peak open | ttft p50 ms | ttft p99 ms | "
+                "total p99 ms | duration s |"
+            )
+            add("|---|---:|---:|---:|---:|---:|---:|---:|")
+            for name in ("ramp", "steady", "drain"):
+                phase = phases.get(name) or {}
+                phase_ttft = phase.get("ttft_ms") or {}
+                phase_total = phase.get("total_ms") or {}
+                drain = name == "drain"
+                phase_peak = phase.get("peak_open_streams")
+                if drain and not phase_peak:
+                    phase_peak = phase.get("open_at_start")
+                add(
+                    f"| {name} | {phase.get('requests')} | {phase.get('errors')} | "
+                    f"{phase_peak} | "
+                    f"{'–' if drain else _fmt(phase_ttft.get('p50'))} | "
+                    f"{'–' if drain else _fmt(phase_ttft.get('p99'))} | "
+                    f"{'–' if drain else _fmt(phase_total.get('p99'))} | "
+                    f"{_fmt(phase.get('duration_secs'), 1)} |"
+                )
+            add("")
+            add("`drain` starts when the hold ends: no new streams are admitted, the streams")
+            add("opened during the ramp finish, and its peak open is the established count at")
+            add("the hold boundary.")
+            add("")
+
+    soak = results.get("soak")
+    if soak:
+        memory = soak.get("memory") or {}
+        fds = soak.get("fds") or {}
+        add("## Soak (Lumewarp, fixed rate)")
+        add("")
+        add("Memory is PSS over the process tree; slopes are least-squares fits in MB/h.")
+        add("The flag fires when the last-75% slope exceeds the configured threshold.")
+        add("")
+        add(
+            "| target | rate | duration s | rps | err % | mem start MiB | mem end MiB | "
+            "mem max MiB | slope MB/h | slope last 75% MB/h | threshold MB/h | flag | fd start/end/max |"
+        )
+        add("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|")
+        fd_text = (
+            f"{fds.get('start')}/{fds.get('end')}/{fds.get('max')}"
+            if fds.get("max") is not None
+            else "–"
+        )
+        add(
+            f"| {soak.get('target')} | {soak.get('rate')} | {soak.get('duration_secs')} | "
+            f"{_fmt(soak.get('rps'), 0)} | {_fmt((soak.get('error_rate') or 0) * 100, 2)} | "
+            f"{_fmt(memory.get('start_mb'), 1)} | {_fmt(memory.get('end_mb'), 1)} | "
+            f"{_fmt(memory.get('max_mb'), 1)} | {_fmt(memory.get('slope_mb_h'), 2)} | "
+            f"{_fmt(memory.get('slope_last_75pct_mb_h'), 2)} | "
+            f"{_fmt(memory.get('threshold_mb_h'), 2)} | {_fmt(memory.get('flag'))} | {fd_text} |"
+        )
+        add("")
+
     add("## A6 gate (overhead p99, non-stream)")
     add("")
     add("A6 is judged at **1000 RPS**; other rates are informational. A row passes only")
@@ -860,6 +1413,18 @@ def render_summary(results: dict[str, Any]) -> str:
     add(f"kernel       {machine.get('kernel', '?')}")
     add(f"os           {machine.get('os', '?')}")
     add(f"memory       {machine.get('mem_total_mb', '?')} MiB")
+    cpusets = machine.get("cpusets") or {}
+    if not cpusets:
+        add("cpusets      – (not recorded by this run)")
+    elif cpusets.get("mode") == "on":
+        add(
+            f"cpusets      gateway {cpusets.get('gateway')}, upstream {cpusets.get('upstream')}, "
+            f"load {cpusets.get('load')}, db {cpusets.get('db')}"
+        )
+    else:
+        add("cpusets      disabled (all processes share the machine)")
+    add(f"fingerprint  {machine.get('machine_fingerprint', '?')}")
+    add(f"governor     {machine.get('governor') or '–'}")
     add(f"lumewarp git {git.get('describe') or git.get('sha') or '?'}")
     add(f"litellm      {versions.get('litellm', '?')}")
     add(f"oha          {versions.get('oha', '?')}")
@@ -1131,6 +1696,8 @@ def _selftest_main_case() -> int:
         )
         check(results["a6"]["1000"]["judged_at_1000_rps"] is True, "A6 judged at 1k")
         check(results["a6"]["1000"]["reasons"] == [], "A6 pass has no reasons")
+        check(results["p50"] == {}, "no p50 section without p50 entries")
+        check(results["soak"] is None, "no soak section without a soak entry")
 
         lw_stream = results["stream"]["100"]["lumewarp"]
         check(lw_stream["rps"] == 495.0, "stream rps prefers ok_rps")
@@ -1284,8 +1851,367 @@ def _selftest_rewrite() -> int:
     return assertions
 
 
+def _write_cpu_v2(path: Path, mem_kb: list[int], fds: list[int], step_s: int = 360) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8") as fh:
+        fh.write("elapsed_s,cpu_pct,pss_kb,nprocs,fd_count\n")
+        for i, (mem, fd) in enumerate(zip(mem_kb, fds)):
+            fh.write(f"{i * step_s}.0,10.0,{mem},1,{fd}\n")
+
+
+def _selftest_p50_soak() -> int:
+    """p50 groups by mock latency; the soak slope flags only above the threshold."""
+    assertions = 0
+
+    def check(condition: bool, label: str) -> None:
+        nonlocal assertions
+        if not condition:
+            raise AssertionError(label)
+        assertions += 1
+
+    def soak_case(
+        tmp: str, rising: bool = False, memories: list[int] | None = None
+    ) -> dict[str, Any]:
+        run_dir = Path(tmp)
+        manifest: list[dict[str, Any]] = []
+        for latency, overhead in ((0, 0.02), (50, 0.05)):
+            for rep in (1, 2, 3):
+                for target, p50_extra, p90_extra, p99_extra in (
+                    ("direct", 0.0, 0.0, 0.0),
+                    ("lumewarp", overhead, 0.1, 0.2),
+                ):
+                    raw = f"p50/lat-{latency}/{target}/rate-100.rep{rep}.json"
+                    cpu = f"p50/lat-{latency}/{target}/rate-100.rep{rep}.cpu.csv"
+                    (run_dir / raw).parent.mkdir(parents=True, exist_ok=True)
+                    (run_dir / raw).write_text(
+                        json.dumps(
+                            _oha_doc(
+                                50.0 + p50_extra,
+                                50.2 + p90_extra,
+                                50.4 + p99_extra,
+                                100.0,
+                                {"200": 6000},
+                            )
+                        ),
+                        encoding="utf-8",
+                    )
+                    _write_cpu(run_dir / cpu, [10.0, 12.0], 20 * 1024)
+                    manifest.append(
+                        {
+                            "kind": "p50",
+                            "target": target,
+                            "rate": 100,
+                            "repetition": rep,
+                            "connections": 64,
+                            "mock_latency_ms": latency,
+                            "duration_secs": 60,
+                            "raw": raw,
+                            "cpu": cpu,
+                        }
+                    )
+        if memories is None:
+            memories = [
+                round((1000 + (10 * i / 10 if rising else 0)) * 1024) for i in range(11)
+            ]
+        fds = [100 + i for i in range(11)]
+        soak_cpu = "soak/lumewarp.cpu.csv"
+        _write_cpu_v2(run_dir / soak_cpu, memories, fds)
+        Path(str(run_dir / soak_cpu) + ".meta.json").write_text(
+            json.dumps({"pid": 1, "nofile_soft": 1048576, "nofile_hard": 1048576}),
+            encoding="utf-8",
+        )
+        (run_dir / "soak/lumewarp.json").write_text(
+            json.dumps(_oha_doc(50.0, 51.0, 52.0, 1000.0, {"200": 3600000})),
+            encoding="utf-8",
+        )
+        manifest.append(
+            {
+                "kind": "soak",
+                "target": "lumewarp",
+                "rate": 1000,
+                "repetition": 1,
+                "duration_secs": 3600,
+                "raw": "soak/lumewarp.json",
+                "cpu": soak_cpu,
+            }
+        )
+        return build_results(run_dir, {"config": {"soak": {"max_slope_mb_h": 5}}}, manifest)
+
+    with tempfile.TemporaryDirectory(prefix="lumewarp-bench-selftest-p50-") as tmp:
+        results = soak_case(tmp, rising=True)
+        p50 = results["p50"]
+        check(p50["rate"] == 100, "p50 rate")
+        check(p50["repetitions"] == 3, "p50 repetitions")
+        check(sorted(p50["latencies"]) == ["0", "50"], "p50 groups by latency")
+        lw0 = p50["latencies"]["0"]["targets"]["lumewarp"]
+        lw50 = p50["latencies"]["50"]["targets"]["lumewarp"]
+        check(lw0["overhead_ms"]["p50"] == 0.02, "latency 0 p50 overhead")
+        check(lw0["overhead_ms"]["p90"] == 0.1, "latency 0 p90 overhead")
+        check(lw0["overhead_ms"]["p99"] == 0.2, "latency 0 p99 overhead")
+        check(lw50["overhead_ms"]["p50"] == 0.05, "latency 50 p50 overhead")
+        check(lw0["overhead_comparable"] is True, "p50 row comparable")
+
+        soak = results["soak"]
+        check(soak["target"] == "lumewarp", "soak target")
+        check(soak["memory"]["kind"] == "pss", "soak memory kind")
+        check(soak["memory"]["start_mb"] == 1000.0, "soak start memory")
+        check(soak["memory"]["end_mb"] == 1010.0, "soak end memory")
+        check(soak["memory"]["max_mb"] == 1010.0, "soak max memory")
+        check(abs(soak["memory"]["slope_mb_h"] - 10.0) < 0.01, "soak whole slope 10 MB/h")
+        check(
+            abs(soak["memory"]["slope_last_75pct_mb_h"] - 10.0) < 0.01,
+            "soak last-75% slope 10 MB/h",
+        )
+        check(soak["memory"]["threshold_mb_h"] == 5.0, "soak threshold from meta")
+        check(soak["memory"]["flag"] is True, "soak flags above threshold")
+        check(soak["fds"] == {"start": 100, "end": 110, "max": 110}, "soak fd stats")
+        check(soak["nofile"] == {"soft": 1048576, "hard": 1048576}, "soak nofile sidecar")
+        check(any(f["scenario"] == "soak" for f in results["flags"]), "soak flag listed")
+
+        summary = render_summary(results)
+        check("## p50" in summary, "p50 section rendered")
+        check("| 0 | lumewarp | 50.02 |" in summary, "p50 row rendered")
+        check("## Soak" in summary, "soak section rendered")
+        check("slope last 75% MB/h" in summary, "soak slope column rendered")
+        check("`soak`" in summary, "soak flag rendered")
+
+    with tempfile.TemporaryDirectory(prefix="lumewarp-bench-selftest-soak-flat-") as tmp:
+        results = soak_case(tmp, rising=False)
+        soak = results["soak"]
+        check(soak["memory"]["slope_mb_h"] == 0.0, "flat soak whole slope 0")
+        check(soak["memory"]["slope_last_75pct_mb_h"] == 0.0, "flat soak last slope 0")
+        check(soak["memory"]["flag"] is False, "flat soak not flagged")
+        check(not any(f["scenario"] == "soak" for f in results["flags"]), "no soak flag")
+
+    # Pin the window: flat for the first 25% and then rising must be fitted on
+    # the rise (last 75%), while the reverse (early rise then flat) must not be
+    # flagged. A last-quarter window would miss the first case and a first-25%
+    # window would flag the second.
+    with tempfile.TemporaryDirectory(prefix="lumewarp-bench-selftest-soak-late-") as tmp:
+        late = [1000 * 1024] * 3 + [round((1000 + (i - 2) * 5) * 1024) for i in range(3, 11)]
+        results = soak_case(tmp, memories=late)
+        soak = results["soak"]
+        check(
+            soak["memory"]["slope_last_75pct_mb_h"] > 5.0,
+            "late rise is fitted over the last 75%",
+        )
+        check(soak["memory"]["flag"] is True, "late rise is flagged")
+    with tempfile.TemporaryDirectory(prefix="lumewarp-bench-selftest-soak-early-") as tmp:
+        early = [round((1000 + i * 5) * 1024) for i in range(3)] + [1010 * 1024] * 8
+        results = soak_case(tmp, memories=early)
+        soak = results["soak"]
+        check(
+            abs(soak["memory"]["slope_last_75pct_mb_h"] or 0.0) < 0.01,
+            "early rise leaves the last 75% flat",
+        )
+        check(soak["memory"]["flag"] is False, "early rise is not flagged")
+    return assertions
+
+
+def _selftest_sse50k() -> int:
+    """sse50k phases, error/concurrency flags and the engine sidecars."""
+    assertions = 0
+
+    def check(condition: bool, label: str) -> None:
+        nonlocal assertions
+        if not condition:
+            raise AssertionError(label)
+        assertions += 1
+
+    def run_case(
+        tmp: str, errors: int, peak: int, concurrency: int, mem_mb: int = 100, in_flight: int | None = None
+    ) -> dict[str, Any]:
+        run_dir = Path(tmp)
+        raw = {
+            "requests": 1000 + errors,
+            "errors": errors,
+            "errors_by_kind": {
+                "connect": 0,
+                "status": errors,
+                "timeout": 0,
+                "body": 0,
+                "other": 0,
+            },
+            "peak_open_streams": peak,
+            "peak_in_flight": in_flight if in_flight is not None else peak,
+            "retries": 3,
+            "ttft_ms": {"p50": 10.0, "p90": 11.0, "p99": 12.0, "max": 13.0},
+            "total_ms": {"p50": 100.0, "p90": 110.0, "p99": 120.0, "max": 130.0},
+            "steady_ttft": {
+                "requests": 200,
+                "errors": 0,
+                "rps": 20.0,
+                "duration_secs": 30.0,
+                "ttft_ms": {"p50": 6.0, "p90": 7.0, "p99": 8.0, "max": 9.0},
+            },
+            "phases": {
+                "ramp": {
+                    "requests": 400,
+                    "errors": errors,
+                    "errors_by_kind": {"connect": 0, "status": errors, "timeout": 0, "body": 0, "other": 0},
+                    "ttft_ms": {"p50": 20.0, "p90": 21.0, "p99": 22.0, "max": 23.0},
+                    "total_ms": {"p50": 100.0, "p90": 110.0, "p99": 120.0, "max": 130.0},
+                    "peak_open_streams": max(peak - 1, 0),
+                    "duration_secs": 20.0,
+                    "rps": 20.0,
+                },
+                "steady": {
+                    "requests": 600,
+                    "errors": 0,
+                    "errors_by_kind": {"connect": 0, "status": 0, "timeout": 0, "body": 0, "other": 0},
+                    "ttft_ms": {"p50": 10.0, "p90": 11.0, "p99": 12.0, "max": 13.0},
+                    "total_ms": {"p50": 100.0, "p90": 110.0, "p99": 120.0, "max": 130.0},
+                    "peak_open_streams": peak,
+                    "duration_secs": 30.0,
+                    "rps": 20.0,
+                },
+                "drain": {
+                    "requests": 0,
+                    "errors": 0,
+                    "errors_by_kind": {"connect": 0, "status": 0, "timeout": 0, "body": 0, "other": 0},
+                    "ttft_ms": {"p50": 0.0, "p90": 0.0, "p99": 0.0, "max": 0.0},
+                    "total_ms": {"p50": 0.0, "p90": 0.0, "p99": 0.0, "max": 0.0},
+                    "peak_open_streams": 0,
+                    "open_at_start": peak,
+                    "duration_secs": 10.0,
+                    "rps": 0.0,
+                },
+            },
+        }
+        (run_dir / "sse50k").mkdir(parents=True, exist_ok=True)
+        (run_dir / "sse50k/lumewarp.json").write_text(json.dumps(raw), encoding="utf-8")
+        _write_cpu_v2(
+            run_dir / "sse50k/lumewarp.cpu.csv",
+            [mem_mb * 1024] * 5,
+            [1000, 3000, 2000, 1500, 1000],
+        )
+        manifest = [
+            {
+                "kind": "sse50k",
+                "target": "lumewarp",
+                "concurrency": concurrency,
+                "ramp_secs": 20,
+                "hold_secs": 30,
+                "stream_ms": 50000,
+                "source_ips": ["127.0.0.2", "127.0.0.3"],
+                "raw": "sse50k/lumewarp.json",
+                "cpu": "sse50k/lumewarp.cpu.csv",
+            }
+        ]
+        return build_results(run_dir, {"profile": "sse50k"}, manifest)
+
+    with tempfile.TemporaryDirectory(prefix="lumewarp-bench-selftest-sse50k-") as tmp:
+        results = run_case(tmp, errors=0, peak=10000, concurrency=10000, in_flight=10050)
+        section = results["sse50k"]
+        check(section["peak_open_streams"] == 10000, "sse50k peak")
+        check(section["peak_in_flight"] == 10050, "sse50k in-flight peak kept")
+        check(section["retries"] == 3, "sse50k retries")
+        check(section["ok"] is True, "healthy sse50k is ok")
+        check(section["ttft_source"] == "steady_probe", "sse50k uses the hold probe")
+        check(section["ttft_ms"]["p99"] == 8.0, "steady probe p99 is the sse50k TTFT")
+        check(section["all_ttft_ms"]["p99"] == 12.0, "all-streams TTFT kept as context")
+        check(section["phases"]["steady"]["ttft_ms"]["p99"] == 12.0, "phase p99")
+        check(section["phases"]["drain"]["duration_secs"] == 10.0, "drain phase duration")
+        check(section["phases"]["drain"]["open_at_start"] == 10000, "drain population")
+        check(section["fds"]["max"] == 3000, "sse50k fd max")
+        check(section["memory"]["max_mb"] == 100.0, "sse50k pss max")
+        check(section["memory"]["target_mb"] == 2048, "sse50k memory target")
+        check(section["errors_by_kind"]["status"] == 0, "sse50k error kinds")
+        check(not any(f["scenario"] == "sse50k" for f in results["flags"]), "no sse50k flag")
+        summary = render_summary(results)
+        check("## 50k streams" in summary, "sse50k section rendered")
+        check("| 10000 | 20 | 30 | 50.0 |" in summary, "sse50k row rendered")
+        check("| 10000 | 10050 |" in summary, "sse50k in-flight column rendered")
+        check("| steady | 600 | 0 | 10000 |" in summary, "phase row rendered")
+        check("| drain | 0 | 0 | 10000 |" in summary, "drain row rendered")
+        check("TTFT source: `steady_probe`" in summary, "TTFT source rendered")
+
+        # The old attempt count can equal the concurrency while the gateway
+        # established fewer streams (connections stuck before headers); the
+        # gate must use the established count.
+        with tempfile.TemporaryDirectory(prefix="lumewarp-bench-selftest-sse50k-stuck-") as tmp_stuck:
+            results = run_case(tmp_stuck, errors=0, peak=9990, concurrency=10000, in_flight=10000)
+            check(results["sse50k"]["ok"] is False, "stuck connections fail the gate")
+            reasons = " ".join(
+                reason
+                for flag in results["flags"]
+                for reason in flag.get("reasons", [])
+            )
+            check("9990 < requested concurrency 10000" in reasons, "stuck reason")
+
+        # Peak PSS above the 2 GiB target is a check, not just a recorded number.
+        with tempfile.TemporaryDirectory(prefix="lumewarp-bench-selftest-sse50k-mem-") as tmp_mem:
+            results = run_case(tmp_mem, errors=0, peak=10000, concurrency=10000, mem_mb=3000)
+            check(results["sse50k"]["ok"] is False, "memory over target fails")
+            reasons = " ".join(
+                reason
+                for flag in results["flags"]
+                for reason in flag.get("reasons", [])
+            )
+            check("3000 MiB > 2048 MiB" in reasons, "memory reason")
+
+        # Engine sidecars surface in results and the summary header.
+        (Path(tmp) / "litellm-run.json").write_text(
+            json.dumps(
+                {
+                    "mode": "quickstart",
+                    "image": "docker.litellm.ai/berriai/litellm:v1.111.0",
+                    "image_digest": "sha256:abc",
+                    "spend_logs": 42,
+                    "cpuset": "0-3",
+                    "workers": 4,
+                }
+            ),
+            encoding="utf-8",
+        )
+        (Path(tmp) / "lumewarp-run.json").write_text(
+            json.dumps({"mode": "control-plane", "usage_events": 99, "cpuset": "0-3"}),
+            encoding="utf-8",
+        )
+        results = build_results(
+            Path(tmp),
+            {"profile": "sse50k"},
+            [
+                {
+                    "kind": "sse50k",
+                    "target": "lumewarp",
+                    "concurrency": 10000,
+                    "ramp_secs": 20,
+                    "hold_secs": 30,
+                    "stream_ms": 50000,
+                    "source_ips": [],
+                    "raw": "sse50k/lumewarp.json",
+                    "cpu": "sse50k/lumewarp.cpu.csv",
+                }
+            ],
+        )
+        check(results["litellm"]["spend_logs"] == 42, "litellm sidecar")
+        check(results["lumewarp"]["usage_events"] == 99, "lumewarp sidecar")
+        summary = render_summary(results)
+        check("42 spend rows" in summary, "spend rows in summary")
+        check("99 usage rows" in summary, "usage rows in summary")
+        check("sha256:abc" in summary, "digest in summary")
+
+    with tempfile.TemporaryDirectory(prefix="lumewarp-bench-selftest-sse50k-bad-") as tmp:
+        results = run_case(tmp, errors=3, peak=9990, concurrency=10000)
+        section = results["sse50k"]
+        check(section["ok"] is False, "bad sse50k not ok")
+        reasons = [reason for flag in results["flags"] if flag["scenario"] == "sse50k" for reason in flag["reasons"]]
+        check(any("3 error" in reason for reason in reasons), "errors flagged")
+        check(any("9990 <" in reason for reason in reasons), "short peak flagged")
+        check("⚠" in render_summary(results), "bad sse50k row flagged")
+
+    return assertions
+
+
 def run_selftest() -> int:
-    assertions = _selftest_main_case() + _selftest_a6_404() + _selftest_rewrite()
+    assertions = (
+        _selftest_main_case()
+        + _selftest_a6_404()
+        + _selftest_rewrite()
+        + _selftest_p50_soak()
+        + _selftest_sse50k()
+    )
     print(f"selftest: OK ({assertions} assertions)")
     return 0
 

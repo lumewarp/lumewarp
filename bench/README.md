@@ -7,12 +7,19 @@ gate: Lumewarp p99 overhead clearly below LiteLLM's).
   plus `sse-bench` (concurrent SSE clients).
 - `scripts/run.sh` — the benchmark driver: builds release binaries, starts mock /
   Lumewarp / LiteLLM, runs the load, samples CPU/PSS, aggregates results.
+- `scripts/cp_harness.py` — throwaway control-plane stack (Postgres, control
+  plane and a CP-mode gateway with a real key and usage reporting) used by the
+  default quickstart mode.
 - `scripts/ci_check.py` — CI gate over the latest `results.json` (used by the
   `bench` workflow).
-- `lumewarp/config.yaml` — standalone gateway config for the bench (open by
-  default; `BENCH_AUTH=1` templates a per-run key into `server.api_keys`).
-- `litellm/config.yaml` — LiteLLM pointed at the mock upstream, quiet settings,
-  pinned version.
+- `lumewarp/config.yaml` — standalone gateway config for the no-DB mode (open
+  by default; `BENCH_AUTH=1` templates a per-run key into `server.api_keys`).
+- `lumewarp/config-sse50k.yaml` — standalone config for `--sse50k`: four
+  upstreams and the `weighted` router `mock` over them.
+- `litellm/config-quickstart.yaml` — LiteLLM for the default quickstart mode
+  (database, virtual key, spend logs).
+- `litellm/config.yaml` — LiteLLM for the no-DB mode, quiet settings.
+- `litellm/config-cheapest-first.yaml` — the five-deployment policy comparison.
 - `results/` — run output (gitignored; only `.gitkeep` is tracked).
 
 ## What is measured
@@ -23,8 +30,58 @@ with the same request body:
 | target   | listens on | server |
 |----------|-----------|--------|
 | `direct` | :9000     | mock upstream (baseline) |
-| `lumewarp` | :4000   | `gateway/target/release/lumewarp` |
-| `litellm` | :4001   | `litellm[proxy]==1.106.2` via `uvx`, `--num_workers $(nproc)` |
+| `lumewarp` | :4000   | `gateway/target/release/lumewarp` (standalone, or CP mode via `cp_harness.py`) |
+| `litellm` | :4001   | `litellm[proxy]==1.111.0` via `uvx` (nodb), or the pinned Docker image with Postgres (quickstart) |
+
+### LiteLLM modes and equal resources
+
+`BENCH_LITELLM_MODE` selects how LiteLLM and its counterpart are set up:
+
+- **`quickstart` (default when LiteLLM runs)** follows the LiteLLM Docker
+  quickstart: the pinned
+  `docker.litellm.ai/berriai/litellm:v1.111.0` image with a throwaway
+  `postgres:16`, random `LITELLM_MASTER_KEY` / `LITELLM_SALT_KEY`,
+  `STORE_MODEL_IN_DB=True`, spend logs **on**, and one virtual key created with
+  `POST /key/generate` that every LiteLLM request uses. The run records the
+  resolved image digest and waits (`LITELLM_SPEND_WAIT_SECS`, 180 s) for the
+  number of `LiteLLM_SpendLogs` rows to reach the successful request count
+  before recording it; after each LiteLLM scenario it additionally waits a
+  bounded `LITELLM_SPEND_SETTLE_SECS` (60 s) for the queue to catch up. The mock
+  returns one fixed response id (`mock-001`), which LiteLLM uses as the
+  spend-log primary key, so the driver installs a bench-only trigger on the
+  throwaway database that appends a unique suffix to each request id; the
+  gateway itself and the spend pipeline are unchanged. The `lumewarp` target
+  is the realistic counterpart: `cp_harness.py` starts a real control plane,
+  Postgres and a CP-mode gateway, seeds one API key, and the run verifies that
+  `usage_events` rows were reported. Both containers are removed on exit
+  (including after a failure). The LiteLLM container is paused while another
+  target is measured and unpaused with a short settle before its own scenarios,
+  so its spend drain and periodic jobs do not run on the gateway cores during
+  Lumewarp's measurement; its CPU column is sampled with `docker stats`
+  (container PSS stays empty because it is not comparable).
+- **`nodb`** is the previous comparison: `uvx litellm[proxy]==1.111.0` with no
+  database, no spend logging and no client auth unless `BENCH_AUTH=1`, against
+  the standalone Lumewarp YAML. `BENCH_POLICY=cheapest-first` and `--sse50k`
+  are no-DB by definition, and `--p50`, `--soak` or `BENCH_LITELLM=0` default
+  to nodb/standalone: set `BENCH_LITELLM_MODE=quickstart` explicitly to measure
+  the CP path without LiteLLM.
+
+Both gateways under test get the **same CPU set** (`BENCH_CPUSET_GATEWAY`, 4
+CPUs by default): LiteLLM runs in a container with
+`--cpuset-cpus=<gateway set>` and `--num_workers` = the size of that set; the CP
+harness starts Lumewarp under `taskset -c <gateway set>` (the standalone path
+uses `taskset` too). The mock, the load generator/samplers, both Postgres
+instances and the control plane have disjoint sets: `BENCH_CPUSET_UPSTREAM`,
+`BENCH_CPUSET_LOAD`, `BENCH_CPUSET_DB` and `BENCH_CPUSET_CP`. The cpusets and
+worker count are recorded in `meta.json`, and a `machine_fingerprint` refuses
+comparisons across different layouts.
+
+In quickstart mode both gateways require a key (Lumewarp's control-plane API
+key, LiteLLM's virtual key); `direct` stays unauthenticated. In nodb mode,
+`BENCH_AUTH=1` generates one random key per run, writes its SHA-256 into the
+standalone `server.api_keys`, sets LiteLLM's master key and sends a bearer from
+`oha` and `sse-bench`. Spend logs are on only in quickstart; message logging and
+retries are off everywhere. Do not deploy these configs.
 
 - **Non-stream**: fixed-rate `POST /v1/chat/completions`, keep-alive, via `oha`
   with `--latency-correction` (coordinated-omission correction). Rates 1000 RPS
@@ -55,18 +112,6 @@ error rate is ≤ 1%, and direct is not saturated. **A6 is judged at 1000 RPS**;
 the 300 RPS row (and any other rate) is informational but shown in the same
 table with reasons.
 
-By default there is no client auth on either gateway: Lumewarp's bench config
-leaves `server.api_keys` empty, and LiteLLM runs without a master key via its
-local-only `dangerously_permit_weak_or_unset_master_key` flag. Set
-`BENCH_AUTH=1` to measure the authenticated path instead: `run.sh` generates a
-random 32-byte key per run, writes its SHA-256 into the templated Lumewarp
-`server.api_keys` list, sets LiteLLM's `general_settings.master_key` (and drops
-the weak-key escape hatch), and sends `Authorization: Bearer …` from `oha` and
-`sse-bench` to both gateways. The direct mock-upstream baseline stays
-unauthenticated, and `meta.json` / `summary.md` record `auth: on|off`.
-
-No DB, no spend logging, no retries, no message logging. Do not deploy these
-configs.
 
 The mock only has fast paths for model `mock`; the driver always sends
 `"model": "mock"` (dynamic model names are serialized per request and would skew
@@ -78,6 +123,47 @@ event, matching vLLM/OpenAI prefill-after-headers behavior. This is useful when
 validating gateway TTFT/overhead metrics; it does not affect non-stream or
 embedding responses. Default off.
 
+## 50,000 concurrent streams (`--sse50k`)
+
+`--sse50k` measures Lumewarp standalone (no LiteLLM, no direct baseline) with a
+long-lived SSE workload: `SSE50K_CONCURRENCY` streams opened linearly over
+`SSE50K_RAMP_SECS`, held through `SSE50K_HOLD_SECS`, then drained. While streams
+are held, `sse-bench` opens short probe streams at `SSE50K_PROBE_RPS` (default
+10) on their own client and reads their first token; that histogram is the
+reported **steady TTFT** at full concurrency. Reported: peak established
+streams (2xx `text/event-stream`), peak in-flight attempts, errors by kind,
+steady TTFT and all-stream TTFT, total percentiles, per-phase ramp/steady/drain
+statistics, peak PSS and fd count, retries and throughput.
+
+Loopback has ~28,232 ephemeral ports per 4-tuple. The profile therefore runs the
+mock as one process with four listeners (`MOCK_PORT` … `MOCK_PORT+3`, see
+`lumewarp/config-sse50k.yaml`) and passes four client source addresses
+(`SSE50K_SOURCE_IPS`, default 127.0.0.2–127.0.0.5) to `sse-bench`. Both sides
+need a raised fd limit: the profile refuses to start below
+`2 × SSE50K_CONCURRENCY + 8192` and warns below 1,048,576. It also warns about
+`net.core.somaxconn < 4096`, a narrow `ip_local_port_range`, and
+`tcp_tw_reuse=0`.
+
+Streams last `SSE50K_STREAM_MS` (default `(ramp + hold) × 1000`), so the full
+concurrency is held from the end of the ramp; in-flight streams drain after the
+hold, and the `drain` phase starts at the hold boundary with no new streams. The
+probe, not the long streams, supplies the TTFT measured while 50k streams are
+held. The run is flagged when it has errors, never establishes the requested
+concurrency (the old in-flight count can reach it with connections still stuck
+before headers), or exceeds the 2 GiB PSS target for 50k streams. A slot that
+fails backs off 100 ms ± jitter instead of retrying in a tight loop. Example:
+
+```sh
+ulimit -n 1048576
+SSE50K_CONCURRENCY=10000 SSE50K_RAMP_SECS=20 SSE50K_HOLD_SECS=30 \
+MOCK_PORT=9100 LUMEWARP_PORT=4110 \
+  bench/scripts/run.sh --sse50k --no-build
+```
+
+The raw JSON is `sse50k/lumewarp.json`; `results.json.sse50k` and `summary.md`
+carry the aggregated section. `--sse50k` never runs LiteLLM and always uses the
+standalone gateway (so it is unaffected by `BENCH_LITELLM_MODE`).
+
 ## Routing policy: cheapest-first, plugin vs LiteLLM custom strategy
 
 `BENCH_POLICY=cheapest-first` makes both gateways run **the same routing policy**
@@ -86,7 +172,7 @@ pointing at the same mock upstream model, priced 1..5 nano-USD per million input
 tokens. The cheapest member (`m0`) therefore serves every request on both sides,
 so the run compares the gateways, not the policies.
 
-| | Lumewarp | LiteLLM 1.106.2 |
+| | Lumewarp | LiteLLM 1.111.0 |
 | --- | --- | --- |
 | router | `gateway/plugins/router/cheapest-first` (WASM), loaded from `LUMEWARP_ROUTER_PLUGIN_DIR` | `CustomRoutingStrategyBase.async_get_available_deployment` in `bench/litellm/cheapest_first_strategy.py` |
 | config | `bench/lumewarp/config-cheapest-first.yaml` (`strategy: cheapest_first`, per-member `input_price_nano_usd_per_mtok`) | `bench/litellm/config-cheapest-first.yaml` (five deployments, `model_info.input_cost_per_token`) |
@@ -96,7 +182,8 @@ so the run compares the gateways, not the policies.
 The bench uses distinct prices, so the tie-break never decides a request.
 
 LiteLLM's config schema only accepts its built-in strategy names, so the proxy
-cannot be told about a custom class in `config.yaml`. The strategy is installed
+cannot be told about a custom class in `config.yaml` (this comparison runs in
+`BENCH_LITELLM_MODE=nodb`). The strategy is installed
 through a supported extension point instead: `run.sh` starts the proxy with
 `LITELLM_WORKER_STARTUP_HOOKS=cheapest_first_strategy:install` and
 `PYTHONPATH=bench/litellm`, and `install()` wraps `Router.routing_strategy_init`,
@@ -119,7 +206,7 @@ BENCH_LITELLM=0 bench/scripts/run.sh --quick
 Self-test of the LiteLLM side (no proxy, no network):
 
 ```sh
-uvx --from 'litellm[proxy]==1.106.2' python -I \
+uvx --from 'litellm[proxy]==1.111.0' python -I \
   bench/litellm/cheapest_first_strategy.py --selftest
 ```
 
@@ -184,18 +271,34 @@ the control plane emits the same `RateLimitScope`s.
 - Rust toolchain (asdf) for release builds.
 - `oha` 1.16 (`oha --version`; uses `--output-format json` and
   `--latency-correction`).
-- `uv`/`uvx`; LiteLLM is pinned to `1.106.2` (`LITELLM_VERSION` in `run.sh`,
-  documented in `litellm/config.yaml`). First run downloads the wheel.
+- Docker (daemon reachable) for the default quickstart mode: it pulls
+  `docker.litellm.ai/berriai/litellm:v1.111.0` (about 2.3 GB) and
+  `postgres:16` on the first run, and starts the CP harness's own Postgres.
+  `BENCH_LITELLM_MODE=nodb` needs no Docker.
+- `uv`/`uvx` for nodb mode and for the control plane inside `cp_harness.py`.
+  LiteLLM is pinned to 1.111.0 (`LITELLM_VERSION` in `run.sh`, documented in
+  `litellm/config*.yaml`). First run downloads the wheel.
+- `taskset` (util-linux) and at least 10 available CPUs for the default
+  cpuset layout (4 gateway + 2 upstream + 1 db + 1 cp + 2 load). On smaller
+  machines pinning is disabled with a warning; the 4-vCPU CI runner runs
+  unpinned.
 - `python3` (stdlib only) for `/proc` sampling and aggregation. No `jq` needed.
-- Free TCP ports 9000, 4000, 4001 unless overridden.
+- Free TCP ports unless overridden: 9000 (mock), 4000 (Lumewarp), 4001
+  (LiteLLM), a startup-picked free port for the throwaway LiteLLM Postgres
+  (`LITELLM_PG_PORT` pins it), and 9001–9003 for `--sse50k`. The latter also
+  needs `ulimit -n` (see the 50k section).
 
 ## Usage
 
 ```sh
-bench/scripts/run.sh --quick        # ~3 min including LiteLLM startup
+bench/scripts/run.sh --quick        # default: LiteLLM quickstart + CP Lumewarp
 bench/scripts/run.sh --full         # 3 reps of 300/1k/5k/10k + stream 100/1000, ~30 min
-bench/scripts/run.sh --quick --no-build
-BENCH_AUTH=1 bench/scripts/run.sh --quick   # authenticated path (per-run key)
+BENCH_LITELLM_MODE=nodb bench/scripts/run.sh --quick   # the old no-DB comparison
+BENCH_AUTH=1 BENCH_LITELLM_MODE=nodb bench/scripts/run.sh --quick  # keyed no-DB
+bench/scripts/run.sh --p50          # 100 RPS x 600 s x 3, standalone (LiteLLM off)
+bench/scripts/run.sh --soak         # Lumewarp only, 1 h at 1000 RPS
+ulimit -n 1048576 SSE50K_CONCURRENCY=10000 \
+  bench/scripts/run.sh --sse50k     # held-stream profile (see above)
 bench/scripts/run.sh --help         # all environment overrides
 ```
 
@@ -209,17 +312,30 @@ MOCK_PORT=9100 LUMEWARP_PORT=4100 LITELLM_PORT=4101 bench/scripts/run.sh --quick
 ```
 
 `BENCH_POLICY=cheapest-first` runs the same routing policy on both gateways (see
-"Routing policy" above); it builds the router plugin components and needs
-`LUMEWARP_ROUTER_PLUGIN_DIR` (default `gateway/target/plugins/router`).
+"Routing policy" above); it builds the router plugin components, needs
+`LUMEWARP_ROUTER_PLUGIN_DIR` (default `gateway/target/plugins/router`) and is
+only available in `BENCH_LITELLM_MODE=nodb`.
+
+`BENCH_REWRITE` and `BENCH_OTEL` are likewise no-DB features: the default
+quickstart mode has no standalone config to add the rewrite route to and
+`cp_harness.py` does not forward OTEL environment variables. `--sse50k` ignores
+both.
 
 Other useful overrides: `MOCK_LATENCY_MS` (default 50), `MOCK_STREAM_CHUNKS`,
 `MOCK_CHUNK_INTERVAL_MS`, `MOCK_HEADERS_FIRST` (see below), `BENCH_AUTH`
-(`0`/`1`, default `0`), `BENCH_REWRITE`, `BENCH_EMBED_BYTES`, `EMBED_RATES`,
-`BENCH_LITELLM`, `LITELLM_WORKERS`,
-`LITELLM_VERSION`, `DURATION_SECS`, `WARMUP_SECS`, `RATES`,
-`STREAM_CONCURRENCIES`, `REPEAT`, `SETTLE_SECS`, `HEALTH_TIMEOUT_SECS`,
-`RESULTS_DIR`, `RUN_ID`, plus `MOCK_BIN`/`SSE_BENCH_BIN`/`LUMEWARP_BIN` for
-prebuilt binaries.
+(`0`/`1`, default `0`, no-DB only), `BENCH_LITELLM_MODE` (`quickstart`/`nodb`),
+`LITELLM_IMAGE`, `LITELLM_PG_IMAGE`, `LITELLM_PG_PORT` (free by default),
+`LITELLM_HEALTH_TIMEOUT_SECS`, `LITELLM_SPEND_WAIT_SECS`,
+`LITELLM_SPEND_SETTLE_SECS`, `LITELLM_SETTLE_SECS`, `BENCH_REWRITE`, `BENCH_EMBED_BYTES`,
+`EMBED_RATES`, `BENCH_LITELLM`, `LITELLM_WORKERS`, `LITELLM_VERSION`,
+`DURATION_SECS`, `WARMUP_SECS`, `RATES`, `STREAM_CONCURRENCIES`, `REPEAT`,
+`SETTLE_SECS`, `HEALTH_TIMEOUT_SECS`, `BENCH_CPUSET_GATEWAY`,
+`BENCH_CPUSET_UPSTREAM`, `BENCH_CPUSET_LOAD`, `BENCH_CPUSET_DB`,
+`BENCH_CPUSET_CP`, `BENCH_P50_DURATION`, `BENCH_SOAK_RATE`, `BENCH_SOAK_DURATION`,
+`BENCH_SOAK_MAX_SLOPE_MB_H`, `SSE50K_CONCURRENCY`, `SSE50K_RAMP_SECS`,
+`SSE50K_HOLD_SECS`, `SSE50K_STREAM_MS`, `SSE50K_CHUNK_INTERVAL_MS`,
+`SSE50K_TIMEOUT_SECS`, `SSE50K_PROBE_RPS`, `SSE50K_SOURCE_IPS`, `RESULTS_DIR`, `RUN_ID`, plus
+`MOCK_BIN`/`SSE_BENCH_BIN`/`LUMEWARP_BIN` for prebuilt binaries.
 
 Exit code: **0** for a completed run (saturation is recorded, not fatal), **2**
 for infrastructure failure (missing tool/binary, port in use, a server that fails
@@ -242,18 +358,24 @@ not meaningful.
 
 ```
 bench/results/<UTC timestamp>/
-  meta.json                  machine, git sha, versions, knobs, auth on/off,
-                             binary hashes
+  meta.json                  schema v2: machine, cpusets, fingerprint, git sha,
+                             versions, LiteLLM mode/image/digest, knobs
   results.json               per target/scenario medians + overhead + flags
   summary.md                 markdown tables + machine info
   scenarios.jsonl            manifest consumed by the aggregator
+  litellm-run.json           mode, image, digest, spend rows, cpuset, workers
+  lumewarp-run.json          standalone/control-plane, CP url/zone, usage rows
   nonstream/<target>/rate-<N>.rep<M>.json      raw oha JSON
-  nonstream/<target>/rate-<N>.rep<M>.cpu.csv   /proc samples (1 Hz, PSS)
+  nonstream/<target>/rate-<N>.rep<M>.cpu.csv   /proc samples (1 Hz, PSS, fds)
   stream/<target>/c<N>.rep<M>.json             raw sse-bench JSON
   stream/<target>/c<N>.rep<M>.cpu.csv
   embeddings/<target>/rate-<N>.rep<M>.json     with BENCH_EMBED_BYTES
+  p50/lat-<N>/<target>/rate-<N>.rep<M>.json    --p50
+  soak/lumewarp.json + .cpu.csv                --soak
+  sse50k/lumewarp.json + .cpu.csv              --sse50k
   configs/                   templated configs actually used
-  logs/                      server + sampler logs
+  logs/                      server, container, harness + sampler logs
+  cp/                        cp_harness.py state (harness.json, CP logs)
 ```
 
 `results.json` layout: `nonstream[rate][target]` and `stream[concurrency][target]`
@@ -261,7 +383,10 @@ each contain median `latency_ms`/`ttft_ms`, `rps`, `error_rate`, `repetitions`,
 `overhead_ms`, `overhead_p99_min`/`overhead_p99_max`, `overhead_comparable`,
 `cpu {avg_pct, max_pct, avg_mem_mb, max_mem_mb}` plus `mem_kind`, `saturated`,
 `saturated_repetitions`, `saturation_reasons` and the raw file list. `a6` holds
-the per-rate pass/reasons. `mem_kind` is `pss` for new runs (`smaps_rollup`, so
+the per-rate pass/reasons; `p50` and `soak` are the extra profiles (empty/null
+elsewhere). `litellm` and `lumewarp` repeat the engine sidecars, and `sse50k`
+contains the held-stream section (peak established and in-flight streams,
+steady-probe TTFT, per-kind errors, phase detail, peak PSS/fds, retries). `mem_kind` is `pss` for new runs (`smaps_rollup`, so
 LiteLLM worker pages are not double-counted) and `rss` for old runs sampled
 before PSS support.
 
@@ -407,8 +532,26 @@ Lumewarp accepts a negative request. Latency is not gated there.
 
 ## Notes
 
-- LiteLLM startup takes ~10–60 s with 20 workers (health check timeout is 180 s
-  by default; `SETTLE_SECS` lets workers finish booting).
+- LiteLLM quickstart startup includes Prisma migrations: allow up to
+  `LITELLM_HEALTH_TIMEOUT_SECS` (300 s by default; the nodb path still uses
+  `HEALTH_TIMEOUT_SECS`). The first run also pulls the image (~2.3 GB).
+- The driver removes `lumewarp-bench-litellm-<run>` and
+  `lumewarp-bench-litellm-pg-<run>` on exit, and calls `cp_harness.py down`
+  (which removes its `lw-bench-pg-*` container). After a run, `docker ps -a`
+  should show no bench containers; `--sse50k` needs no Docker.
+- The control plane runs on `BENCH_CPUSET_CP` (its own core by default),
+  separate from `BENCH_CPUSET_DB` that both gateway databases share. In
+  quickstart the LiteLLM container is paused while direct or Lumewarp is
+  measured and unpaused with `LITELLM_SETTLE_SECS` before its own scenarios;
+  each LiteLLM scenario ends with a bounded `LITELLM_SPEND_SETTLE_SECS` wait
+  for the spend queue.
+- The containerized LiteLLM runs under its image's UID, so the host `/proc`
+  sampler cannot read its memory or fds (and `kill -0` returns EPERM). The
+  driver asks Docker for liveness, samples container CPU with `docker stats`,
+  and leaves LiteLLM's PSS cell empty in quickstart mode (container memory is
+  not comparable to the gateway's PSS).
+- LiteLLM startup takes ~10–60 s in nodb mode with 20 workers (health check
+  timeout is 180 s by default; `SETTLE_SECS` lets workers finish booting).
 - The full profile's 5 s warmup is only for non-stream scenarios, and is repeated
   for every repetition.
 - Run on an otherwise idle machine; all three servers share the CPU with the
@@ -416,6 +559,13 @@ Lumewarp accepts a negative request. Latency is not gated there.
 - Benchmark results are local artifacts: `bench/results/*` is gitignored.
 
 ## Recorded results
+
+> **Old setup.** The table below predates the P0 bench: LiteLLM 1.106.2 in
+> no-db mode with 20 workers (`nproc`), standalone Lumewarp and no CPU pinning.
+> New runs use the LiteLLM quickstart (Docker, Postgres, virtual key, spend
+> logs), the CP-mode Lumewarp counterpart, a 4-core gateway cpuset (LiteLLM
+> workers = cores) and a different `machine_fingerprint`. These numbers are
+> kept for history and are not comparable with new runs.
 
 Same machine for every run: 20 × i7-12700, WSL2, idle, mock latency 50 ms,
 20 SSE chunks × 10 ms, LiteLLM 1.106.2 with 20 workers, medians of 3 runs.
@@ -441,6 +591,41 @@ shown 0.5–1.8 ms for the same binary). A same-session A/B with key auth, quick
 profile, 5 repetitions: the `1cf38c7` binary 0.15 ms non-stream / 1.44
 [0.03–1.70] ms stream TTFT; the later binary 0.10 ms / 0.74 [0.19–4.48] ms. No regression.
 
+## Config propagation and feature costs
+
+`config_propagation.py` measures one model-price PATCH per run: the gateway
+`/metrics` is polled every 5 ms in its own thread from t0, while the publish
+time is the new version row's `created_at` read once after the apply, so
+control-plane polling does not slow the compile it measures. `--runs` defaults
+to 100 because percentiles are nearest-rank (20–50 runs make p99 the maximum);
+the total p99 gate is 2000 ms and `--strict` makes it non-zero.
+
+`feature_costs.py` runs `baseline`, `native-router` (built-in weighted over the
+same five members), `wasm-router` (cheapest-first plugin over those members),
+`rewrite`, `cp-1key`, `cp-10kkeys`, `cp-key-limit` (the same rpm limit without
+Redis) and `cp-shared-limits` (that limit with Redis). Each row's Δ is against
+its `reference`: native vs baseline isolates the router topology, WASM vs
+native isolates the router implementation, 10k vs one key isolates snapshot
+size, and Redis vs key-limit isolates shared-limit counting. Repetitions are
+not interleaved, so Δ is a difference of medians, not a paired difference. A
+non-zero `lumewarp_shared_limits_fallback` after the load flags the shared
+limits row; oha candidates outside `OHA_BIN`/`PATH` are sha256-verified.
+
+## A/B (two refs)
+
+`bench/scripts/ab.sh <ref-a> <ref-b> [run.sh args...]` builds each ref in its own
+`git worktree`, then alternates `run.sh --no-build` runs (A, B, A, B, ...) with
+the same ports and CPU sets. It defaults to `BENCH_LITELLM=0` and
+`BENCH_LITELLM_MODE=nodb`, records each binary in `ab-build.json`, and ends with
+`bench/scripts/compare.py`, which refuses mismatched machine fingerprints, CPU
+sets or profiles and marks a p99 delta as a regression only when it is above
++10 % and more than +0.1 ms. `AB_REPEAT` controls the
+pairs (default 3); the worktrees and scratch directory are removed on exit.
+
+```bash
+AB_REPEAT=1 bench/scripts/ab.sh main . --quick
+```
+
 ## CI
 
 - The `ci` workflow's `bench-crate` job runs `cargo fmt/clippy/test` for
@@ -452,9 +637,13 @@ profile, 5 repetitions: the `1cf38c7` binary 0.15 ms non-stream / 1.44
 - The `bench` workflow runs `bench/scripts/run.sh --quick` and the Locust smoke
   on every release and by hand, not on push: run `bench/` locally for a change on
   the request path. A `workflow_dispatch` run can choose `profile` (`quick` or `full`) and `repeat`
-  (repetitions; default 1). It uses 4 LiteLLM workers on the 4-vCPU runner,
-  raises `ulimit -n`, installs prebuilt, sha256-verified oha 1.16 and caches the
-  uv/LiteLLM cache. Dispatch inputs are passed to the scripts through `env:`.
+  (repetitions; default 1). It pins `LITELLM_VERSION=1.111.0`, raises
+  `ulimit -n`, installs prebuilt, sha256-verified oha 1.16 and caches the
+  uv/LiteLLM cache. CI sets `BENCH_LITELLM_MODE=nodb`, so it does not pull the
+  LiteLLM image or start the throwaway Postgres containers; the runner has 4
+  vCPUs, so pinning is disabled and both gateways share the machine (the
+  quickstart mode is for local runs). Dispatch inputs are passed to the scripts
+  through `env:`.
 - The run directory is deterministic: `RUN_ID=<github.run_id>-<run_attempt>`,
   so the benchmark, `ci_check.py` and the step summary all use
   `bench/results/${RUN_ID}` (no mtime-based guessing).
@@ -464,7 +653,12 @@ profile, 5 repetitions: the `1cf38c7` binary 0.15 ms non-stream / 1.44
   Lumewarp scenario with > 1% errors or saturation, Lumewarp non-stream
   overhead p99 > 5 ms (when Lumewarp is not saturated), Lumewarp stream TTFT
   overhead p99 > 10 ms (when not saturated), or Lumewarp's non-stream p99
-  overhead being worse than LiteLLM's at the A6 rate (1000 RPS).
+  overhead being worse than LiteLLM's at the A6 rate (1000 RPS). It also
+  reports the LiteLLM mode/spend rows, the Lumewarp mode/usage rows and the
+  `sse50k` section; on an `--sse50k`-only run that section replaces the A6 gate
+  (errors, a peak below the requested established concurrency, or PSS above
+  2048 MiB fail). The `p50` and `soak` profiles are their own sections and are
+  exempt from the A6 row / non-stream scenario requirement.
 - The absolute A6 thresholds (p99 < 1 ms, ratio ≤ 20%) remain
   `::warning::`-only annotations: GitHub runners are noisy and A6 is judged on
   an idle machine.

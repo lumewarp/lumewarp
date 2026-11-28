@@ -148,11 +148,12 @@ upstream `signatures`; point clients at the gateway, never at these ports direct
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
-| `--listen` | `127.0.0.1:9000` | Socket address (IPv4 or IPv6) |
+| `--listen` | `127.0.0.1:9000` | Socket address (IPv4 or IPv6); repeat the flag or comma-separate addresses to listen on several. One accept loop per address, all sharing the same `App` state |
 | `--latency-ms` | `50` | Async delay before headers and the first body frame (or SSE prefill with `--headers-first`) |
 | `--headers-first` | off | Send SSE headers immediately, then wait `--latency-ms` before the first event |
 | `--stream-chunks` | `20` | Number of content events (can be zero) |
 | `--chunk-interval-ms` | `10` | Async delay between content events |
+| `--stream-duration-ms` | `0` (off) | Chat/completions and `/v1/responses` SSE: emit content events until this many milliseconds elapse instead of exactly `--stream-chunks`, then send stop/usage/`[DONE]` (or the completed event). A zero chunk interval becomes 1 ms in this mode, so the loop cannot spin. First content is still immediate |
 | `--echo` | off | Reflect method, path, headers and original JSON body |
 | `--workers` | available parallelism | Tokio worker threads, must be positive |
 | `--fail-every` | `0` (disabled) | Fail every Nth POST inference request |
@@ -233,7 +234,10 @@ non-stream and embedding requests in echo mode return only the echo object. Its 
 preserves the original JSON bytes, including unknown fields and numeric
 representations.
 
-The HTTP/1 server uses keep-alive and TCP_NODELAY. Default-model JSON and SSE
+The HTTP/1 server uses keep-alive and TCP_NODELAY. Its listen backlog is
+`net.core.somaxconn` (at least 1024), read at startup, so tens of thousands of
+concurrent connections can complete their handshakes instead of being dropped
+at the tokio default of 1024. Default-model JSON and SSE
 fragments are serialized at startup and shared as reference-counted Bytes; dynamic
 model names are serialized per request. **Benchmarks must use model `mock`** to
 avoid per-request payload re-serialization skewing the baseline. Requests first
@@ -249,28 +253,93 @@ embedding requests parse `input` into a JSON tree. Zero-latency mode skips timer
 ./target/release/sse-bench --url http://127.0.0.1:9000/v1/completions \
   --endpoint completions --api-key sk-mock --concurrency 32 \
   --duration-secs 10 --out stream.json
+./target/release/sse-bench --url http://127.0.0.1:4100 \
+  --source-ip 127.0.0.2 --source-ip 127.0.0.3 \
+  --concurrency 50000 --ramp-secs 120 --hold-secs 600 --timeout-secs 600 \
+  --out sse50k.json
 ```
 
-`--url` is required: accepts an HTTP server root, `/v1` base or complete endpoint.
-`--endpoint chat|completions` defaults to `chat`, `--model` to `mock`, concurrency
-to 1; optional `--api-key` sends a bearer token. Specify exactly one positive
-`--duration-secs` or `--requests`. Duration limits starting requests; in-flight
-requests drain (60-second per-request timeout). The pooled client consumes each
-HTTP body to EOF to allow connection reuse. HTTPS is not enabled in this local
-benchmark client.
+`--url` is required and repeatable: each value accepts an HTTP server root, `/v1`
+base or complete endpoint, and successive streams rotate through the list (for a
+gateway with several listeners or a set of replicas). `--endpoint chat|completions`
+defaults to `chat`, `--model` to `mock`, concurrency to 1; optional `--api-key`
+sends a bearer token. Specify exactly one of `--duration-secs`, `--requests` or
+`--hold-secs`:
 
-Output goes to stdout or `--out`: `requests` counts all attempts, `errors` counts
-non-2xx, invalid SSE/JSON, missing content/`[DONE]`, transport failures and timeouts;
-`rps` is attempts divided by wall time including drain; `ok_rps` is successful
-requests (`requests - errors`) divided by that same wall time. Existing output keys
-are unchanged. `ttft_ms` and `total_ms`
-contain p50/p90/p99/max for successful requests only (all zero when none succeed).
-TTFT means start of request through the first nonempty `delta.content` or `text`
-event, not headers or a role-only chunk. Total ends at `[DONE]`. Histograms use
-microsecond resolution with three significant digits. Workers maintain independent
-HDR histograms and merge at the end, without shared per-request locks. SSE decoding
-handles fragmented frames, CRLF, comments and multiline data. `--echo` streams are
-not valid load-client responses (their first event is not a completion chunk).
+- `--duration-secs` limits when requests start; in-flight requests drain.
+- `--requests` stops after that many attempts.
+- `--hold-secs` keeps `--concurrency` streams open for that long **after** the
+  ramp; every stream that ends is re-opened while the window lasts, then in-flight
+  streams drain. It conflicts with the other two modes.
+
+`--ramp-secs` opens streams linearly from zero to `--concurrency` over that window
+(default 0: all at once); streams opened during the ramp are reported in the `ramp`
+phase, the rest in `steady`. `--source-ip` (repeatable) binds one client per source
+address and spreads stream slots across them; this is how tens of thousands of
+loopback connections avoid the ~28k ephemeral-port limit of one 4-tuple.
+`--timeout-secs` (default 600) covers headers and the whole streamed body, so long
+streams are not cut.
+
+The pooled clients consume each HTTP body to EOF to allow connection reuse. HTTPS
+is not enabled in this local benchmark client. Histograms are sharded per CPU
+(one mutex per shard, slots mapped onto shards) instead of one per task; shards
+merge at the end. SSE decoding handles fragmented frames, CRLF, comments and
+multiline data. `--echo` streams are not valid load-client responses (their first
+event is not a completion chunk).
+
+Output goes to stdout or `--out`. Top-level `requests` counts all attempts,
+`errors` counts non-2xx, invalid SSE/JSON, missing content/`[DONE]`, transport
+failures and timeouts, `rps` is attempts divided by wall time including drain,
+`ok_rps` is successful requests divided by the same wall time. `ttft_ms` and
+`total_ms` contain p50/p90/p99/max for successful requests only (all zero when
+none succeed). TTFT means start of request through the first nonempty
+`delta.content` or `text` event, not headers or a role-only chunk; total ends at
+`[DONE]`. Microsecond resolution, three significant digits.
+
+New fields sit beside those (older readers keep working): `errors_by_kind`
+(`connect`, `status`, `timeout`, `body`, `other`), `peak_open_streams`, and
+`phases.ramp` / `phases.steady`, each with its own `requests`, `errors`,
+`errors_by_kind`, `ttft_ms`, `total_ms`, `rps`, `duration_secs` and
+`peak_open_streams`. A request is attributed to the phase in which it started.
+
+### 50,000 concurrent streams
+
+Loopback offers ~28,232 ephemeral ports per 4-tuple. One client source IP talking
+to one gateway port and one gateway source IP talking to one mock port therefore
+top out below 50k. Use several source addresses on the client side, and at least
+four mock listeners on the upstream side (`bench/lumewarp/config-sse50k.yaml`
+has four upstreams and the `weighted` router `mock` over them):
+
+```sh
+# Both the client and the gateway hold one fd per stream; each side also needs
+# headroom for the server side of the same connections.
+ulimit -n 1048576                            # bounded by fs.nr_open
+sudo sysctl -w net.core.somaxconn=65535      # mock listen backlog
+sudo sysctl -w net.ipv4.tcp_tw_reuse=1       # back-to-back runs, TIME_WAIT
+
+# One process, four listeners, shared state; each stream lasts 120 s.
+./target/release/mock-upstream \
+  --listen 127.0.0.1:9000 --listen 127.0.0.1:9001 \
+  --listen 127.0.0.1:9002 --listen 127.0.0.1:9003 \
+  --latency-ms 50 --chunk-interval-ms 1000 --stream-duration-ms 120000 &
+
+# One upstream per mock port; weighted/1 spreads the pool evenly. Move the
+# gateway port if a dev gateway already owns 4000.
+sed 's/127.0.0.1:4000/127.0.0.1:4100/' ../lumewarp/config-sse50k.yaml \
+  >/tmp/lumewarp-sse50k.yaml
+../../gateway/target/release/lumewarp --config /tmp/lumewarp-sse50k.yaml &
+
+# 50k streams: 120 s linear ramp, 10 min held, four client source addresses.
+./target/release/sse-bench --url http://127.0.0.1:4100 \
+  --source-ip 127.0.0.2 --source-ip 127.0.0.3 \
+  --source-ip 127.0.0.4 --source-ip 127.0.0.5 \
+  --concurrency 50000 --ramp-secs 120 --hold-secs 600 \
+  --timeout-secs 600 --out sse50k.json
+```
+
+`bench/scripts/run.sh --sse50k` wires the same layout (four mock listeners,
+`config-sse50k.yaml`, four source IPs, ramp/hold) and samples the gateway's peak
+RSS and fd count while the streams are open.
 
 ## Throughput baseline
 

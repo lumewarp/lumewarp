@@ -1,4 +1,6 @@
 # LiteLLM proxy config for `bench/scripts/run.sh --policy cheapest-first`.
+# This policy comparison runs in BENCH_LITELLM_MODE=nodb (pinned litellm[proxy]
+# 1.111.0); the quickstart mode does not use it.
 #
 # The five deployments of `bench/lumewarp/config-cheapest-first.yaml` with the
 # same prices (nano-USD per million input tokens there, USD per input token
@@ -10,7 +12,7 @@
 #
 # The router itself is LiteLLM's own; `bench/litellm/cheapest_first_strategy.py`
 # wraps `Router.routing_strategy_init` from `LITELLM_WORKER_STARTUP_HOOKS`, which
-# run.sh sets in this mode (1.106.2's config schema has no custom-strategy key).
+# run.sh sets in this mode (the config schema has no custom-strategy key).
 #
 # Quiet + fair run, as in `config.yaml`: no database, no spend/error logging, no
 # background health checks, no retries, no message logging.

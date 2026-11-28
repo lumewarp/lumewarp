@@ -1,4 +1,6 @@
-# Standalone Lumewarp config used by bench/scripts/run.sh.
+# Standalone Lumewarp config used by bench/scripts/run.sh in
+# BENCH_LITELLM_MODE=nodb (and by --sse50k's standalone gateway). The default
+# quickstart mode starts its gateway through bench/scripts/cp_harness.py.
 #
 #   lumewarp --config bench/lumewarp/config.yaml
 #

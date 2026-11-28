@@ -7,21 +7,27 @@ worker processes and `uvx` is a Python wrapper around the real server.
 
 Memory is proportional set size from `/proc/<pid>/smaps_rollup` (PSS, so pages
 shared between LiteLLM workers are not double-counted). If smaps_rollup cannot
-be read, RSS from `/proc/<pid>/statm` is used instead.
+be read, RSS from `/proc/<pid>/statm` is used instead. The fd count sums the
+entries of `/proc/<pid>/fd` over the tree.
 
 Stdlib only; run as `python3 -I proc_sampler.py --pid N --out file.csv`.
-Writes CSV rows `elapsed_s,cpu_pct,pss_kb,nprocs` once per interval until
-SIGTERM/SIGINT, then exits 0. Exits 1 if the root process does not exist at
-startup.
+Writes CSV rows `elapsed_s,cpu_pct,pss_kb,nprocs,fd_count` once per interval
+until SIGTERM/SIGINT, then exits 0. The appended `fd_count` column keeps older
+readers working (they select columns by name). Before sampling starts, the
+root process's `Max open files` soft/hard limits from `/proc/<pid>/limits` are
+written once to `<out>.meta.json` as `{"pid", "nofile_soft", "nofile_hard"}`.
+Exits 1 if the root process does not exist at startup.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import signal
 import sys
 import time
+from pathlib import Path
 
 CLK_TCK = os.sysconf("SC_CLK_TCK")
 PAGE_SIZE = os.sysconf("SC_PAGE_SIZE")
@@ -76,6 +82,35 @@ def read_pss_kb(pid: int) -> int:
     return read_rss_kb(pid)
 
 
+def read_fd_count(pid: int) -> int:
+    """Number of open file descriptors, from the /proc/<pid>/fd entries."""
+    try:
+        return len(os.listdir(f"/proc/{pid}/fd"))
+    except OSError:
+        return 0
+
+
+def read_nofile_limits(pid: int) -> tuple[int | None, int | None]:
+    """`Max open files` soft/hard from /proc/<pid>/limits, or (None, None)."""
+    try:
+        with open(f"/proc/{pid}/limits", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if not line.startswith("Max open files"):
+                    continue
+                parts = line.split()
+                # ['Max', 'open', 'files', soft, hard, 'files']
+                if len(parts) < 5:
+                    return None, None
+
+                def _limit(value: str) -> int | None:
+                    return None if value == "unlimited" else int(value)
+
+                return _limit(parts[3]), _limit(parts[4])
+    except (OSError, ValueError):
+        pass
+    return None, None
+
+
 def snapshot() -> dict[int, tuple[int, int]]:
     stats: dict[int, tuple[int, int]] = {}
     for name in os.listdir("/proc"):
@@ -101,12 +136,13 @@ def tree_pids(root: int, stats: dict[int, tuple[int, int]]) -> list[int]:
     return out
 
 
-def tree_usage(root: int, stats: dict[int, tuple[int, int]]) -> tuple[int, int, int]:
-    """Return (ticks, pss_kb, nprocs) summed over the process tree."""
+def tree_usage(root: int, stats: dict[int, tuple[int, int]]) -> tuple[int, int, int, int]:
+    """Return (ticks, pss_kb, fd_count, nprocs) summed over the process tree."""
     pids = tree_pids(root, stats)
     ticks = sum(stats[pid][1] for pid in pids)
     pss_kb = sum(read_pss_kb(pid) for pid in pids)
-    return ticks, pss_kb, len(pids)
+    fd_count = sum(read_fd_count(pid) for pid in pids)
+    return ticks, pss_kb, fd_count, len(pids)
 
 
 def main() -> int:
@@ -127,15 +163,34 @@ def main() -> int:
     prev_time = start
     prev_ticks: int | None = None
 
+    # One-time limits of the root process, in a sidecar so the CSV stays a
+    # plain table with a fixed header.
+    nofile_soft, nofile_hard = read_nofile_limits(args.pid)
+    try:
+        Path(args.out + ".meta.json").write_text(
+            json.dumps(
+                {
+                    "pid": args.pid,
+                    "nofile_soft": nofile_soft,
+                    "nofile_hard": nofile_hard,
+                    "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+    except OSError:
+        pass
+
     with open(args.out, "w", encoding="utf-8") as out:
-        out.write("elapsed_s,cpu_pct,pss_kb,nprocs\n")
+        out.write("elapsed_s,cpu_pct,pss_kb,nprocs,fd_count\n")
         out.flush()
         while not _stop:
             stats = snapshot()
             if args.pid not in stats and prev_ticks is not None:
                 # Root exited; report what is left of the tree once and stop.
                 break
-            ticks, pss_kb, nprocs = tree_usage(args.pid, stats)
+            ticks, pss_kb, fd_count, nprocs = tree_usage(args.pid, stats)
             now = time.monotonic()
             if prev_ticks is None:
                 cpu_pct = 0.0
@@ -144,7 +199,7 @@ def main() -> int:
                 cpu_pct = ((ticks - prev_ticks) / CLK_TCK / dt * 100.0) if dt > 0 else 0.0
                 # A worker may exit between samples; never report negative CPU.
                 cpu_pct = max(0.0, cpu_pct)
-            out.write(f"{now - start:.3f},{cpu_pct:.2f},{pss_kb},{nprocs}\n")
+            out.write(f"{now - start:.3f},{cpu_pct:.2f},{pss_kb},{nprocs},{fd_count}\n")
             out.flush()
             prev_ticks = ticks
             prev_time = now

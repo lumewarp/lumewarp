@@ -482,7 +482,7 @@ Lumewarp 自己不判斷「壅塞」或「掛了」；那是 Prometheus 規則�
 | 同時串流連線 | ≥ 50,000，記憶體 < 2 GB |
 | 設定生效時間 | < 2 s |
 
-驗證：固定延遲、可模擬 SSE 的 mock 上游；同機對 LiteLLM 與 Lumewarp 跑 1k / 5k / 10k RPS（oha 或 k6），比較額外延遲、TTFT、CPU、記憶體，結果進 CI 追蹤退化。`bench/` 已量到 gateway 額外延遲 p99 與 10,000 RPS（見上文「路由」與 `bench/README.md`）；p50、50,000 條同時串流與設定生效時間尚未量測。
+驗證：固定延遲、可模擬 SSE 的 mock 上游；同機對 LiteLLM 與 Lumewarp 跑 1k / 5k / 10k RPS（oha 或 k6），比較額外延遲、TTFT、CPU、記憶體，結果進 CI 追蹤退化。`bench/` 已量到 gateway 額外延遲 p99 與 10,000 RPS（見上文「路由」與 `bench/README.md`）；p50、50,000 條同時串流、設定生效時間與功能成本現由 `bench/scripts/` 的 `run.sh`、`config_propagation.py`、`feature_costs.py` 量測，同機 A/B 由 `ab.sh` 與 `compare.py` 執行；方式與基線見 [`operations/benchmarks.md`](./operations/benchmarks.md)。
 
 ## Roadmap
 

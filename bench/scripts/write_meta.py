@@ -2,6 +2,15 @@
 """Write <run-dir>/meta.json: machine info, versions and knobs for one bench run.
 
 Called by bench/scripts/run.sh once all servers are healthy. Stdlib only.
+
+`schema_version` 2 adds the CPU layout, the machine fingerprint, the socket /
+open-file limits and the p50/soak profile knobs. The fingerprint is a short
+hash of (CPU model, core count, total memory, kernel major.minor, cpusets);
+two runs are only comparable when it matches.
+
+LiteLLM records its mode, image reference and resolved digest, and both
+gateways record the CPU set they ran on. `sse50k` is its own profile with its
+own config block.
 """
 
 from __future__ import annotations
@@ -16,6 +25,8 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+SCHEMA_VERSION = 2
+
 
 def _read_first(path: str, prefix: str) -> str | None:
     try:
@@ -26,6 +37,13 @@ def _read_first(path: str, prefix: str) -> str | None:
     except OSError:
         pass
     return None
+
+
+def _read_text(path: str) -> str:
+    try:
+        return Path(path).read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
 
 
 def _cpu_model() -> str:
@@ -41,6 +59,54 @@ def _mem_total_mb() -> int | None:
         return int(value.split()[0]) // 1024
     except (IndexError, ValueError):
         return None
+
+
+def _kernel_major_minor(release: str) -> str:
+    parts = release.split(".")
+    return ".".join(parts[:2]) if len(parts) >= 2 else release
+
+
+def _governor() -> str | None:
+    # WSL2 and containers usually expose no cpufreq; then the field is null.
+    for path in (
+        "/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor",
+        "/sys/devices/system/cpu/cpufreq/policy0/scaling_governor",
+    ):
+        value = _read_text(path)
+        if value:
+            return value
+    return None
+
+
+def _int_file(path: str) -> int | None:
+    value = _read_text(path)
+    try:
+        return int(value.split()[0])
+    except (IndexError, ValueError):
+        return None
+
+
+def _ip_local_port_range() -> dict[str, int] | None:
+    value = _read_text("/proc/sys/net/ipv4/ip_local_port_range")
+    parts = value.split()
+    try:
+        return {"min": int(parts[0]), "max": int(parts[1])}
+    except (IndexError, ValueError):
+        return None
+
+
+def _nofile() -> dict[str, int | None]:
+    try:
+        import resource
+
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    except (ImportError, OSError, ValueError):
+        return {"soft": None, "hard": None}
+
+    def _value(limit: int) -> int | None:
+        return int(limit) if isinstance(limit, int) else None
+
+    return {"soft": _value(soft), "hard": _value(hard)}
 
 
 def _os_name() -> str:
@@ -96,11 +162,43 @@ def _parse_list(value: str) -> list[int]:
     return [int(part) for part in value.replace(",", " ").split() if part]
 
 
+def _machine_fingerprint(machine: dict[str, object]) -> str:
+    """Short hash of the properties that make two runs comparable.
+
+    CPU model, core count, total memory, kernel major.minor and the CPU sets.
+    Version strings, load averages and the run timestamp are deliberately out.
+    """
+    payload = {
+        "cpu_model": machine.get("cpu_model"),
+        "cores": machine.get("nproc"),
+        "mem_total_mb": machine.get("mem_total_mb"),
+        "kernel": machine.get("kernel_major_minor"),
+        "cpusets": machine.get("cpusets"),
+    }
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()[:12]
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run-dir", required=True, type=Path)
     parser.add_argument("--run-id", required=True)
-    parser.add_argument("--profile", required=True, choices=("quick", "full"))
+    parser.add_argument(
+        "--profile",
+        required=True,
+        choices=("quick", "full", "p50", "soak", "sse50k"),
+    )
+    parser.add_argument(
+        "--cpuset-mode",
+        choices=("on", "disabled"),
+        default="disabled",
+        help="whether servers and the load generator were pinned with taskset",
+    )
+    parser.add_argument("--cpuset-gateway", default="")
+    parser.add_argument("--cpuset-upstream", default="")
+    parser.add_argument("--cpuset-load", default="")
+    parser.add_argument("--cpuset-db", default="")
+    parser.add_argument("--cpuset-cp", default="")
     parser.add_argument(
         "--auth",
         required=True,
@@ -116,6 +214,29 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--mock-stream-chunks", type=int, required=True)
     parser.add_argument("--mock-chunk-interval-ms", type=int, required=True)
     parser.add_argument("--litellm-version", required=True)
+    parser.add_argument(
+        "--litellm-mode",
+        choices=("quickstart", "nodb"),
+        default="nodb",
+        help="quickstart (Docker + Postgres + virtual key) or the old no-DB mode",
+    )
+    parser.add_argument("--litellm-image", default="", help="resolved image reference")
+    parser.add_argument(
+        "--litellm-image-digest",
+        default="",
+        help="repo@sha256 digest (or image id) the quickstart container ran",
+    )
+    parser.add_argument(
+        "--litellm-cpuset", default="", help="CPU set the LiteLLM gateway ran on"
+    )
+    parser.add_argument(
+        "--lumewarp-mode",
+        choices=("standalone", "control-plane"),
+        default="standalone",
+    )
+    parser.add_argument(
+        "--lumewarp-cpuset", default="", help="CPU set the Lumewarp gateway ran on"
+    )
     parser.add_argument("--litellm-workers", type=int, required=True)
     parser.add_argument("--duration-secs", type=int, required=True)
     parser.add_argument("--warmup-secs", type=int, required=True)
@@ -132,28 +253,112 @@ def main(argv: list[str]) -> int:
     )
     parser.add_argument("--embed-bytes", type=int, default=0)
     parser.add_argument("--embed-rates", default="")
+    parser.add_argument("--p50-rate", type=int, default=100)
+    parser.add_argument("--p50-duration-secs", type=int, default=0)
+    parser.add_argument("--p50-latencies", default="")
+    parser.add_argument("--p50-repetitions", type=int, default=0)
+    parser.add_argument("--soak-rate", type=int, default=0)
+    parser.add_argument("--soak-duration-secs", type=int, default=0)
+    parser.add_argument("--soak-max-slope-mb-h", type=float, default=0.0)
+    parser.add_argument("--sse50k-concurrency", type=int, default=0)
+    parser.add_argument("--sse50k-ramp-secs", type=int, default=0)
+    parser.add_argument("--sse50k-hold-secs", type=int, default=0)
+    parser.add_argument("--sse50k-stream-ms", type=int, default=0)
+    parser.add_argument("--sse50k-probe-rps", type=int, default=0)
+    parser.add_argument("--sse50k-source-ips", default="")
     parser.add_argument("--request-body", required=True)
     parser.add_argument("--mock-bin", required=True, type=Path)
     parser.add_argument("--sse-bench-bin", required=True, type=Path)
     parser.add_argument("--lumewarp-bin", required=True, type=Path)
     args = parser.parse_args(argv)
 
+    kernel = platform.release()
+    cpusets = {
+        "mode": args.cpuset_mode,
+        "gateway": args.cpuset_gateway or None,
+        "upstream": args.cpuset_upstream or None,
+        "load": args.cpuset_load or None,
+        "db": args.cpuset_db or None,
+        "cp": args.cpuset_cp or None,
+    }
+    machine: dict[str, object] = {
+        "nproc": len(os.sched_getaffinity(0)),
+        "cpu_model": _cpu_model(),
+        "kernel": kernel,
+        "kernel_major_minor": _kernel_major_minor(kernel),
+        "os": _os_name(),
+        "mem_total_mb": _mem_total_mb(),
+        "cpusets": cpusets,
+        "governor": _governor(),
+        "nofile": _nofile(),
+        "ip_local_port_range": _ip_local_port_range(),
+        "somaxconn": _int_file("/proc/sys/net/core/somaxconn"),
+    }
+    machine["machine_fingerprint"] = _machine_fingerprint(machine)
+
+    config: dict[str, object] = {
+        "ports": {
+            "mock": args.mock_port,
+            "lumewarp": args.lumewarp_port,
+            "litellm": args.litellm_port,
+        },
+        "mock_latency_ms": args.mock_latency_ms,
+        "mock_stream_chunks": args.mock_stream_chunks,
+        "mock_chunk_interval_ms": args.mock_chunk_interval_ms,
+        "litellm_mode": args.litellm_mode,
+        "litellm_cpuset": args.litellm_cpuset or None,
+        "litellm_image": args.litellm_image or None,
+        "litellm_image_digest": args.litellm_image_digest or None,
+        "lumewarp_mode": args.lumewarp_mode,
+        "lumewarp_cpuset": args.lumewarp_cpuset or None,
+        "litellm_workers": args.litellm_workers,
+        "duration_secs": args.duration_secs,
+        "warmup_secs": args.warmup_secs,
+        "repetitions": args.repeat,
+        "rates": _parse_list(args.rates),
+        "stream_concurrencies": _parse_list(args.stream_concurrencies),
+        "connections": _parse_pairs(args.connections),
+        "rewrite": bool(args.rewrite),
+        "policy": args.policy,
+        "embed_bytes": args.embed_bytes,
+        "embed_rates": _parse_list(args.embed_rates) if args.embed_bytes else [],
+    }
+    if args.profile == "p50":
+        config["p50"] = {
+            "rate": args.p50_rate,
+            "duration_secs": args.p50_duration_secs,
+            "repetitions": args.p50_repetitions,
+            "latencies": _parse_list(args.p50_latencies),
+        }
+    elif args.profile == "soak":
+        config["soak"] = {
+            "rate": args.soak_rate,
+            "duration_secs": args.soak_duration_secs,
+            "max_slope_mb_h": args.soak_max_slope_mb_h,
+        }
+    elif args.profile == "sse50k":
+        config["sse50k"] = {
+            "concurrency": args.sse50k_concurrency,
+            "ramp_secs": args.sse50k_ramp_secs,
+            "hold_secs": args.sse50k_hold_secs,
+            "stream_ms": args.sse50k_stream_ms,
+            "probe_rps": args.sse50k_probe_rps,
+            "source_ips": args.sse50k_source_ips.split(),
+        }
+
     meta = {
+        "schema_version": SCHEMA_VERSION,
         "run_id": args.run_id,
         "profile": args.profile,
         "auth": args.auth,
         "started_at": args.started_at,
         "finished_at": datetime.now(tz=timezone.utc).isoformat(),
-        "machine": {
-            "nproc": len(os.sched_getaffinity(0)),
-            "cpu_model": _cpu_model(),
-            "kernel": platform.release(),
-            "os": _os_name(),
-            "mem_total_mb": _mem_total_mb(),
-        },
+        "machine": machine,
         "git": _git_info(args.repo_root),
         "versions": {
             "litellm": args.litellm_version,
+            "litellm_image": args.litellm_image or None,
+            "litellm_image_digest": args.litellm_image_digest or None,
             "oha": _run(["oha", "--version"]),
             "python": _run(["python3", "--version"]),
             "rustc": _run(["rustc", "--version"]),
@@ -164,27 +369,7 @@ def main(argv: list[str]) -> int:
             "mock_upstream": _binary_info(args.mock_bin),
             "sse_bench": _binary_info(args.sse_bench_bin),
         },
-        "config": {
-            "ports": {
-                "mock": args.mock_port,
-                "lumewarp": args.lumewarp_port,
-                "litellm": args.litellm_port,
-            },
-            "mock_latency_ms": args.mock_latency_ms,
-            "mock_stream_chunks": args.mock_stream_chunks,
-            "mock_chunk_interval_ms": args.mock_chunk_interval_ms,
-            "litellm_workers": args.litellm_workers,
-            "duration_secs": args.duration_secs,
-            "warmup_secs": args.warmup_secs,
-            "repetitions": args.repeat,
-            "rates": _parse_list(args.rates),
-            "stream_concurrencies": _parse_list(args.stream_concurrencies),
-            "connections": _parse_pairs(args.connections),
-            "rewrite": bool(args.rewrite),
-            "policy": args.policy,
-            "embed_bytes": args.embed_bytes,
-            "embed_rates": _parse_list(args.embed_rates) if args.embed_bytes else [],
-        },
+        "config": config,
         "request": {"model": "mock", "body": json.loads(args.request_body)},
     }
     out = args.run_dir / "meta.json"

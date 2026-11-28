@@ -1,7 +1,8 @@
 # LiteLLM proxy config for the benchmark; points at the mock upstream.
 #
-# Pinned version: litellm[proxy]==1.106.2 (see LITELLM_VERSION in
-# bench/scripts/run.sh; update both together).
+# Pinned version: litellm[proxy]==1.111.0 (see LITELLM_VERSION in
+# bench/scripts/run.sh; update both together). This is the no-database mode;
+# the default quickstart mode uses config-quickstart.yaml instead.
 #
 # Quiet + fair run:
 #   - no database (no DATABASE_URL is exported by run.sh, store_model_in_db off)

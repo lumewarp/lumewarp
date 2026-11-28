@@ -1,0 +1,48 @@
+# Standalone Lumewarp config for `bench/scripts/run.sh --sse50k`.
+#
+# Four mock upstreams, one model each, and the native `weighted` router `mock`
+# over them with equal weights. The gateway's upstream client is HTTP/1 with one
+# connection per stream and loopback has only ~28k ephemeral ports per 4-tuple,
+# so a single mock destination cannot hold 50,000 concurrent streams; spreading
+# them over four destination ports keeps each pair well under the limit.
+#
+# run.sh rewrites the ports as it does for config.yaml: 127.0.0.1:9000..9003
+# are the four mock listeners (MOCK_PORT, MOCK_PORT+1, MOCK_PORT+2,
+# MOCK_PORT+3) and 127.0.0.1:4000 is LUMEWARP_PORT. BENCH_AUTH=1 templates
+# `server.api_keys` through the marker below.
+server:
+  listen: 127.0.0.1:4000
+  api_keys: [] # __BENCH_API_KEYS__
+
+upstreams:
+  - name: mock-0
+    kind: openai_compatible
+    base_url: http://127.0.0.1:9000/v1
+  - name: mock-1
+    kind: openai_compatible
+    base_url: http://127.0.0.1:9001/v1
+  - name: mock-2
+    kind: openai_compatible
+    base_url: http://127.0.0.1:9002/v1
+  - name: mock-3
+    kind: openai_compatible
+    base_url: http://127.0.0.1:9003/v1
+
+models:
+  # `upstream_model: mock` keeps the response fast path: no model scanning.
+  - {name: mock-m0, upstream: mock-0, upstream_model: mock, type: llm}
+  - {name: mock-m1, upstream: mock-1, upstream_model: mock, type: llm}
+  - {name: mock-m2, upstream: mock-2, upstream_model: mock, type: llm}
+  - {name: mock-m3, upstream: mock-3, upstream_model: mock, type: llm}
+
+routers:
+  # The called name is `mock`, so sse-bench is identical to the default bench.
+  # Equal weights send one quarter of the streams to each mock listener.
+  - name: mock
+    strategy: weighted
+    params: {}
+    members:
+      - {model: mock-m0, weight: 1}
+      - {model: mock-m1, weight: 1}
+      - {model: mock-m2, weight: 1}
+      - {model: mock-m3, weight: 1}

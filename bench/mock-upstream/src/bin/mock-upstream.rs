@@ -1,6 +1,6 @@
 use clap::Parser;
-use mock_upstream::{serve, App, Options};
-use tokio::net::TcpListener;
+use mock_upstream::{bind, serve, App, Options};
+use tokio::task::JoinSet;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let options = Options::parse();
@@ -9,12 +9,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .enable_all()
         .build()?;
     runtime.block_on(async move {
-        let listener = TcpListener::bind(options.listen).await?;
-        eprintln!("mock-upstream listening on {}", listener.local_addr()?);
+        let mut listeners = Vec::with_capacity(options.listen.len());
+        for address in &options.listen {
+            let listener = bind(*address)?;
+            eprintln!("mock-upstream listening on {}", listener.local_addr()?);
+            listeners.push(listener);
+        }
         let app = App::new(options);
+        let mut servers = JoinSet::new();
+        for listener in listeners {
+            servers.spawn(serve(listener, app.clone()));
+        }
         tokio::select! {
-            result = serve(listener, app) => result?,
             result = tokio::signal::ctrl_c() => result?,
+            Some(result) = servers.join_next() => match result {
+                Ok(result) => result?,
+                Err(error) => return Err(error.into()),
+            },
         }
         Ok(())
     })
