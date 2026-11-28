@@ -133,6 +133,12 @@ refute "persistence: no state volume in the pod spec" '^        - name: state$' 
 claims="$(sed -n '/^  volumeClaimTemplates:$/,/^---$/p' "$file")"
 refute "persistence: claim template has no chart-version label" 'helm.sh/chart' "$claims"
 refute "persistence: claim template has no app version label" 'app.kubernetes.io/version' "$claims"
+
+# --- persistence default size: above the gateway's 1 GiB spool cap ------------------------
+# (`helm template` has no cluster, so `lookup` finds no StatefulSet and the value applies.)
+render persistence-default-size --set gateway.persistence.enabled=true
+workload="$(doc gateway-statefulset.yaml)"
+expect "persistence default: size 2Gi" '^            storage: 2Gi$' "$workload"
 expect "persistence: claim template keeps the selector labels" '^          app.kubernetes.io/component: gateway$' "$claims"
 
 # --- persistence plus the ServiceMonitor: one scrape target per pod, not two --------------

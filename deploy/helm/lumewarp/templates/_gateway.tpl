@@ -294,6 +294,17 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
   {{- if $stateful }}
+  {{- /* A claim template is immutable: an existing StatefulSet keeps the size it was created
+  with (`lookup`), so raising the chart default does not break `helm upgrade`. To resize,
+  delete the StatefulSet with --cascade=orphan (docs/operations/helm.md); a fresh render or
+  `helm template` uses `gateway.persistence.size`. */}}
+  {{- $size := $persistence.size }}
+  {{- $existing := lookup "apps/v1" "StatefulSet" $root.Release.Namespace (include "lumewarp.gateway.name" $root) }}
+  {{- range (dig "spec" "volumeClaimTemplates" list $existing) }}
+  {{- if eq (dig "metadata" "name" "" .) "state" }}
+  {{- $size = dig "spec" "resources" "requests" "storage" $size . }}
+  {{- end }}
+  {{- end }}
   # One ReadWriteOnce claim per pod: the state directory is a cache, so the volume holds a
   # snapshot, not shared state. Only stable labels here: a StatefulSet rejects most template
   # edits, and helm.sh/chart or app.kubernetes.io/version would change on every upgrade.
@@ -314,6 +325,6 @@ spec:
         {{- end }}
         resources:
           requests:
-            storage: {{ $persistence.size }}
+            storage: {{ $size }}
   {{- end }}
 {{- end }}

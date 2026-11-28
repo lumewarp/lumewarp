@@ -158,8 +158,8 @@ gateway:
     enabled: false
     # emptyDir only: cap on the state directory (snapshot, usage spool, budget ledger); exceeding it evicts the pod, so keep it above usageSpool.maxBytes. Empty = no cap.
     emptyDirSizeLimit: ""
-    # Fixed once the StatefulSet exists; changing size, storageClass or annotations needs the StatefulSet deleted with --cascade=orphan.
-    size: 1Gi
+    # Default 2Gi: above the gateway's 1 GiB spool cap. An existing StatefulSet keeps the size it was created with; resizing needs it deleted with --cascade=orphan.
+    size: 2Gi
     storageClass: ""
     annotations: {}
   # Disk spool of usage events under the state directory (<state dir>/usage-spool): events survive a gateway restart and a control-plane outage. Needs a persistent state directory to survive a pod being rescheduled (persistence.enabled); the claim must hold at least maxBytes plus the snapshot and the budget ledger.
