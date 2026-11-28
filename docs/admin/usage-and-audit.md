@@ -198,7 +198,9 @@ Reading the rollup has consequences worth knowing:
 - **Time zones.** The hours are UTC hours. In a zone with a whole-hour offset, the `hour` and
   `day` groupings line up with local time as before. In a zone with a half-hour or 45-minute
   offset (for example `Asia/Kolkata`), the `hour` buckets are the UTC hours, starting at `:30`
-  local, and a `day` is a group of UTC hours.
+  local, and a `day` is a group of UTC hours. A `day` is the calendar day in the requested
+  time zone of that UTC hour, so in such a zone the first 30 (or 15) minutes of a local day fall
+  into the previous day.
 - **Percentiles.** `p50`, `p95` and `p99` are approximate. They come from a fixed
   log-scale latency histogram kept per rollup row (20 buckets from 4 ms to about 17 minutes) and are
   within one bucket of the exact value; counts, tokens, cost, audio and mean durations are exact.

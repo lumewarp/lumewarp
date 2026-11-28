@@ -45,6 +45,9 @@ pub const SUPPORTED_CAPABILITIES: &[&str] = &[
     // Local budget guard (`budget.rs`); advertised only: the control plane does
     // not require it, so an older gateway keeps getting BUDGET_EXCEEDED keys.
     "budget_guard",
+    // Reports `Hello.warnings` and `Hello.visible_env`; a control plane reads a missing
+    // `visible_env` as unknown only for a gateway without this.
+    "config_warnings",
 ];
 
 /// A custom session header: lower-case `x-`, a non-empty lower-case/digit/hyphen
@@ -1155,7 +1158,8 @@ pub(crate) mod tests {
                 "strategy:least_in_flight"
                 | "rotation_grace"
                 | "upstream_probe"
-                | "budget_guard" => continue,
+                | "budget_guard"
+                | "config_warnings" => continue,
                 strategy => {
                     r.strategy = strategy.strip_prefix("strategy:").unwrap().into();
                     s.required_capabilities.clear();

@@ -31,6 +31,7 @@ async def _gateway(
     connected: bool = True,
     warnings: list[dict[str, str]] | None = None,
     visible_env: list[str] | None = None,
+    capabilities: list[str] | None = None,
 ) -> None:
     now = datetime.now(UTC)
     committed.add(
@@ -41,6 +42,7 @@ async def _gateway(
             connected=connected,
             config_warnings=warnings or [],
             visible_env=visible_env or [],
+            capabilities=["config_warnings"] if capabilities is None else capabilities,
             connected_at=now,
             disconnected_at=None if connected else now,
             last_seen_at=now,
@@ -268,3 +270,16 @@ async def test_read_permissions_are_unchanged(client, committed) -> None:
         "/api/v1/a2a-agents",
     ):
         assert client.get(path, headers=auth(secret)).status_code == 403, path
+
+
+async def test_env_visibility_is_unknown_for_a_gateway_without_the_capability(
+    client, committed, api_scope
+) -> None:
+    upstream = _upstream(client, f"up-{suffix()}", api_key_ref="LUMEWARP_VLLM_KEY")
+    # An older gateway never sends visible_env: absence of the name proves nothing.
+    await _gateway(committed, api_scope, "gw-old", capabilities=[])
+    detail = client.get(f"/api/v1/upstreams/{upstream['id']}", headers=ADMIN_AUTH).json()
+    assert detail["credential_env_visible"] is None
+    await _gateway(committed, api_scope, "gw-new", visible_env=["PATH"])
+    detail = client.get(f"/api/v1/upstreams/{upstream['id']}", headers=ADMIN_AUTH).json()
+    assert detail["credential_env_visible"] is False

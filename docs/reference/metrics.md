@@ -181,7 +181,7 @@ these names.
 | `lumewarp_cp_usage_partitions` | gauge | | Daily `usage_events` partitions that exist, refreshed by every maintenance pass. |
 | `lumewarp_cp_usage_partitions_created_total` | counter | | Partitions created at startup, by the daily pass or on demand for a late event. |
 | `lumewarp_cp_usage_partitions_dropped_total` | counter | | Partitions dropped by retention (`LUMEWARP_USAGE_RETENTION_DAYS`). |
-| `lumewarp_cp_usage_partitions_errors_total` | counter | `operation` = `startup` \| `maintain` | Failed maintenance passes; the daily pass retries. |
+| `lumewarp_cp_usage_partitions_errors_total` | counter | `operation` = `startup` \| `maintain` \| `late_event` | Failed maintenance passes (the daily pass retries until it succeeds or the next UTC midnight) and failed on-demand partition creation for a late event during ingest (`late_event`, the report then fails). |
 | `lumewarp_cp_usage_partitions_late_events_dropped_total` | counter | | Events older than retention, discarded instead of stored. |
 | `lumewarp_cp_usage_events_skipped_total` | counter | `reason` = `invalid_event` \| `request_id_conflict` \| `key_mismatch` | Events skipped by per-event validation of a committed report: malformed fields; a request id reused with different data in the batch or vs. a stored event; unknown key or key not in the event's team. Batch-level rejections (`INVALID_ARGUMENT`) count nothing. |
 | `lumewarp_cp_authz_checks_total` | counter | `backend`, `decision` = `allow` \| `deny` \| `error` | Every `Authorizer.check` and every item of `Authorizer.batch_check` (native batch failures count one `error` per item). `backend` is `LUMEWARP_AUTHZ_BACKEND`. |

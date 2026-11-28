@@ -282,6 +282,11 @@ async def ensure_partition_for(
             metrics.usage_partition_late_events.inc()
             return False
     day = moment.date()
+    today = (now or datetime.now(UTC)).astimezone(UTC).date()
+    if day > today + timedelta(days=PARTITION_DAYS_AFTER):
+        raise ValueError(
+            f"refusing to create a partition for {day}: beyond today+{PARTITION_DAYS_AFTER}"
+        )
     await ensure_partition_day(session, day)
     return True
 
@@ -403,15 +408,24 @@ async def run_partition_maintenance(
             return
         except TimeoutError:
             pass
-        try:
-            await maintain_partitions(session_factory, settings, metrics)
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            metrics.usage_partition_errors.labels("maintain").inc()
-            log.exception("usage partition maintenance failed; retrying in %.0fs", RETRY_SECONDS)
+        last_day = datetime.now(UTC).date()
+        while True:
             try:
-                await asyncio.wait_for(stop.wait(), timeout=RETRY_SECONDS)
+                await maintain_partitions(session_factory, settings, metrics)
+                break
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                metrics.usage_partition_errors.labels("maintain").inc()
+                log.exception(
+                    "usage partition maintenance failed; retrying in %.0fs", RETRY_SECONDS
+                )
+            # Retry until it succeeds or the next midnight pass is due.
+            wait = min(RETRY_SECONDS, _seconds_until_next_utc_midnight(datetime.now(UTC)))
+            try:
+                await asyncio.wait_for(stop.wait(), timeout=wait)
                 return
             except TimeoutError:
                 pass
+            if datetime.now(UTC).date() != last_day:
+                break

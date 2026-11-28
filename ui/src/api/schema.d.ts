@@ -6159,7 +6159,7 @@ export interface components {
             credential_missing_gateways?: string[];
             /**
              * Credential Env Visible
-             * @description Whether a connected gateway in its zone lists `api_key_ref` in `Hello.visible_env`; null when it has no `api_key_ref` or no gateway in the zone is connected.
+             * @description Whether a connected gateway in its zone lists `api_key_ref` in `Hello.visible_env`; null when it has no `api_key_ref`, no gateway in the zone is connected, or none of them advertises `config_warnings` (an older gateway does not report it).
              */
             credential_env_visible?: boolean | null;
             /** @description The last Test now of the saved settings from the control plane, if any. */

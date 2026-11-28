@@ -125,6 +125,10 @@ _SKIP_REASON = {
 _known_partition_days: WeakKeyDictionary[object, set[date]] = WeakKeyDictionary()
 
 
+# An event stamped further ahead than this (relative to the control plane's clock) is invalid.
+_MAX_FUTURE_SKEW = timedelta(days=1)
+
+
 class InvalidUsageBatch(ValueError):
     """A malformed or inconsistent report; no part of the batch may be committed."""
 
@@ -243,11 +247,16 @@ def _prepare_event(gateway_id: str, zone: str, event: usage_pb2.UsageEvent) -> _
     if not event.cost_known and cost != 0:
         raise InvalidUsageBatch("unknown cost must be zero")
 
+    ts = _timestamp(event.timestamp_unix_ms, "timestamp_unix_ms")
+    # A bad gateway clock must not create far-future partitions; replays of the past are fine.
+    if ts is not None and ts > datetime.now(UTC) + _MAX_FUTURE_SKEW:
+        raise InvalidUsageBatch("invalid timestamp_unix_ms")
+
     values: dict[str, object] = {
         "request_id": request_id,
         "gateway_id": gateway_id,
         "zone": zone,
-        "ts": _timestamp(event.timestamp_unix_ms, "timestamp_unix_ms"),
+        "ts": ts,
         "started_at": _timestamp(event.started_at_unix_ms, "started_at_unix_ms", optional=True),
         "key_id": key_id,
         "team_id": team_id,
@@ -540,12 +549,16 @@ async def _ensure_event_partitions(
         existing = set(await partition_days(session))
         known.update(missing & existing)
         for day in sorted(missing - existing):
-            kept = await ensure_partition_for(
-                session,
-                by_day[day][0].values["ts"],  # type: ignore[arg-type]
-                retention_days=retention_days,
-                now=now,
-            )
+            try:
+                kept = await ensure_partition_for(
+                    session,
+                    by_day[day][0].values["ts"],  # type: ignore[arg-type]
+                    retention_days=retention_days,
+                    now=now,
+                )
+            except Exception:
+                metrics.usage_partition_errors.labels("late_event").inc()
+                raise
             if not kept:  # pragma: no cover - the cutoff was checked above
                 dropped.update(item.request_id for item in by_day[day])
                 metrics.usage_partition_late_events.inc(len(by_day[day]))

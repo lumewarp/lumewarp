@@ -77,7 +77,7 @@ upstreams, routers, teams and keys (including `server.api_keys`) are ignored in 
 | none | `LUMEWARP_STREAM_IDLE_TIMEOUT_MS` | `300000` | Longest gap between two frames of an upstream response body before it is aborted; `0` disables. Overrides `server.stream_idle_timeout_ms` ([Stream idle timeout](#stream-idle-timeout)). |
 | none | `LUMEWARP_SESSION_AFFINITY_MAX_ENTRIES` | `100000` | Upper bound on remembered session-affinity moves per process; the oldest entries are evicted first. A malformed value keeps the default. |
 | none | `LUMEWARP_SESSION_AFFINITY_TTL_SECONDS` | `3600` | Idle time after which a remembered session-affinity move is forgotten. A malformed value keeps the default. |
-| none | `LUMEWARP_ENCRYPTION_KEY` | unset | Opens upstream API keys the control plane stores sealed (`api_key_ciphertext`). Must equal the control plane's value; a snapshot with a sealed key is NACKed without it. Read when a snapshot is applied, never per request. |
+| none | `LUMEWARP_ENCRYPTION_KEY` | unset | Opens upstream API keys the control plane stores sealed (`api_key_ciphertext`). Must equal the control plane's value; a sealed key that does not open is a `credential_missing` warning for that upstream: the version is ACKed and only the upstream is degraded; a standalone YAML gateway still refuses to start. Read when a snapshot is applied, never per request. |
 
 A minimal local config only needs the listeners:
 

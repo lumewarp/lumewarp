@@ -46,7 +46,10 @@ async def test_ensure_partition_for_late_event(session: AsyncSession) -> None:
     metrics = Metrics()
     late_day = date(2030, 1, 9)
     assert await partitions.ensure_partition_for(
-        session, datetime(2030, 1, 9, 23, 59, tzinfo=UTC), metrics=metrics
+        session,
+        datetime(2030, 1, 9, 23, 59, tzinfo=UTC),
+        now=datetime(2030, 1, 15, 12, tzinfo=UTC),
+        metrics=metrics,
     )
     assert late_day in await partitions.partition_days(session)
 
@@ -65,6 +68,53 @@ async def test_ensure_partition_for_late_event(session: AsyncSession) -> None:
     )
     assert date(2030, 1, 7) not in await partitions.partition_days(session)
     assert metrics.value("lumewarp_cp_usage_partitions_late_events_dropped_total") == 1
+
+
+async def test_ensure_partition_for_refuses_far_future_days(session: AsyncSession) -> None:
+    now = datetime(2030, 1, 15, 12, tzinfo=UTC)
+    assert await partitions.ensure_partition_for(
+        session, datetime(2030, 1, 22, 1, tzinfo=UTC), now=now
+    )
+    with pytest.raises(ValueError, match="refusing"):
+        await partitions.ensure_partition_for(
+            session, datetime(2030, 1, 23, 1, tzinfo=UTC), now=now
+        )
+    assert date(2030, 1, 23) not in await partitions.partition_days(session)
+
+
+async def test_maintenance_loop_retries_after_a_failed_pass(monkeypatch) -> None:
+    calls = 0
+
+    async def flaky(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls < 3:
+            raise RuntimeError("lock timeout")
+
+    monkeypatch.setattr(partitions, "maintain_partitions", flaky)
+    monkeypatch.setattr(partitions, "RETRY_SECONDS", 0.05)
+    # Midnight is "due" immediately; afterwards the next one is far away.
+    waits = iter([0.01])
+    monkeypatch.setattr(
+        partitions,
+        "_seconds_until_next_utc_midnight",
+        lambda now: next(waits, 3600.0),
+    )
+    metrics = Metrics()
+    stop = asyncio.Event()
+    task = asyncio.create_task(
+        partitions.run_partition_maintenance(Settings(), None, stop, metrics)  # type: ignore[arg-type]
+    )
+    for _ in range(100):
+        if calls >= 3:
+            break
+        await asyncio.sleep(0.05)
+    stop.set()
+    await asyncio.wait_for(task, 5)
+    assert calls == 3
+    assert (
+        metrics.value("lumewarp_cp_usage_partitions_errors_total", {"operation": "maintain"}) == 2
+    )
 
 
 async def test_apply_retention_drops_whole_partitions_with_audit(

@@ -1,7 +1,7 @@
 """Migration 0005: partitioned `usage_events`, sequence continuity and rollup backfill."""
 
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -202,6 +202,11 @@ async def test_partitioned_upgrade_keeps_rows_rollup_and_sequence() -> None:
                 ).scalars()
             )
             assert {"usage_events_p20260310", "usage_events_p20260311"} <= partitions
+            # Sparse history: no partitions for the empty days between the rows and today.
+            assert "usage_events_p20260315" not in partitions
+            today = datetime.now(UTC).date()
+            expected_days = {today + timedelta(days=d) for d in range(-7, 8)}
+            assert len(partitions) == len(expected_days) + 2
             assert "usage_events_old" not in {
                 (await conn.execute(text("SELECT relname FROM pg_class"))).scalars()
             }

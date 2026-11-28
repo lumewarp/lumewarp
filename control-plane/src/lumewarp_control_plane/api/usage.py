@@ -3,8 +3,10 @@
 `from`/`to` are a half-open UTC range. `tz` is an IANA zone used to bucket `day` and
 `hour`; the default is `UTC`. `group_by` is a comma-separated subset of
 `zone,hour,day,kind,target,method,tool,requested,called,model,upstream_model,alias,router,status_class,outcome,fallback,team,owner,key`;
-the default is `day,requested`. `hour` buckets by the local clock hour and returns the
-bucket start as an aware instant; asking for it limits the range to 31 days. `owner`
+the default is `day,requested`. `hour` is the UTC hour bucket start (an aware instant, never a
+local clock hour) and `day` is the `tz` calendar day of that UTC hour, so in a zone that is not
+a whole number of hours from UTC the first minutes of a local day fall into the previous day.
+Asking for `hour` limits the range to 31 days. `owner`
 groups by the key owner
 (`owner_kind`, `owner_id`: a user or a service account). `kind` is the gateway protocol
 (`llm`, `mcp`, `a2a`); `target`, `method` and `tool` are an MCP server or A2A agent, its

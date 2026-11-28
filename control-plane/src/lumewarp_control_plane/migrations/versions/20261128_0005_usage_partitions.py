@@ -35,7 +35,7 @@ migration never imports application code that may change later.
 Downgrades are not supported (restore a database backup instead).
 """
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from datetime import UTC, date, datetime, timedelta
 
 import sqlalchemy as sa
@@ -181,10 +181,6 @@ def _partition_name(day: date) -> str:
     return f"usage_events_p{day:%Y%m%d}"
 
 
-def _utc_date(value: datetime) -> date:
-    return (value.astimezone(UTC) if value.tzinfo else value.replace(tzinfo=UTC)).date()
-
-
 def _canonical_text(expression: str, *, nullable: bool = False) -> str:
     """Length-prefixed text of one dimension; NULL is `-;`.
 
@@ -245,9 +241,8 @@ def _latency_hist_sql(column: str) -> str:
     return "ARRAY[" + ", ".join(parts) + "]::bigint[]"
 
 
-def _create_partitions(first: date, last: date) -> None:
-    day = first
-    while day <= last:
+def _create_partitions(days: Iterable[date]) -> None:
+    for day in sorted(set(days)):
         end = day + timedelta(days=1)
         op.execute(
             sa.text(
@@ -256,7 +251,6 @@ def _create_partitions(first: date, last: date) -> None:
                 f" TO ('{end.isoformat()} 00:00:00+00')"
             )
         )
-        day = end
 
 
 def upgrade() -> None:
@@ -448,11 +442,15 @@ def upgrade() -> None:
     )
 
     # --- partitions: existing rows, plus the rolling window ------------------------------
-    min_ts, max_ts = bind.execute(sa.text("SELECT min(ts), max(ts) FROM usage_events_old")).one()
+    # Only the days that have rows plus today +-7: a sparse table must not get a partition
+    # per empty day between its first and last row.
     today = datetime.now(UTC).date()
-    first = min(today - timedelta(days=7), _utc_date(min_ts) if min_ts else today)
-    last = max(today + timedelta(days=7), _utc_date(max_ts) if max_ts else today)
-    _create_partitions(first, last)
+    days = {today + timedelta(days=offset) for offset in range(-7, 8)}
+    for (value,) in bind.execute(
+        sa.text("SELECT DISTINCT (ts AT TIME ZONE 'UTC')::date FROM usage_events_old")
+    ):
+        days.add(value)
+    _create_partitions(days)
 
     # --- copy, keep the id sequence increasing -------------------------------------------
     columns = ", ".join(f'"{column}"' for column in _EVENT_COLUMNS)

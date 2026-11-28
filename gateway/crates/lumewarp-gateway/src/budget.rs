@@ -625,7 +625,7 @@ impl Guard {
         }
     }
 
-    /// Writes the ledger atomically (temp file, fsync, rename).
+    /// Writes the ledger atomically (temp file, fsync, rename, directory fsync).
     pub fn persist(&self, path: &Path) -> std::io::Result<()> {
         use std::io::Write;
         let bytes = self.encode();
@@ -633,7 +633,17 @@ impl Guard {
         let mut file = std::fs::File::create(&tmp)?;
         file.write_all(&bytes)?;
         file.sync_all()?;
-        std::fs::rename(&tmp, path)
+        std::fs::rename(&tmp, path)?;
+        // The rename is durable only once the directory entry is.
+        if let Some(parent) = path.parent() {
+            let dir = if parent.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                parent
+            };
+            std::fs::File::open(dir)?.sync_all()?;
+        }
+        Ok(())
     }
 
     fn fingerprint(&self) -> u64 {

@@ -60,7 +60,7 @@ gateway                                   control plane
   - `PERSIST_FAILED` → retry the same version with exponential backoff (1 s → 60 s).
 - ACK timeout: 30 s, then the control plane closes the stream; the gateway reconnects with backoff (0.5 s → 30 s, full jitter).
 - Keepalive: the gateway sends an HTTP/2 PING every 30 s, also while the stream is idle, and drops the connection if no ACK arrives within 10 s. The control plane must accept pings without data at least every 10 s (`grpc.http2.min_ping_interval_without_data_ms`, `grpc.keepalive_permit_without_calls`); gRPC core's default (5 min) answers them with GOAWAY `too_many_pings` and resets the stream every few minutes. The control plane pings every 60 s (20 s timeout) to notice gateways that vanished. Any L7 proxy between them must allow the same ping rate.
-- Delta semantics: upserts replace the whole entity by key (name / key_id / team id); removes delete by key; MCP servers and A2A agents are keyed by name, and removing one drops its grants from the next compile; `created_at_unix_ms` and `required_capabilities` replace the target metadata. Removing an entity that does not exist is not an error. A delta whose result fails validation is NACKed `INVALID_CONFIG`.
+- Delta semantics: upserts replace the whole entity by key (name / key_id / team id); removes delete by key; MCP servers and A2A agents are keyed by name, and removing one drops its grants from the next compile; `created_at_unix_ms`, `required_capabilities` and `budget_as_of_unix_ms` replace the target metadata. Removing an entity that does not exist is not an error. A delta whose result fails validation is NACKed `INVALID_CONFIG`.
 
 ### Credential warnings
 
@@ -69,7 +69,7 @@ A snapshot whose upstream `api_key_ref`, sealed key, or MCP/A2A `secret_ref` can
 - `ConfigWarning.kind` is a fixed lower-snake-case class (`credential_missing` today). `name` is `<target>:<entity name>` with target `upstream`, `mcp` or `a2a`, using the entity's name, not its id. `reason` is short human text and never contains a secret value. The control plane drops an entry with a malformed `kind` and truncates `name` to 256 and `reason` to 500 characters; it keeps at most 200 warnings per message and never ends the stream over them.
 - `Hello.warnings` is the list for the snapshot the gateway already serves at handshake (from its on-disk cache after a restart), so a degraded entity is visible before the next update; every `Ack` replaces it with the warnings of the version just applied.
 - `Hello.visible_env` lists the names of the environment variables the gateway can see that the active snapshot references (`api_key_ref`, `UpstreamAuth.secret_ref`): names only, never values, at most 100 distinct names. It is display only: the Admin UI uses it to note that no connected gateway of the zone has the variable an upstream names.
-- The control plane mirrors both on the gateway's session row (`gateway_sessions.config_warnings`, `visible_env`), shown on `GET /api/v1/gateways` and joined onto upstreams, MCP servers and A2A agents as `credential_missing_gateways` (connected gateways of the entity's zone that report `credential_missing` for it) and, for an upstream with an `api_key_ref`, `credential_env_visible`.
+- The control plane mirrors both on the gateway's session row (`gateway_sessions.config_warnings`, `visible_env`), shown on `GET /api/v1/gateways` and joined onto upstreams, MCP servers and A2A agents as `credential_missing_gateways` (connected gateways of the entity's zone that report `credential_missing` for it) and, for an upstream with an `api_key_ref`, `credential_env_visible` (null unless a connected gateway of the zone advertises the `config_warnings` capability, since an older gateway sends no `visible_env`).
 
 ### Gateway sessions
 
@@ -160,7 +160,7 @@ receive → apply to a private copy → validate (capabilities, references, hash
 - One background apply task; blocking file I/O never runs on the request path.
 - Persist failure → NACK `PERSIST_FAILED`, keep serving the previous version in memory.
 - ACK means "active and durable": a gateway restarted right after ACK boots into that version.
-- Validation failure (including a WASM plugin `configure` error, an unresolvable `api_key_ref`, or an `api_key_ciphertext` that does not open with the gateway's `LUMEWARP_ENCRYPTION_KEY`) → NACK `INVALID_CONFIG`, keep the previous version.
+- Validation failure (including a WASM plugin `configure` error) → NACK `INVALID_CONFIG`, keep the previous version.
 - State survives swaps: per-model in-flight counters and circuit breakers,
   upstream health, the gateway retry budget, rate-limit buckets (by
   `RateLimitScope.id`) and the metrics registry are process-lifetime. Active

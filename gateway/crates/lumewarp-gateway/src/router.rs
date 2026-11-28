@@ -411,15 +411,27 @@ impl Router {
         self.pools.iter().flat_map(|pool| &pool.models)
     }
 
+    /// The members a strategy can pick: a weight-0 member never is, unless the whole
+    /// pool has no weight (a strategy that ignores weights).
+    fn selectable_models(&self) -> impl Iterator<Item = &Arc<Model>> {
+        self.pools.iter().flat_map(|pool| {
+            pool.models
+                .iter()
+                .enumerate()
+                .filter(move |(i, _)| pool.total_weight == 0 || pool.weight(*i) > 0)
+                .map(|(_, model)| model)
+        })
+    }
+
     /// Every model this router can reach, fallbacks included, lacks its
     /// upstream credential. Read only after routing found no candidate, to
     /// tell this apart from a breaker trial in progress.
     pub fn credential_blocked(&self) -> bool {
         let mut any = false;
-        for model in self.models().chain(
+        for model in self.selectable_models().chain(
             self.fallbacks
                 .iter()
-                .flat_map(|(fallback, _)| fallback.models()),
+                .flat_map(|(fallback, _)| fallback.selectable_models()),
         ) {
             if model.credential_missing.is_none() {
                 return false;
@@ -2515,6 +2527,22 @@ mod tests {
         assert!(table.names["public"].pools[0].models[0]
             .credential_missing
             .is_some());
+    }
+
+    #[test]
+    fn weight_zero_healthy_member_does_not_hide_a_credential_block() {
+        // `a` (credential missing) has weight 1; `b` is healthy but weight 0, so no
+        // strategy can pick it: the 503 reason is the missing credential.
+        let mut s = degraded_snapshot();
+        s.routers[0].members = vec![member("a", 1), member("b", 0)];
+        let table = compile(&s);
+        let router = &table.names["public"];
+        assert!(router.target.credential_blocked());
+        // With positive weight on `b` it is a candidate again.
+        let mut s = degraded_snapshot();
+        s.routers[0].members = vec![member("a", 1), member("b", 1)];
+        let table = compile(&s);
+        assert!(!table.names["public"].target.credential_blocked());
     }
 
     #[test]

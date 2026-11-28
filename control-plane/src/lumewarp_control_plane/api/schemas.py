@@ -976,8 +976,9 @@ class UpstreamOut(ReadModel):
         default=None,
         description=(
             "Whether a connected gateway in its zone lists `api_key_ref` in"
-            " `Hello.visible_env`; null when it has no `api_key_ref` or no gateway in the"
-            " zone is connected."
+            " `Hello.visible_env`; null when it has no `api_key_ref`, no gateway in the"
+            " zone is connected, or none of them advertises `config_warnings` (an older gateway"
+            " does not report it)."
         ),
     )
     probe: ProbeResultOut | None = Field(
