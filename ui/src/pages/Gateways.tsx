@@ -8,6 +8,7 @@ import { ConfirmDialog } from "../components/Confirm";
 import { IconAction } from "../components/RowActions";
 import { DataTable } from "../components/Table";
 import { Alert, AlertDescription } from "../components/ui/alert";
+import { Tooltip, TooltipContent, TooltipTrigger } from "../components/ui/tooltip";
 import { useMut } from "../hooks";
 import { useZone } from "../zone";
 
@@ -98,6 +99,30 @@ function RateLimits({ g }: { g: Gateway }) {
   return <Badge tone="ok">{g.shared_limits_namespace ? `Shared (${g.shared_limits_namespace})` : "Shared"}</Badge>;
 }
 
+/** The config warnings the gateway reported for the version it serves: a count with the list in a tooltip. */
+function ConfigWarnings({ g }: { g: Gateway }) {
+  const items = g.config_warnings;
+  if (items.length === 0) return <span className="text-muted-foreground">—</span>;
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <span tabIndex={0} data-testid={`config-warnings-${g.gateway_id}`} className="inline-flex rounded-md focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none">
+          <Badge tone="warn">{items.length === 1 ? "1 warning" : `${items.length} warnings`}</Badge>
+        </span>
+      </TooltipTrigger>
+      <TooltipContent>
+        <ul className="m-0 flex list-none flex-col gap-1 p-0">
+          {items.map((w) => (
+            <li key={`${w.kind}:${w.name}`}>
+              {w.kind} · {w.name}: {w.reason}
+            </li>
+          ))}
+        </ul>
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
 function Config({ g, latest, quarantined }: { g: Gateway; latest: number | undefined; quarantined: Set<number> }) {
   const badge = configBadge(g, latest, quarantined);
   return (
@@ -156,6 +181,7 @@ export function Gateways() {
           },
           { key: "version", header: "Version", cell: (r) => (r.gateway_version ? <code className="whitespace-nowrap">{r.gateway_version}</code> : <span className="text-muted-foreground">—</span>) },
           { key: "config", header: "Config", cell: (r) => <Config g={r} latest={latest} quarantined={quarantined} /> },
+          { key: "warnings", header: "Warnings", cell: (r) => <ConfigWarnings g={r} /> },
           { key: "limits", header: "Rate limits", hideBelow: "md", cell: (r) => <RateLimits g={r} /> },
           { key: "seen", header: "Last seen", hideBelow: "lg", cell: (r) => <span className="whitespace-nowrap">{r.last_seen_at ? fmtDateTime(r.last_seen_at) : "—"}</span> },
           { key: "peer", header: "Peer", hideBelow: "lg", cell: (r) => (r.peer ? <code className="[overflow-wrap:anywhere]">{r.peer}</code> : "—") },

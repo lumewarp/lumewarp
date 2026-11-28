@@ -55,6 +55,7 @@ pub struct LocalSettings {
     pub header_read_timeout_ms: u64,
     pub body_read_timeout_ms: u64,
     pub retry_budget_percent: u32,
+    pub stream_idle_timeout_ms: u64,
 }
 
 /// The standalone YAML document.
@@ -98,6 +99,10 @@ pub struct Server {
     pub body_read_timeout_ms: u64,
     #[serde(default = "default_retry_budget_percent")]
     pub retry_budget_percent: u32,
+    /// Longest gap between upstream response frames before the gateway ends the stream
+    /// (`LUMEWARP_STREAM_IDLE_TIMEOUT_MS` overrides it). 0 disables the deadline.
+    #[serde(default = "default_stream_idle_timeout_ms")]
+    pub stream_idle_timeout_ms: u64,
     /// Shorthand: sha256 hex hashes of keys with no team that may call every name.
     #[serde(default)]
     pub api_keys: Vec<String>,
@@ -112,9 +117,14 @@ impl Default for Server {
             header_read_timeout_ms: default_read_timeout_ms(),
             body_read_timeout_ms: default_read_timeout_ms(),
             retry_budget_percent: default_retry_budget_percent(),
+            stream_idle_timeout_ms: default_stream_idle_timeout_ms(),
             api_keys: Vec::new(),
         }
     }
+}
+
+fn default_stream_idle_timeout_ms() -> u64 {
+    300_000
 }
 
 fn default_shutdown_grace_ms() -> u64 {
@@ -851,6 +861,7 @@ impl Config {
             header_read_timeout_ms: server.header_read_timeout_ms,
             body_read_timeout_ms: server.body_read_timeout_ms,
             retry_budget_percent: server.retry_budget_percent,
+            stream_idle_timeout_ms: server.stream_idle_timeout_ms,
         })
     }
 
@@ -1133,6 +1144,7 @@ impl Config {
                         .collect(),
                     allow_all_agents: key.allow_all_agents,
                     allowed_agents: key.allowed_agents.clone(),
+                    budget_scopes: Vec::new(),
                 }),
                 ..Default::default()
             });
@@ -1260,6 +1272,7 @@ impl Config {
                 caps
             },
             zone: String::new(),
+            budget_as_of_unix_ms: 0,
         })
     }
 }
@@ -1970,6 +1983,17 @@ keys:
         assert_eq!(settings.shutdown_grace_ms, 25_000);
         assert_eq!(settings.header_read_timeout_ms, 30_000);
         assert_eq!(settings.body_read_timeout_ms, 30_000);
+        assert_eq!(
+            Config::from_yaml("").unwrap().server.stream_idle_timeout_ms,
+            300_000
+        );
+        assert_eq!(
+            Config::from_yaml("server: {stream_idle_timeout_ms: 0}")
+                .unwrap()
+                .server
+                .stream_idle_timeout_ms,
+            0
+        );
         for name in [
             "shutdown_grace_ms",
             "header_read_timeout_ms",

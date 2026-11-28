@@ -189,6 +189,8 @@ async def _open_stream(
     capabilities: tuple[str, ...] = (),
     gateway_version: str = "test-gateway",
     shared_limits: cpb.SharedLimits | None = None,
+    warnings: tuple[cpb.ConfigWarning, ...] = (),
+    visible_env: tuple[str, ...] = (),
 ):
     """Hello, then the Welcome; `gateway_id` is the hostname hint, not an id."""
     zone = zone or _TOKEN_ZONE[token]
@@ -206,6 +208,8 @@ async def _open_stream(
                 plugins=plugins,
                 supported_capabilities=capabilities,
                 shared_limits=shared_limits,
+                warnings=warnings,
+                visible_env=visible_env,
             )
         )
     )

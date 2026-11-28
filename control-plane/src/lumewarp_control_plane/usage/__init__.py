@@ -2,8 +2,14 @@
 
 A report is validated before any writes, then inserted idempotently with its aggregate
 updates, budget transitions, audit rows and outbox work in one caller-owned transaction.
-Only LLM events reach `usage_totals` and the budgets: an MCP or A2A request is recorded,
-never limited or priced, because those protocols have no budgets (models.TrafficKind).
+Every newly inserted event -- LLM, MCP or A2A -- also adds to the hourly `usage_rollup` in
+the same transaction; a deduped replay adds nothing there either. Only LLM events reach
+`usage_totals` and the budgets: an MCP or A2A request is recorded, never limited or priced,
+because those protocols have no budgets (models.TrafficKind).
+
+Late events: a day outside the maintained partition window gets a partition on demand
+(`usage.partitions.ensure_partition_for`) as long as it is inside retention. An event older
+than `LUMEWARP_USAGE_RETENTION_DAYS` is dropped and counted, never stored or rolled up.
 """
 
 from __future__ import annotations
@@ -14,7 +20,8 @@ import uuid
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
+from weakref import WeakKeyDictionary
 
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -24,6 +31,7 @@ from lumewarp_control_plane import audit, outbox
 from lumewarp_control_plane._proto.lumewarp.usage.v1 import usage_pb2
 from lumewarp_control_plane.db import SessionFactory
 from lumewarp_control_plane.ids import valid_gateway_id
+from lumewarp_control_plane.metrics import DISCARD, Metrics
 from lumewarp_control_plane.models import (
     ActorType,
     ApiKey,
@@ -39,6 +47,13 @@ from lumewarp_control_plane.models import (
 from lumewarp_control_plane.settings import Settings, get_settings
 from lumewarp_control_plane.usage.catalog import resolve_catalog_ids
 from lumewarp_control_plane.usage.org_budget import enforce_org_budgets
+from lumewarp_control_plane.usage.partitions import (
+    PARTITION_DAYS_AFTER,
+    PARTITION_DAYS_BEFORE,
+    ensure_partition_for,
+    partition_days,
+)
+from lumewarp_control_plane.usage.rollup import aggregate_events, upsert_rollup
 from lumewarp_control_plane.windows import month_window
 
 log = logging.getLogger(__name__)
@@ -102,6 +117,12 @@ _SKIP_REASON = {
     _CONFLICTS_STORED: "request_id_conflict",
     _KEY_MISMATCH: "key_mismatch",
 }
+
+# Partition days this process has seen in the catalog, per database engine. Days inside
+# the maintained window (today -7..today +7 UTC) are guaranteed by startup and the daily
+# pass and need no entry; a day created on demand is not cached either, because its
+# transaction may still roll back. Only catalog-confirmed days are remembered.
+_known_partition_days: WeakKeyDictionary[object, set[date]] = WeakKeyDictionary()
 
 
 class InvalidUsageBatch(ValueError):
@@ -464,6 +485,73 @@ async def _evaluate_budgets(
     return hard_current_month_exceeded
 
 
+def _partition_cache_key(session: AsyncSession) -> object:
+    """The per-database key of the partition-day cache."""
+    bind = session.bind
+    if bind is None:
+        return session
+    return getattr(bind, "engine", bind)
+
+
+async def _ensure_event_partitions(
+    session: AsyncSession,
+    prepared: Sequence[_PreparedEvent],
+    retention_days: int,
+    metrics: Metrics,
+) -> set[uuid.UUID]:
+    """Ensure a partition for every event day; return the request ids to drop.
+
+    The hot path handles the maintained window with no catalog query. A day outside it is
+    checked once per ingest call, and days this process already saw in the catalog come
+    from an in-process set. Events older than `retention_days` are dropped and counted by
+    `ensure_partition_for` without touching a partition.
+    """
+    now = datetime.now(UTC)
+    today = now.date()
+    cutoff = today - timedelta(days=retention_days) if retention_days > 0 else None
+    first = today - timedelta(days=PARTITION_DAYS_BEFORE)
+    last = today + timedelta(days=PARTITION_DAYS_AFTER)
+    by_day: dict[date, list[_PreparedEvent]] = {}
+    for item in prepared:
+        by_day.setdefault(item.values["ts"].date(), []).append(item)  # type: ignore[union-attr]
+    known = _known_partition_days.setdefault(_partition_cache_key(session), set())
+    dropped: set[uuid.UUID] = set()
+    missing: set[date] = set()
+    for day, items in sorted(by_day.items()):
+        if cutoff is not None and day < cutoff:
+            # One call refuses the whole day (no DDL) and counts one event; the rest are
+            # added to the same counter.
+            kept = await ensure_partition_for(
+                session,
+                items[0].values["ts"],  # type: ignore[arg-type]
+                retention_days=retention_days,
+                now=now,
+                metrics=metrics,
+            )
+            assert kept is False
+            if len(items) > 1:
+                metrics.usage_partition_late_events.inc(len(items) - 1)
+            dropped.update(item.request_id for item in items)
+        elif first <= day <= last or day in known:
+            continue
+        else:
+            missing.add(day)
+    if missing:
+        existing = set(await partition_days(session))
+        known.update(missing & existing)
+        for day in sorted(missing - existing):
+            kept = await ensure_partition_for(
+                session,
+                by_day[day][0].values["ts"],  # type: ignore[arg-type]
+                retention_days=retention_days,
+                now=now,
+            )
+            if not kept:  # pragma: no cover - the cutoff was checked above
+                dropped.update(item.request_id for item in by_day[day])
+                metrics.usage_partition_late_events.inc(len(by_day[day]))
+    return dropped
+
+
 async def _persist_events(
     session: AsyncSession,
     gateway_id: str,
@@ -483,11 +571,19 @@ async def _persist_events(
             (
                 await session.execute(
                     insert_stmt.on_conflict_do_nothing(
-                        index_elements=[UsageEvent.request_id]
+                        index_elements=[UsageEvent.request_id, UsageEvent.ts]
                     ).returning(UsageEvent.request_id)
                 )
             ).scalars()
         )
+    # Every newly inserted event, whatever its traffic kind, adds to the hourly rollup in
+    # this transaction; the RETURNING set is exactly what the detail insert stored.
+    if inserted_ids:
+        await upsert_rollup(
+            session,
+            aggregate_events(by_id[request_id].values for request_id in inserted_ids),
+        )
+
     duplicates = set(by_id) - inserted_ids
     if duplicates:
         existing_rows = (
@@ -544,6 +640,8 @@ async def ingest(
     *,
     zone: str | None = None,
     max_batch_events: int | None = None,
+    retention_days: int | None = None,
+    metrics: Metrics = DISCARD,
     skipped: Counter[str] | None = None,
 ) -> int:
     """Record a batch in the caller's transaction and return its accepted count.
@@ -558,10 +656,17 @@ async def ingest(
     select the UTC month. `zone` is the authenticated zone token's zone; a key of another
     zone is rejected (`key_mismatch`) like a hierarchy mismatch.
 
+    An event older than `retention_days` (default: `LUMEWARP_USAGE_RETENTION_DAYS`) is
+    dropped and counted on `lumewarp_cp_usage_partitions_late_events_dropped_total`; event
+    days outside the maintained partition window get a partition on demand. Every newly
+    inserted event adds to `usage_rollup` in this transaction.
+
     If `skipped` is given, skipped events are added to it by bounded reason (`SKIP_REASONS`)
     for the caller to export once the transaction has committed.
     """
     zone = zone or get_settings().zone
+    if retention_days is None:
+        retention_days = get_settings().usage_retention_days
     if not isinstance(gateway_id, str) or (gateway_id and not valid_gateway_id(gateway_id)):
         raise InvalidUsageBatch("invalid gateway id: empty or 1..100 of [A-Za-z0-9._-]")
     maximum = (
@@ -594,12 +699,22 @@ async def ingest(
         rejected[_KEY_MISMATCH] += 1 + duplicates[request_id]
         del by_id[request_id]
 
+    accepted = len(events) - rejected.total()
     try:
         if not by_id:
             return 0
         # The savepoint keeps a failed persist from leaving partial usage writes if the
         # caller catches the exception and continues its outer transaction.
         async with session.begin_nested():
+            late = await _ensure_event_partitions(
+                session, list(by_id.values()), retention_days, metrics
+            )
+            for request_id in late:
+                # Identical in-batch copies of a dropped event are dropped with it.
+                accepted -= 1 + duplicates[request_id]
+                del by_id[request_id]
+            if not by_id:
+                return accepted
             await resolve_catalog_ids(
                 session,
                 [item.values for item in by_id.values() if item.values["kind"] is TrafficKind.LLM],
@@ -610,7 +725,7 @@ async def ingest(
                 zone,
                 by_id,
                 keys,
-                len(events) - rejected.total(),
+                accepted,
                 rejected,
             )
     finally:

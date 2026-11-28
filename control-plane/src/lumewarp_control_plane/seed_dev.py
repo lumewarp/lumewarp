@@ -7,10 +7,11 @@ exception is the org-admin grant, which the API refuses until the account signs 
 the history is ingested in-process through `usage.ingest`, the
 same path a gateway report takes, so `usage_totals` and the budget views stay coherent.
 
-Each run deletes only the seed teams' `usage_events` and re-ingests a window ending now,
-then rebuilds those scopes' `usage_totals` from the events, so the history slides forward
-and a second run changes nothing but the anchor time. Key secrets are written to
-`.dev/seed-keys` (mode 600) and never stored in the database.
+Each run deletes only the seed teams' `usage_events` and `usage_rollup` rows, then
+re-ingests a window ending now, rebuilds those scopes' `usage_totals` from the events and
+the hourly rollup from the rewritten detail (catalog ids are backfilled after ingest), so
+the history slides forward and a second run changes nothing but the anchor time. Key
+secrets are written to `.dev/seed-keys` (mode 600) and never stored in the database.
 """
 
 from __future__ import annotations
@@ -49,10 +50,12 @@ from lumewarp_control_plane.models import (
     TeamMember,
     TrafficKind,
     UsageEvent,
+    UsageRollup,
     UsageTotal,
     member_scope_id,
 )
 from lumewarp_control_plane.settings import Settings
+from lumewarp_control_plane.usage.rollup import rebuild_rollup
 from lumewarp_control_plane.windows import month_window
 
 ZONES = ("default", "prod")
@@ -1387,6 +1390,9 @@ async def _write_history(
     try:
         async with factory() as session, session.begin():
             await session.execute(delete(UsageEvent).where(UsageEvent.team_id.in_(team_ids)))
+            # The rebuilt rollup below covers the new window; drop the previous run's rows
+            # first so a window that moved forward leaves nothing behind.
+            await session.execute(delete(UsageRollup).where(UsageRollup.team_id.in_(team_ids)))
         for zone, batch in events.items():
             for start in range(0, len(batch), chunk):
                 async with factory() as session, session.begin():
@@ -1400,6 +1406,13 @@ async def _write_history(
         async with factory() as session, session.begin():
             await _backfill_catalog_ids(session, team_ids)
             await _rebuild_totals(session, team_ids)
+            moments = [event.timestamp_unix_ms for batch in events.values() for event in batch]
+            if moments:
+                # The backfill rewrote model/alias/router ids, so the rollup written during
+                # ingest is stale; recompute the seeded window from the final detail.
+                start = datetime.fromtimestamp(min(moments) / 1000, tz=UTC) - timedelta(hours=1)
+                end = datetime.fromtimestamp(max(moments) / 1000, tz=UTC) + timedelta(seconds=1)
+                await rebuild_rollup(session, start, end, team_ids=team_ids)
     finally:
         await engine.dispose()
     return accepted, skipped

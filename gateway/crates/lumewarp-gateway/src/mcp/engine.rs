@@ -292,10 +292,14 @@ impl Context<'_> {
             ));
         }
         for leg in &s.legs {
+            // A server whose credential is missing keeps its session valid
+            // (the other servers of an aggregate session must not die); its
+            // own calls answer 503 `upstream_credential_missing`.
             if !self.targets.server(&leg.name).is_some_and(|t| {
-                t.id.as_ref() == leg.target
-                    && t.url.to_string() == leg.url
-                    && target_auth(t) == leg.auth
+                t.credential_missing.is_some()
+                    || t.id.as_ref() == leg.target
+                        && t.url.to_string() == leg.url
+                        && target_auth(t) == leg.auth
             }) {
                 return Err(fail(
                     StatusCode::NOT_FOUND,
@@ -355,6 +359,9 @@ impl Context<'_> {
                     continue;
                 }
                 let target = self.targets.server(&leg.name).unwrap();
+                if target.credential_missing.is_some() {
+                    continue;
+                }
                 let body = if *method == Method::DELETE {
                     Bytes::new()
                 } else {
@@ -437,6 +444,17 @@ impl Context<'_> {
                 server
             }
         };
+        // A degraded server never joins an aggregate session, so this comes
+        // before the session lookup: its tools answer 503, not 404. A caller
+        // without the grant still gets the grant error below.
+        if self.grants().may_see_server(&server)
+            && self
+                .targets
+                .server(&server)
+                .is_some_and(|t| t.credential_missing.is_some())
+        {
+            return credential_missing(&server);
+        }
         let Some(leg) = s.legs.iter().find(|l| l.name == server) else {
             return fail(StatusCode::NOT_FOUND, "Server is not in this session");
         };
@@ -597,6 +615,9 @@ impl Context<'_> {
             .filter(|t| {
                 self.grants().may_see_server(&t.name)
                     && (self.route == Route::Aggregate || t.name.as_ref() == self.route_name())
+                    // An aggregate session leaves a degraded server out; a
+                    // direct one answers below.
+                    && (self.route != Route::Aggregate || t.credential_missing.is_none())
             })
             .take(65)
             .collect();
@@ -608,6 +629,9 @@ impl Context<'_> {
         };
         if self.route != Route::Aggregate && selected.is_empty() {
             return fail(StatusCode::NOT_FOUND, "Unknown MCP server");
+        }
+        if let Some(target) = selected.iter().find(|t| t.credential_missing.is_some()) {
+            return credential_missing(&target.name);
         }
         // Poll borrowed legs concurrently, preserving deterministic server order.
         let mut futures: Vec<_> = selected
@@ -797,6 +821,15 @@ impl Context<'_> {
                 continue;
             }
             let target = self.targets.server(&leg.name).unwrap();
+            if target.credential_missing.is_some() {
+                if !aggregate {
+                    return credential_missing(&leg.name);
+                }
+                // Its tools are absent from the aggregate list.
+                cursor.index += 1;
+                cursor.upstream = None;
+                continue;
+            }
             if aggregate {
                 value["params"] = json!({});
                 if let Some(upstream) = &cursor.upstream {
@@ -1052,6 +1085,15 @@ fn fail(status: StatusCode, message: &str) -> Response<ProxyBody> {
     )
     .then_some(error::Source::Upstream);
     error::json_from(source, status, "mcp_error", message)
+}
+/// The server's `secret_ref` or sealed secret cannot be resolved on this
+/// gateway: nothing is forwarded to it.
+fn credential_missing(server: &str) -> Response<ProxyBody> {
+    error::json(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "upstream_credential_missing",
+        &format!("The credential of MCP server {server:?} is not available on this gateway"),
+    )
 }
 fn ok(id: Value, result: Value) -> Response<ProxyBody> {
     transport::reply(

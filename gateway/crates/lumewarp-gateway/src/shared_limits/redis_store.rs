@@ -658,6 +658,7 @@ mod tests {
             )],
             team_label: 0,
             grants: crate::grants::Grants::none(),
+            budget: Vec::new(),
         }));
 
         // A admits one and syncs; B admits one, syncs and applies A's count;

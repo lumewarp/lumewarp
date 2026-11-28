@@ -2075,6 +2075,11 @@ export interface components {
             /** Config Problems */
             config_problems: string[];
             /**
+             * Credential Missing Gateways
+             * @description Connected gateways in its zone that report a missing credential for this agent; empty when none.
+             */
+            credential_missing_gateways: string[];
+            /**
              * Created At
              * Format: date-time
              */
@@ -2350,6 +2355,27 @@ export interface components {
              */
             quarantined: boolean;
         };
+        /**
+         * ConfigWarningOut
+         * @description A configuration problem a gateway accepted with a version (proto `ConfigWarning`).
+         */
+        ConfigWarningOut: {
+            /**
+             * Kind
+             * @description Fixed warning class; `credential_missing` is the one the API joins on.
+             */
+            kind: string;
+            /**
+             * Name
+             * @description The entity as `<target>:<name>`, target `upstream`, `mcp` or `a2a`, so one namespace holds all three.
+             */
+            name: string;
+            /**
+             * Reason
+             * @description Short human explanation; never a credential.
+             */
+            reason: string;
+        };
         /** EffectiveModelOut */
         EffectiveModelOut: {
             /** Name */
@@ -2455,6 +2481,16 @@ export interface components {
              * @description `Hello.shared_limits.namespace`; empty while sharing is off.
              */
             shared_limits_namespace: string;
+            /**
+             * Config Warnings
+             * @description Warnings of the version it serves: last from an ACK, before that from its Hello; empty when none.
+             */
+            config_warnings: components["schemas"]["ConfigWarningOut"][];
+            /**
+             * Visible Env
+             * @description Env var names its process can see that the snapshot references; names only, never values.
+             */
+            visible_env: string[];
         };
         /**
          * HealthCheckIn
@@ -3468,6 +3504,11 @@ export interface components {
             config_invalid: boolean;
             /** Config Problems */
             config_problems: string[];
+            /**
+             * Credential Missing Gateways
+             * @description Connected gateways in its zone that report a missing credential for this server; empty when none.
+             */
+            credential_missing_gateways: string[];
             /**
              * Created At
              * Format: date-time
@@ -6107,6 +6148,16 @@ export interface components {
              * @enum {string}
              */
             health: "healthy" | "unhealthy" | "unknown" | "not_probed";
+            /**
+             * Credential Missing Gateways
+             * @description Connected gateways in its zone that report a missing credential for this upstream; empty when none.
+             */
+            credential_missing_gateways?: string[];
+            /**
+             * Credential Env Visible
+             * @description Whether a connected gateway in its zone lists `api_key_ref` in `Hello.visible_env`; null when it has no `api_key_ref` or no gateway in the zone is connected.
+             */
+            credential_env_visible?: boolean | null;
             /** @description The last Test now of the saved settings from the control plane, if any. */
             probe?: components["schemas"]["ProbeResultOut"] | null;
             /**

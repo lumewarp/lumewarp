@@ -52,6 +52,10 @@ pub struct Model {
     pub model_type: pb::ModelType,
     pub host: HeaderValue,
     pub authorization: Option<HeaderValue>,
+    /// Why the upstream's API key could not be resolved when the snapshot was
+    /// compiled (env var unset, sealed key that does not open). Such a model
+    /// is excluded from every routing pass; see [`model_eligible`].
+    pub credential_missing: Option<Arc<str>>,
     /// WASM outbound auth for this model's upstream. At most one of this and
     /// `authorization` is set; `None` costs the request path one check.
     pub auth: Option<LlmAuth>,
@@ -98,6 +102,10 @@ pub struct KeyContext {
     pub team_label: LabelId,
     /// MCP server/tool/prompt and A2A agent grants (`EffectivePolicy`).
     pub grants: crate::grants::Grants,
+    /// Budget scopes of this key with the remaining budget of this snapshot;
+    /// empty for a key without a hard budget (the request path then does
+    /// nothing for it).
+    pub budget: Vec<crate::budget::BudgetRef>,
 }
 
 /// The models of one traffic split (or of the whole router without one).
@@ -403,6 +411,24 @@ impl Router {
         self.pools.iter().flat_map(|pool| &pool.models)
     }
 
+    /// Every model this router can reach, fallbacks included, lacks its
+    /// upstream credential. Read only after routing found no candidate, to
+    /// tell this apart from a breaker trial in progress.
+    pub fn credential_blocked(&self) -> bool {
+        let mut any = false;
+        for model in self.models().chain(
+            self.fallbacks
+                .iter()
+                .flat_map(|(fallback, _)| fallback.models()),
+        ) {
+            if model.credential_missing.is_none() {
+                return false;
+            }
+            any = true;
+        }
+        any
+    }
+
     /// Creates the zero-valued series of a name on this pool and
     /// returns its `circuit_open` counters. Compile time only.
     fn preregister(&self, name: &str, metrics: &Metrics) -> Vec<(LabelId, Counter)> {
@@ -528,7 +554,10 @@ impl Pool {
 /// A candidate a strategy (or affinity) may pick right now. `strict` is the
 /// fail-closed pass; the second pass fails open without piling onto a trial.
 fn model_eligible(d: &Model, excluded: Option<&[LabelId]>, now: u64, strict: bool) -> bool {
-    !excluded.is_some_and(|tried| tried.contains(&d.label))
+    // A missing credential is a hard exclusion in both passes: unlike health,
+    // failing open cannot help, every attempt would go out unauthenticated.
+    d.credential_missing.is_none()
+        && !excluded.is_some_and(|tried| tried.contains(&d.label))
         && (excluded.is_none() || d.breaker.retry_after.load(Ordering::Relaxed) <= now)
         && if strict {
             d.healthy.load(Ordering::Acquire)
@@ -603,10 +632,68 @@ pub struct RoutingTable {
     unknown_label: LabelId,
     probes: Vec<Probe>,
     unprobed: Vec<(Arc<AtomicBool>, Gauge)>,
+    /// Upstreams (and models with a chat check) whose credential is missing:
+    /// not probed, reported unhealthy on activation.
+    degraded: Vec<(Arc<AtomicBool>, Gauge)>,
+    /// One `credential_missing` warning per degraded upstream, MCP server and
+    /// A2A agent: what an ACK and a Hello report.
+    warnings: Vec<pb::ConfigWarning>,
+    /// Environment variables this snapshot references that are set here.
+    visible_env: Vec<String>,
+    /// Every upstream with whether its credential is missing, for the gauge.
+    upstream_credentials: Vec<(String, bool)>,
     scrapes: Vec<Scrape>,
     /// Breakers of models whose upstream has no `circuit_breaker`
     /// (any more): reset to closed when this snapshot is activated.
     unbroken: Vec<Arc<Breaker>>,
+}
+
+/// `ConfigWarning.kind` of a credential that could not be resolved.
+pub const CREDENTIAL_MISSING: &str = "credential_missing";
+
+/// Most names `Hello.visible_env` carries.
+pub const MAX_VISIBLE_ENV: usize = 100;
+
+/// `Authorization: Bearer <key>` as a sensitive header, or why it cannot be one.
+/// The reason never contains the key.
+fn bearer_header(key: &str, what: &str) -> (Option<HeaderValue>, Option<String>) {
+    match HeaderValue::from_str(&format!("Bearer {key}")) {
+        Ok(mut value) => {
+            value.set_sensitive(true);
+            (Some(value), None)
+        }
+        Err(_) => (None, Some(format!("{what} is not a valid header value"))),
+    }
+}
+
+/// The environment variables the snapshot references (`Upstream.api_key_ref`,
+/// `UpstreamAuth.secret_ref` of MCP servers and A2A agents) that this process
+/// has set: names only, sorted, deduplicated, bounded.
+fn referenced_env(snapshot: &Snapshot) -> Vec<String> {
+    let mut names: Vec<&str> = snapshot
+        .upstreams
+        .iter()
+        .map(|u| u.api_key_ref.as_str())
+        .chain(
+            snapshot
+                .mcp_servers
+                .iter()
+                .filter_map(|s| s.auth.as_ref())
+                .map(|a| a.secret_ref.as_str()),
+        )
+        .chain(
+            snapshot
+                .a2a_agents
+                .iter()
+                .filter_map(|a| a.auth.as_ref())
+                .map(|a| a.secret_ref.as_str()),
+        )
+        .filter(|name| !name.is_empty() && std::env::var_os(name).is_some())
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    names.truncate(MAX_VISIBLE_ENV);
+    names.into_iter().map(str::to_owned).collect()
 }
 
 fn invalid(reason: String) -> ApplyError {
@@ -645,6 +732,9 @@ impl RoutingTable {
         let mut upstreams = HashMap::new();
         let mut probes = Vec::new();
         let mut unprobed = Vec::new();
+        let mut degraded = Vec::new();
+        let mut warnings = Vec::new();
+        let mut upstream_credentials = Vec::new();
         let mut metrics_uris = HashMap::new();
         // LLM upstream auth, resolved once per snapshot (`None` for most).
         let mut llm_auths: HashMap<&str, Option<LlmAuth>> = HashMap::new();
@@ -681,29 +771,45 @@ impl RoutingTable {
                     "upstream {name:?} requires an http(s) base URL without userinfo or query"
                 )));
             }
-            let authorization = if !upstream.api_key_ciphertext.is_empty() {
-                let key = sealed::open(encryption_secret.as_deref(), &upstream.api_key_ciphertext)
-                    .map_err(|e| invalid(format!("upstream {name:?} api key: {e}")))?;
-                let mut value = HeaderValue::from_str(&format!("Bearer {key}")).map_err(|_| {
-                    invalid(format!(
-                        "upstream {name:?} api key is not a valid header value"
-                    ))
-                })?;
-                value.set_sensitive(true);
-                Some(value)
+            // A key that cannot be resolved degrades this upstream only: it
+            // keeps compiling (so its models resolve and routers keep their
+            // shape) but is excluded from routing and skipped by probes. The
+            // reason names the variable, never a value.
+            let (authorization, credential_missing) = if !upstream.api_key_ciphertext.is_empty() {
+                match sealed::open(encryption_secret.as_deref(), &upstream.api_key_ciphertext) {
+                    Ok(key) => bearer_header(&key, "api key"),
+                    Err(e) => (None, Some(format!("api key cannot be unsealed: {e}"))),
+                }
             } else if !upstream.api_key_ref.is_empty() {
                 let env = &upstream.api_key_ref;
                 // Do not retain VarError::NotUnicode: its Display contains the secret.
-                let key = std::env::var(env)
-                    .map_err(|_| invalid(format!("missing or invalid api_key_env {env:?}")))?;
-                let mut value = HeaderValue::from_str(&format!("Bearer {key}")).map_err(|_| {
-                    invalid(format!("api_key_env {env:?} is not a valid header value"))
-                })?;
-                value.set_sensitive(true);
-                Some(value)
+                match std::env::var(env) {
+                    Ok(key) => bearer_header(&key, &format!("api_key_ref {env:?}")),
+                    Err(std::env::VarError::NotPresent) => (
+                        None,
+                        Some(format!(
+                            "api_key_ref environment variable {env:?} is not set"
+                        )),
+                    ),
+                    Err(std::env::VarError::NotUnicode(_)) => (
+                        None,
+                        Some(format!(
+                            "api_key_ref environment variable {env:?} is not valid UTF-8"
+                        )),
+                    ),
+                }
             } else {
-                None
+                (None, None)
             };
+            let credential_missing: Option<Arc<str>> = credential_missing.map(Into::into);
+            if let Some(reason) = &credential_missing {
+                warnings.push(pb::ConfigWarning {
+                    kind: CREDENTIAL_MISSING.into(),
+                    name: format!("upstream:{name}"),
+                    reason: reason.to_string(),
+                });
+            }
+            upstream_credentials.push((name.clone(), credential_missing.is_some()));
             let host =
                 HeaderValue::from_str(base.authority().expect("validated authority").as_str())
                     .map_err(|_| invalid(format!("upstream {name:?} has an invalid host")))?;
@@ -742,7 +848,10 @@ impl RoutingTable {
             let upstream_name: Arc<str> = name.as_str().into();
             let healthy = runtime.health.upstream(name);
             let gauge = runtime.metrics.health_gauge(name);
-            if let Some(config) = &upstream.health_check {
+            if credential_missing.is_some() {
+                // No probe without the credential: it would only measure a 401.
+                degraded.push((healthy.clone(), gauge));
+            } else if let Some(config) = &upstream.health_check {
                 let uri = if !config.url.is_empty() {
                     plain_http_uri(&config.url).ok_or_else(|| {
                         invalid(format!("upstream {name:?} has an invalid health url"))
@@ -788,6 +897,7 @@ impl RoutingTable {
                     endpoints,
                     host,
                     authorization,
+                    credential_missing,
                     Duration::from_millis(timeout_ms.into()),
                     stream_usage_mode,
                     healthy,
@@ -803,6 +913,7 @@ impl RoutingTable {
                 endpoints,
                 host,
                 authorization,
+                credential_missing,
                 timeout,
                 stream_usage_mode,
                 healthy,
@@ -815,6 +926,9 @@ impl RoutingTable {
             let model_healthy = runtime.health.model(&d.name);
             let model_gauge = metrics.model_health_gauge(&d.name);
             match &d.chat_check {
+                Some(_) if credential_missing.is_some() => {
+                    degraded.push((model_healthy.clone(), model_gauge));
+                }
                 Some(check) => probes.push(Probe {
                     target: Target::Model,
                     name: d.name.clone(),
@@ -849,6 +963,7 @@ impl RoutingTable {
                     endpoints: endpoints.clone(),
                     host: host.clone(),
                     authorization: authorization.clone(),
+                    credential_missing: credential_missing.clone(),
                     auth: llm_auths[d.upstream.as_str()].clone(),
                     upstream_model_json: Bytes::from(
                         serde_json::to_vec(&d.upstream_model).expect("string serializes"),
@@ -880,7 +995,7 @@ impl RoutingTable {
         let mut scrapes: Vec<Scrape> = Vec::new();
         for upstream in &snapshot.upstreams {
             let name = upstream.name.as_str();
-            if !scraped_upstreams.contains(name) {
+            if !scraped_upstreams.contains(name) || upstreams[name].4.is_some() {
                 continue;
             }
             let (uri, authorization) = metrics_uris[name].clone();
@@ -1049,6 +1164,7 @@ impl RoutingTable {
             interned.insert(shared.clone());
             shared
         };
+        let mut budget_refs: HashMap<&str, crate::budget::BudgetRef> = HashMap::new();
         let mut keys = HashMap::with_capacity(snapshot.api_keys.len());
         let mut keys_by_id = HashMap::with_capacity(snapshot.api_keys.len());
         for key in &snapshot.api_keys {
@@ -1077,6 +1193,22 @@ impl RoutingTable {
                         .collect(),
                     team_label,
                     grants: crate::grants::Grants::compile(policy),
+                    budget: if snapshot.budget_as_of_unix_ms > 0 {
+                        policy
+                            .budget_scopes
+                            .iter()
+                            .map(|scope| {
+                                budget_refs
+                                    .entry(scope.id.as_str())
+                                    .or_insert_with(|| {
+                                        runtime.budget.bind(scope, snapshot.budget_as_of_unix_ms)
+                                    })
+                                    .clone()
+                            })
+                            .collect()
+                    } else {
+                        Vec::new()
+                    },
                 })
             };
             let current = context(key.expires_at_unix_ms);
@@ -1100,6 +1232,25 @@ impl RoutingTable {
             }
         }
 
+        for server in mcp_targets.servers() {
+            if let Some(reason) = &server.credential_missing {
+                warnings.push(pb::ConfigWarning {
+                    kind: CREDENTIAL_MISSING.into(),
+                    name: format!("mcp:{}", server.name),
+                    reason: reason.to_string(),
+                });
+            }
+        }
+        for agent in mcp_targets.agents() {
+            if let Some(reason) = &agent.credential_missing {
+                warnings.push(pb::ConfigWarning {
+                    kind: CREDENTIAL_MISSING.into(),
+                    name: format!("a2a:{}", agent.name),
+                    reason: reason.to_string(),
+                });
+            }
+        }
+        warnings.sort_by(|a, b| a.name.cmp(&b.name));
         let mut listed: Vec<Box<str>> = names.keys().cloned().collect();
         listed.sort();
         let listed = listed.into_boxed_slice();
@@ -1120,6 +1271,10 @@ impl RoutingTable {
             unknown_label: metrics.label_id("unknown"),
             probes,
             unprobed,
+            degraded,
+            warnings,
+            visible_env: referenced_env(snapshot),
+            upstream_credentials,
             scrapes,
             unbroken: models
                 .values()
@@ -1483,12 +1638,43 @@ impl RoutingTable {
     /// swapped in — never for a version that is refused (m1).
     pub fn activate(&mut self) {
         self.activate_health();
+        self.export_credentials();
         if let Some(staged) = self.staged_auth.take() {
             crate::upstream_auth::publish(staged);
         }
         if let Some(staged) = self.staged_middleware.take() {
             crate::a2a::publish(staged);
         }
+    }
+
+    /// Sets `lumewarp_upstream_credential_missing` and
+    /// `lumewarp_target_credential_missing` to this snapshot's state (0 or 1
+    /// for every configured name; series of removed names are dropped).
+    fn export_credentials(&self) {
+        let targets = self
+            .targets
+            .servers()
+            .map(|s| ("mcp", s.name.to_string(), s.credential_missing.is_some()))
+            .chain(
+                self.targets
+                    .agents()
+                    .map(|a| ("a2a", a.name.to_string(), a.credential_missing.is_some())),
+            )
+            .collect();
+        self.runtime
+            .metrics
+            .set_credential_missing(self.upstream_credentials.clone(), targets);
+    }
+
+    /// `credential_missing` warnings of this snapshot, sorted by name.
+    pub fn warnings(&self) -> &[pb::ConfigWarning] {
+        &self.warnings
+    }
+
+    /// Names of the referenced environment variables that are set in this
+    /// process (never values), sorted, at most [`MAX_VISIBLE_ENV`].
+    pub fn visible_env(&self) -> &[String] {
+        &self.visible_env
     }
 
     /// Returns how many probe and scrape tasks were (re)started.
@@ -1499,6 +1685,10 @@ impl RoutingTable {
         for (healthy, gauge) in &self.unprobed {
             healthy.store(true, Ordering::Release);
             gauge.set(1);
+        }
+        for (healthy, gauge) in &self.degraded {
+            healthy.store(false, Ordering::Release);
+            gauge.set(0);
         }
         for probe in &self.probes {
             probe
@@ -2261,15 +2451,126 @@ mod tests {
         .is_some());
     }
 
-    #[test]
-    fn missing_api_key_env_is_load_error() {
+    const MISSING_ENV: &str = "LUMEWARP_TEST_MISSING_KEY_8B3F590E";
+
+    /// Two upstreams, `a` on `u` (credential missing) and `b` on `v`, in one
+    /// router `public`.
+    fn degraded_snapshot() -> Snapshot {
         let mut s = snapshot("weighted");
-        s.upstreams[0].api_key_ref = "LUMEWARP_TEST_MISSING_KEY_8B3F590E".into();
-        let err = RoutingTable::compile(&s, AuthMode::Open, &Runtime::new())
-            .err()
-            .unwrap();
-        assert_eq!(err.code, pb::NackCode::InvalidConfig);
-        assert!(err.reason.contains("api_key_env"));
+        s.upstreams.push(upstream("v"));
+        s.models[1].upstream = "v".into();
+        s.upstreams[0].api_key_ref = MISSING_ENV.into();
+        s
+    }
+
+    #[test]
+    fn missing_api_key_env_degrades_only_that_upstream() {
+        let s = degraded_snapshot();
+        let table = compile(&s);
+        let pool = &table.names["public"].pools[0];
+        assert!(pool.models[0].credential_missing.is_some());
+        assert!(pool.models[0].authorization.is_none());
+        assert!(pool.models[1].credential_missing.is_none());
+        let warnings = table.warnings();
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].kind, "credential_missing");
+        assert_eq!(warnings[0].name, "upstream:u");
+        assert!(warnings[0].reason.contains(MISSING_ENV));
+        // The degraded upstream is not probed and reports unhealthy.
+        assert_eq!(
+            table.upstream_credentials,
+            [("u".into(), true), ("v".into(), false)]
+        );
+        // Both passes skip the model even though the weights favour it and
+        // failing open ignores health.
+        for strict in [true, false] {
+            for _ in 0..200 {
+                let picked = pick_model(
+                    pool,
+                    &table.names["public"].strategy,
+                    &empty_request(),
+                    None,
+                    10_000,
+                    strict,
+                );
+                assert_eq!(picked, Some(1), "strict={strict}");
+            }
+        }
+        // The affinity gate is the same function.
+        assert!(!model_eligible(&pool.models[0], None, 10_000, false));
+        assert!(!model_eligible(&pool.models[0], None, 10_000, true));
+        assert!(model_eligible(&pool.models[1], None, 10_000, false));
+    }
+
+    #[test]
+    fn unsealable_api_key_degrades_and_never_leaks() {
+        let mut s = degraded_snapshot();
+        s.upstreams[0].api_key_ref.clear();
+        s.upstreams[0].api_key_ciphertext = vec![1; 64];
+        s.required_capabilities.push("encrypted_api_key".into());
+        let table = compile(&s);
+        assert_eq!(table.warnings().len(), 1);
+        assert_eq!(table.warnings()[0].name, "upstream:u");
+        assert!(table.warnings()[0].reason.contains("unsealed"));
+        assert!(table.names["public"].pools[0].models[0]
+            .credential_missing
+            .is_some());
+    }
+
+    #[test]
+    fn all_excluded_pool_is_credential_blocked_and_fallback_serves() {
+        // Every member degraded: no candidate in any pass.
+        let mut s = degraded_snapshot();
+        s.models[1].upstream = "u".into();
+        let table = compile(&s);
+        let router = &table.names["public"];
+        assert!(router.target.credential_blocked());
+        assert!(block_on(table.acquire_initial(
+            router,
+            0,
+            &Caller::Anonymous,
+            &HeaderMap::new(),
+            None,
+            &mut Skipped::default()
+        ))
+        .is_none());
+        // A healthy fallback keeps the router serving.
+        let mut s = degraded_snapshot();
+        s.routers[0].members = vec![member("a", 1)];
+        s.routers[0].fallbacks = vec!["b".into()];
+        s.required_capabilities.push("fallbacks".into());
+        let table = compile(&s);
+        let router = &table.names["public"];
+        assert!(
+            !router.target.credential_blocked(),
+            "a healthy fallback is a candidate"
+        );
+        let (guard, fallback, _) = block_on(table.acquire_initial(
+            router,
+            0,
+            &Caller::Anonymous,
+            &HeaderMap::new(),
+            None,
+            &mut Skipped::default(),
+        ))
+        .expect("the fallback serves");
+        assert_eq!(guard.model.name, "b");
+        assert!(fallback.is_some());
+    }
+
+    #[test]
+    fn a_healthy_snapshot_has_no_warnings_and_visible_env_lists_names_only() {
+        let set = "LUMEWARP_TEST_VISIBLE_KEY_51C2A7D0";
+        std::env::set_var(set, "sk-do-not-leak");
+        let mut s = degraded_snapshot();
+        s.upstreams[1].api_key_ref = set.into();
+        let table = compile(&s);
+        assert_eq!(table.visible_env(), [set.to_owned()]);
+        assert!(!format!("{:?}", table.visible_env()).contains("sk-do-not-leak"));
+        s.upstreams[0].api_key_ref.clear();
+        let table = compile(&s);
+        assert!(table.warnings().is_empty());
+        assert_eq!(table.visible_env(), [set.to_owned()]);
     }
 
     #[test]

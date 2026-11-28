@@ -229,3 +229,25 @@ test("plugins: support is per gateway, missing lists the connected gateway witho
   await expect(weighted.getByTestId("plugin-gateway-e2e-gw-b")).toBeVisible();
   await expect(main.getByText(/instances/i)).toHaveCount(0);
 });
+
+test("credential warnings: a gateway lists its warnings, an upstream shows the badge and the env note", async ({ page }) => {
+  await signIn(page);
+  const body = (await (await page.request.get("/api/v1/gateways?limit=200")).json()) as { items: (GatewayRow & { config_warnings?: unknown[] })[]; next_cursor: string | null };
+  const rows = structuredClone(body.items);
+  rows[0].config_warnings = [{ kind: "credential_missing", name: "upstream:warn-up", reason: "OPENAI_KEY is not set" }];
+  await routeGateways(page, body, rows as GatewayRow[]);
+  await page.goto("/gateways");
+  await expect(page.getByTestId(`config-warnings-${rows[0].gateway_id}`)).toHaveText("1 warning");
+  await page.getByTestId(`config-warnings-${rows[0].gateway_id}`).hover();
+  await expect(page.getByRole("tooltip").first()).toContainText("upstream:warn-up: OPENAI_KEY is not set");
+
+  const upstreams = (await (await page.request.get("/api/v1/upstreams?limit=200")).json()) as { items: Record<string, unknown>[]; next_cursor: string | null };
+  const first = upstreams.items[0];
+  const mocked = { ...first, api_key_ref: "OPENAI_KEY", credential_missing_gateways: ["gw-a", "gw-b"], credential_env_visible: false };
+  await page.route("**/api/v1/upstreams*", (route) => (route.request().method() === "GET" ? route.fulfill({ json: { ...upstreams, items: [mocked] } }) : route.continue()));
+  await page.goto("/upstreams");
+  await expect(page.getByTestId("credential-missing")).toBeVisible();
+  await page.goto(`/upstreams/${first.id as string}`);
+  await expect(page.getByTestId("credential-missing")).toBeVisible();
+  await expect(page.getByText("No connected gateway in this zone sees this environment variable.")).toBeVisible();
+});

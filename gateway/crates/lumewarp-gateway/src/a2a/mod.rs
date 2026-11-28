@@ -154,7 +154,8 @@ async fn list(call: Call<'_>) -> Response<ProxyBody> {
     let public_url = call.public_url();
     let mut agents = Vec::new();
     for target in call.targets.agents() {
-        if !key.grants.may_call_agent(&target.name) {
+        // A degraded agent cannot be called, so it is not offered.
+        if !key.grants.may_call_agent(&target.name) || target.credential_missing.is_some() {
             continue;
         }
         agents.push(serde_json::json!({
@@ -182,6 +183,14 @@ async fn serve_card(call: Call<'_>, agent: &str) -> Response<ProxyBody> {
     if !key.grants.may_call_agent(&target.name) {
         // Do not reveal whether an agent the key cannot reach exists.
         return card_not_found();
+    }
+    if target.credential_missing.is_some() {
+        call.record(agent, "agent_card", 503);
+        return error::json(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "upstream_credential_missing",
+            "The credential of this agent is not available on this gateway",
+        );
     }
     let source = card::cached(&target.name, &target.id)
         .and_then(|text| serde_json::from_str::<Value>(&text).ok())

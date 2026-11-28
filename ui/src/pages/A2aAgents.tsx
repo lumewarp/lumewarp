@@ -2,7 +2,7 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 
 import { api, type A2aAgent } from "../api";
-import { Badge, PageHeader } from "../components/Bits";
+import { Badge, CredentialMissingBadge, PageHeader } from "../components/Bits";
 import { ConfirmDialog } from "../components/Confirm";
 import { CreateButton, RowActions } from "../components/RowActions";
 import { DataTable } from "../components/Table";
@@ -63,7 +63,12 @@ export function A2aAgents() {
           {
             key: "auth",
             header: "Auth",
-            cell: (r) => <Badge tone={r.auth.plugin === "none" ? "muted" : "info"}>{r.auth.plugin}</Badge>,
+            cell: (r) => (
+              <span className="inline-flex flex-wrap items-center gap-1.5">
+                <Badge tone={r.auth.plugin === "none" ? "muted" : "info"}>{r.auth.plugin}</Badge>
+                <CredentialMissingBadge gateways={r.credential_missing_gateways} />
+              </span>
+            ),
           },
           { key: "middleware", header: "Middleware", cell: (r) => (r.middleware ? <code>{r.middleware.plugin}</code> : <span className="text-muted-foreground">—</span>) },
           { key: "card", header: "Card", cell: (r) => <CardBadge agent={r} /> },

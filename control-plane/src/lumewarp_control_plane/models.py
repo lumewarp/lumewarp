@@ -2267,6 +2267,15 @@ class GatewaySession(Base):
     model_health: Mapped[dict[str, bool]] = mapped_column(
         JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb")
     )
+    # ConfigWarning {kind, name, reason} of the version this gateway serves (Hello, then
+    # every ACK); display only, bounds applied by `grpc._config_warnings`.
+    config_warnings: Mapped[list[dict[str, str]]] = mapped_column(
+        JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
+    )
+    # Hello.visible_env: env var names its process can see, never values.
+    visible_env: Mapped[list[str]] = mapped_column(
+        ARRAY(Text), nullable=False, default=list, server_default=text("'{}'")
+    )
 
 
 class GatewayQuarantine(Base):
@@ -2411,13 +2420,21 @@ class AlertTarget(Base):
 
 
 class UsageEvent(Base):
-    """One gateway request. Deduped on `request_id` (ON CONFLICT DO NOTHING); only newly
-    inserted LLM events add to `usage_totals` (MCP and A2A have no budgets). No FKs: a
-    high-volume append-only log.
+    """One gateway request. Deduped on `(request_id, ts)` (ON CONFLICT DO NOTHING); only
+    newly inserted LLM events add to `usage_totals` (MCP and A2A have no budgets). No FKs:
+    a high-volume append-only log.
+
+    Range-partitioned by day on `ts`: every unique key includes `ts`, and
+    `usage.partitions` creates/drops the daily partitions (the parent owns the indexes and
+    constraints, each partition gets a copy).
     """
 
     __tablename__ = "usage_events"
     __table_args__ = (
+        PrimaryKeyConstraint("id", "ts"),
+        # The old request_id-only name is kept: a replay keeps its `ts`, so honest dedupe is
+        # unchanged even though Postgres requires the partition key in the constraint.
+        UniqueConstraint("request_id", "ts", name="uq_usage_events_request_id"),
         CheckConstraint(
             "prompt_tokens >= 0 AND completion_tokens >= 0"
             " AND audio_ms >= 0 AND cost_nano_usd >= 0",
@@ -2444,16 +2461,19 @@ class UsageEvent(Base):
         Index("ix_usage_events_model_ts", "model", "ts"),
         Index("ix_usage_events_upstream_model_ts", "upstream_model", "ts"),
         Index("ix_usage_events_kind_ts", "kind", "ts"),
+        Index("ix_usage_events_ts_request_id", "ts", "request_id"),
         CheckConstraint("attempts >= 0", name="attempts_nonneg"),
+        {"postgresql_partition_by": "RANGE (ts)"},
     )
 
-    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
-    request_id: Mapped[uuid.UUID] = mapped_column(nullable=False, unique=True)
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), nullable=False)
+    request_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
     # The id Welcome assigned to the reporting stream (ReportRequest.gateway_id); empty for
     # events served before any handshake, attributed to no gateway row. No FK: this is an
     # append-only log.
     gateway_id: Mapped[str] = mapped_column(String(100), nullable=False)
-    # Completion time (UsageEvent.timestamp_unix_ms); budget windows use it.
+    # Completion time (UsageEvent.timestamp_unix_ms); budget windows use it and it is the
+    # partition key.
     ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     received_at: Mapped[datetime] = _now()
@@ -2519,6 +2539,83 @@ class UsageEvent(Base):
     outcome: Mapped[RequestOutcome] = mapped_column(
         _enum(RequestOutcome, "request_outcome"), nullable=False
     )
+
+
+class UsageRollup(Base):
+    """One UTC hour's additive totals per distinct dimension set.
+
+    `dims_hash` is the sha256 of the canonical dimension tuple
+    (`usage.partitions.rollup_dims_key`); the upsert key is `(bucket_start, dims_hash)`.
+    The dimensions are exactly the ones `/usage`, the leaderboard and org usage group or
+    filter by. `latency_hist` is a fixed log-scale histogram over `duration_ms` (bounds in
+    `usage.partitions.LATENCY_HIST_BUCKETS_MS`, copied into migration 0005). Not
+    partitioned: one row per dimension set per hour stays small beside detail, and every
+    read bounds `bucket_start`.
+    """
+
+    __tablename__ = "usage_rollup"
+    __table_args__ = (
+        PrimaryKeyConstraint("bucket_start", "dims_hash"),
+        CheckConstraint(
+            "request_count >= 0 AND error_count >= 0 AND prompt_tokens >= 0"
+            " AND completion_tokens >= 0 AND audio_ms >= 0 AND cost_nano_usd >= 0"
+            " AND unknown_cost_count >= 0 AND duration_sum_ms >= 0 AND ttft_sum_ms >= 0"
+            " AND ttft_count >= 0 AND fallback_count >= 0 AND retried_count >= 0",
+            name="nonneg",
+        ),
+        CheckConstraint("status_class IN ('2xx', '4xx', '5xx', 'other')", name="status_class"),
+        _hash32("dims_hash"),
+        Index("ix_usage_rollup_team_bucket", "team_id", "bucket_start"),
+        Index("ix_usage_rollup_key_bucket", "key_id", "bucket_start"),
+        Index("ix_usage_rollup_owner_bucket", "owner_id", "bucket_start"),
+        Index("ix_usage_rollup_requested_bucket", "requested", "bucket_start"),
+        Index("ix_usage_rollup_model_bucket", "model", "bucket_start"),
+        Index("ix_usage_rollup_zone_bucket", "zone", "bucket_start"),
+    )
+
+    bucket_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    dims_hash: Mapped[bytes] = mapped_column(LargeBinary(32), nullable=False)
+    zone: Mapped[str] = mapped_column(String(64), nullable=False)
+    team_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    key_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    owner_kind: Mapped[KeyOwnerKind] = mapped_column(
+        _enum(KeyOwnerKind, "key_owner_kind"), nullable=False
+    )
+    owner_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    kind: Mapped[TrafficKind] = mapped_column(_enum(TrafficKind, "traffic_kind"), nullable=False)
+    endpoint: Mapped[str] = mapped_column(String(64), nullable=False)
+    # Derived from `endpoint` exactly as `/usage` does; NULL for an endpoint with no type.
+    model_type: Mapped[ModelType | None] = mapped_column(_enum(ModelType, "model_type"))
+    target: Mapped[str] = mapped_column(String(200), nullable=False, server_default="")
+    method: Mapped[str] = mapped_column(String(128), nullable=False, server_default="")
+    tool: Mapped[str] = mapped_column(String(400), nullable=False, server_default="")
+    requested: Mapped[str] = mapped_column(String(400), nullable=False)
+    model: Mapped[str] = mapped_column(String(400), nullable=False)
+    upstream_model: Mapped[str] = mapped_column(String(400), nullable=False, server_default="")
+    alias: Mapped[str] = mapped_column(String(400), nullable=False, server_default="")
+    router: Mapped[str] = mapped_column(String(400), nullable=False, server_default="")
+    model_id: Mapped[uuid.UUID | None] = mapped_column()
+    alias_id: Mapped[uuid.UUID | None] = mapped_column()
+    router_id: Mapped[uuid.UUID | None] = mapped_column()
+    status_class: Mapped[str] = mapped_column(String(16), nullable=False)
+    outcome: Mapped[RequestOutcome] = mapped_column(
+        _enum(RequestOutcome, "request_outcome"), nullable=False
+    )
+    fallback: Mapped[bool] = mapped_column(Boolean, nullable=False)
+
+    request_count: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default="0")
+    error_count: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default="0")
+    prompt_tokens: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default="0")
+    completion_tokens: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default="0")
+    audio_ms: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default="0")
+    cost_nano_usd: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default="0")
+    unknown_cost_count: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default="0")
+    duration_sum_ms: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default="0")
+    ttft_sum_ms: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default="0")
+    ttft_count: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default="0")
+    fallback_count: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default="0")
+    retried_count: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default="0")
+    latency_hist: Mapped[list[int]] = mapped_column(ARRAY(BigInteger), nullable=False)
 
 
 class PlaygroundRequest(Base):

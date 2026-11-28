@@ -39,6 +39,7 @@ use lumewarp_plugin_host::a2a_middleware::{self as hook, Middleware};
 use lumewarp_proto::usage::v1::{RequestOutcome, TrafficKind};
 use serde_json::{json, Value};
 use tokio_stream::wrappers::ReceiverStream;
+use tracing::Instrument;
 
 use super::{card, ids, record_usage, Call};
 use crate::usage::{TrafficEvent, TrafficRecorder};
@@ -46,7 +47,7 @@ use crate::{
     a2a_ids::IdKey,
     auth::Caller,
     metrics::{status_index, Metrics},
-    proxy::{full_body, BoxError, ProxyBody},
+    proxy::{full_body, BoxError, IdleBody, ProxyBody},
     router::KeyContext,
     runtime::Runtime,
     targets::{self, A2aTarget, Auth},
@@ -288,6 +289,28 @@ async fn run(
             String::new(),
             RequestOutcome::Rejected,
         );
+    }
+    // After the grant check, so a caller without the grant learns nothing
+    // about the agent's state. Nothing is sent upstream without its credential.
+    if target.credential_missing.is_some() {
+        let mut reply = Reply::json_rpc_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            None,
+            -32603,
+            "The credential of this agent is not available on this gateway",
+            "CREDENTIAL_MISSING",
+            "other",
+            String::new(),
+            RequestOutcome::UpstreamError,
+        );
+        reply
+            .response
+            .extensions_mut()
+            .insert(crate::error::ErrorInfo {
+                code: "upstream_credential_missing",
+                source: crate::error::Source::Gateway,
+            });
+        return reply;
     }
     let target = Arc::clone(target);
     if method != Method::POST {
@@ -1104,6 +1127,10 @@ struct StreamState {
     method: String,
     middleware: Option<Arc<Middleware>>,
     timeout: Duration,
+    /// Longest gap between upstream frames; zero disables the deadline.
+    stream_idle_timeout: Duration,
+    /// The request span, so the spawned pump's timeout event is attached to it.
+    span: tracing::Span,
     id: Value,
     metrics: Arc<Metrics>,
 }
@@ -1169,12 +1196,15 @@ fn start_stream(
         method: processor.method.to_owned(),
         middleware: processor.middleware.cloned(),
         timeout: processor.timeout,
+        stream_idle_timeout: runtime.stream_idle_timeout(),
+        span: tracing::Span::current(),
         id: id.unwrap_or(Value::Null),
         metrics: Arc::clone(&runtime.metrics),
     };
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<Frame<Bytes>, std::io::Error>>(4);
     let (_parts, incoming) = response.into_parts();
-    tokio::spawn(pump(incoming, tx, state, started, recorder));
+    let span = state.span.clone();
+    tokio::spawn(pump(incoming, tx, state, started, recorder).instrument(span));
     let body = StreamBody::new(ReceiverStream::new(rx))
         .map_err(|error: std::io::Error| -> BoxError { Box::new(error) })
         .boxed_unsync();
@@ -1194,14 +1224,16 @@ fn start_stream(
 }
 
 async fn pump<B>(
-    mut incoming: B,
+    incoming: B,
     tx: tokio::sync::mpsc::Sender<Result<Frame<Bytes>, std::io::Error>>,
     state: StreamState,
     started: Instant,
     mut usage: TrafficRecorder,
 ) where
     B: hyper::body::Body<Data = Bytes> + Unpin,
+    B::Error: Into<BoxError>,
 {
+    let mut incoming = IdleBody::new(incoming, state.stream_idle_timeout, state.span.clone());
     let mut parser = SseParser::default();
     let mut finished = false;
     // `None` while the stream is healthy; a mid-stream failure decides the
@@ -1219,9 +1251,17 @@ async fn pump<B>(
         };
         // `frame()` returns None at EOF.
         let Some(frame) = frame else { break };
-        let Ok(frame) = frame else {
-            failure = Some(RequestOutcome::UpstreamError);
-            break;
+        let frame = match frame {
+            Ok(frame) => frame,
+            Err(error) => {
+                if error.is::<crate::proxy::StreamIdleTimeoutError>() {
+                    let _ = tx
+                        .send(Err(std::io::Error::other("upstream stream idle timeout")))
+                        .await;
+                }
+                failure = Some(RequestOutcome::UpstreamError);
+                break;
+            }
         };
         let Some(data) = frame.data_ref() else {
             continue;
@@ -1797,6 +1837,7 @@ mod tests {
             scopes: Vec::new(),
             team_label: 0,
             grants: crate::grants::Grants::none(),
+            budget: Vec::new(),
         });
         let caller = Caller::Key(key);
         let request = RequestCtx::new(Instant::now());
@@ -1823,6 +1864,8 @@ mod tests {
             method: "SubscribeToTask".into(),
             middleware: None,
             timeout: Duration::from_secs(60),
+            stream_idle_timeout: Duration::from_secs(60),
+            span: tracing::Span::none(),
             id: json!(1),
             metrics: Arc::new(Metrics::new()),
         };
@@ -1831,6 +1874,62 @@ mod tests {
             .await
             .expect("the pump did not notice the dropped client")
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn pump_ends_the_client_body_on_idle_timeout() {
+        struct SilentBody;
+        impl hyper::body::Body for SilentBody {
+            type Data = Bytes;
+            type Error = std::io::Error;
+            fn poll_frame(
+                self: std::pin::Pin<&mut Self>,
+                _: &mut std::task::Context<'_>,
+            ) -> std::task::Poll<Option<Result<hyper::body::Frame<Bytes>, std::io::Error>>>
+            {
+                std::task::Poll::Pending
+            }
+        }
+
+        let runtime = crate::runtime::Runtime::new();
+        let caller = Caller::Anonymous;
+        let request = RequestCtx::new(Instant::now());
+        let recorder = TrafficRecorder::new(
+            &runtime,
+            &TrafficEvent {
+                kind: TrafficKind::A2a,
+                request: &request,
+                caller: &caller,
+                target: "agent",
+                method: "message/stream",
+                tool: "",
+                status: 200,
+                outcome: RequestOutcome::Completed,
+                stream: true,
+                config_version: 0,
+                error_code: "",
+            },
+        );
+        let state = StreamState {
+            key: IdKey::from_secret(vec![7u8; 32]).unwrap(),
+            agent: "agent".into(),
+            owner: "owner".into(),
+            method: "message/stream".into(),
+            middleware: None,
+            timeout: Duration::from_secs(60),
+            stream_idle_timeout: Duration::from_millis(20),
+            span: tracing::Span::none(),
+            id: json!(1),
+            metrics: Arc::new(Metrics::new()),
+        };
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        tokio::spawn(pump(SilentBody, tx, state, Instant::now(), recorder));
+        let item = tokio::time::timeout(Duration::from_millis(500), rx.recv())
+            .await
+            .expect("the pump did not time out")
+            .expect("the pump closed without an error frame");
+        let error = item.expect_err("an idle stream must end the body with an error");
+        assert!(error.to_string().contains("idle timeout"));
     }
 
     #[test]

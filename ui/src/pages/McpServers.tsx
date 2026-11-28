@@ -2,7 +2,7 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 
 import { api, type McpServer } from "../api";
-import { Badge, PageHeader } from "../components/Bits";
+import { Badge, CredentialMissingBadge, PageHeader } from "../components/Bits";
 import { ConfirmDialog } from "../components/Confirm";
 import { CreateButton, RowActions } from "../components/RowActions";
 import { DataTable } from "../components/Table";
@@ -89,7 +89,13 @@ export function McpServers() {
             ),
           },
           { key: "url", header: "URL", hideBelow: "md", cell: (s) => <code className="[overflow-wrap:anywhere]">{s.url}</code> },
-          { key: "auth", header: "Auth", cell: (s) => <AuthBadges server={s} /> },
+          { key: "auth", header: "Auth", cell: (s) => (
+              <div className="flex flex-col items-start gap-1">
+                <AuthBadges server={s} />
+                <CredentialMissingBadge gateways={s.credential_missing_gateways} />
+              </div>
+            ),
+          },
           {
             key: "review",
             header: "Review",

@@ -1,4 +1,4 @@
-"""Usage aggregation: monthly `usage_totals` fast path plus recent `usage_events`.
+"""Usage aggregation: monthly `usage_totals` fast path plus the hourly `usage_rollup`.
 
 `from`/`to` are a half-open UTC range. `tz` is an IANA zone used to bucket `day` and
 `hour`; the default is `UTC`. `group_by` is a comma-separated subset of
@@ -10,14 +10,15 @@ groups by the key owner
 (`llm`, `mcp`, `a2a`); `target`, `method` and `tool` are an MCP server or A2A agent, its
 JSON-RPC method and the MCP tool or prompt. An installation admin's single `team` dimension
 over whole UTC months is served from the pre-aggregated `usage_totals` table, which holds LLM
-requests only: every other shape is aggregated from `usage_events`, limited to the caller's
-readable teams.
+requests only: every other shape is aggregated from `usage_rollup` (UTC hour buckets written
+at ingest), limited to the caller's readable teams.
 
 `called` is the catalog identity of what the client called (`alias_id`, else `router_id`,
 else `model_id`, else the literal `requested`), labelled with its current name; it merges a
 rename that `requested` splits, and it is visible to members. `status_class` buckets the
 HTTP status (`2xx`/`4xx`/`5xx`/`other`) and `outcome` is the gateway outcome. Every row also
-carries fallback/retry counts and p50/p95/p99 request durations; the percentiles are null on
+carries fallback/retry counts and p50/p95/p99 request durations, approximated from a per-bucket
+latency histogram (within one histogram bucket of the exact value); the percentiles are null on
 the monthly totals fast path, which stores no durations. `compare=previous` adds the
 equal-length range immediately before `from` as ungrouped `previous` totals.
 
@@ -49,7 +50,7 @@ from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Query
-from sqlalchemy import Integer, String, and_, case, cast, distinct, func, or_, select, tuple_
+from sqlalchemy import String, and_, case, cast, distinct, func, or_, select, tuple_
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
@@ -85,10 +86,11 @@ from lumewarp_control_plane.models import (
     ServiceAccount,
     Team,
     TrafficKind,
-    UsageEvent,
+    UsageRollup,
     UsageTotal,
     User,
 )
+from lumewarp_control_plane.usage.partitions import LATENCY_HIST_BUCKETS_MS
 
 router = APIRouter(tags=["usage"])
 
@@ -159,38 +161,20 @@ PLAIN_DIMENSIONS = frozenset(
     }
 )
 
-ENDPOINT_TYPES = {
-    "chat_completions": "llm",
-    "completions": "llm",
-    "responses": "llm",
-    "embeddings": "embedding",
-    "audio_transcriptions": "transcription",
-    "audio_translations": "transcription",
-    "decisions": "decision",
-    "systemone": "decision",
-}
-MODEL_TYPE_COLUMN = case(ENDPOINT_TYPES, value=UsageEvent.endpoint, else_=None)
 # `called` is the catalog identity of what the client typed: an alias wins over the router
 # behind it, and an unknown/rejected name has no id and keeps its literal spelling.
-CALLED_ID = func.coalesce(UsageEvent.alias_id, UsageEvent.router_id, UsageEvent.model_id)
+CALLED_ID = func.coalesce(UsageRollup.alias_id, UsageRollup.router_id, UsageRollup.model_id)
 CALLED_LITERAL = func.coalesce(
-    func.nullif(UsageEvent.alias, ""),
-    func.nullif(UsageEvent.router, ""),
-    UsageEvent.requested,
+    func.nullif(UsageRollup.alias, ""),
+    func.nullif(UsageRollup.router, ""),
+    UsageRollup.requested,
 )
 CALLED_KIND = case(
-    (UsageEvent.alias_id.is_not(None), "alias"),
-    (UsageEvent.router_id.is_not(None), "router"),
-    (UsageEvent.model_id.is_not(None), "model"),
+    (UsageRollup.alias_id.is_not(None), "alias"),
+    (UsageRollup.router_id.is_not(None), "router"),
+    (UsageRollup.model_id.is_not(None), "model"),
     else_="unknown",
 )
-STATUS_CLASS = case(
-    (UsageEvent.status.between(200, 299), "2xx"),
-    (UsageEvent.status.between(400, 499), "4xx"),
-    (UsageEvent.status.between(500, 599), "5xx"),
-    else_="other",
-)
-
 FromQuery = Annotated[datetime | None, Query(alias="from")]
 ToQuery = Annotated[datetime | None, Query(alias="to")]
 
@@ -371,7 +355,50 @@ _AMOUNTS = (
     "fallback_count",
     "retried_count",
 )
-_PERCENTILES = ("p50_duration_ms", "p95_duration_ms", "p99_duration_ms")
+_PERCENTILES = (
+    ("p50_duration_ms", 0.50),
+    ("p95_duration_ms", 0.95),
+    ("p99_duration_ms", 0.99),
+)
+HIST_BUCKETS = len(LATENCY_HIST_BUCKETS_MS) + 1
+HIST_RANGE = range(1, HIST_BUCKETS + 1)
+
+
+def bucket_range(from_: datetime, to_: datetime) -> list[Any]:
+    """Filter for the UTC hour buckets of the half-open range `[from_, to_)`.
+
+    The rollup is hour-grained, so a bucket belongs to a range by its start instant:
+    `from_ <= bucket_start < to_`. A `from` inside an hour therefore starts at the next
+    hour boundary and a `to` inside an hour still includes that hour. Adjacent ranges
+    (`compare=previous`) partition the buckets with no overlap or gap. Whole-hour bounds,
+    which is what the Admin UI sends in whole-hour zones, are exact.
+    """
+    return [UsageRollup.bucket_start >= from_, UsageRollup.bucket_start < to_]
+
+
+def histogram_percentile(histogram: list[int], quantile: float) -> float | None:
+    """Approximate a duration quantile (ms) from a summed `latency_hist`.
+
+    Finds the bucket that holds the rank `quantile * n` and interpolates linearly between
+    that bucket's bounds (`LATENCY_HIST_BUCKETS_MS`; the first bucket starts at 0), so the
+    result is within one bucket of the exact value. The last, open-ended bucket has no
+    upper bound and reports its lower bound. No requests gives null.
+    """
+    count = sum(histogram)
+    if count == 0:
+        return None
+    rank = quantile * count
+    seen = 0
+    for index, in_bucket in enumerate(histogram):
+        if in_bucket == 0 or seen + in_bucket < rank:
+            seen += in_bucket
+            continue
+        low = LATENCY_HIST_BUCKETS_MS[index - 1] if index > 0 else 0
+        if index >= len(LATENCY_HIST_BUCKETS_MS):
+            return float(low)
+        high = LATENCY_HIST_BUCKETS_MS[index]
+        return low + (high - low) * (rank - seen) / in_bucket
+    return float(LATENCY_HIST_BUCKETS_MS[-1])
 
 
 def _events_query(
@@ -402,45 +429,30 @@ def _events_query(
         )
     upstream = "model" in groups or "upstream_model" in groups
     called = "called" in groups
-    # The minutes of the event's UTC offset that are not whole hours, as an interval.
-    offset_minutes = func.make_interval(
-        0,
-        0,
-        0,
-        0,
-        0,
-        func.mod(
-            cast(func.extract("minute", func.timezone(tz_name, UsageEvent.ts)), Integer)
-            - cast(func.extract("minute", func.timezone("UTC", UsageEvent.ts)), Integer)
-            + 60,
-            60,
-        ),
-    )
     fields = {
-        "zone": UsageEvent.zone,
-        # `day` is the calendar day in the requested zone (a naive local wall-clock value).
-        "day": func.date_trunc("day", func.timezone(tz_name, UsageEvent.ts)),
-        # `hour` is the instant the event's local hour started, under the event's own offset:
-        # truncate the UTC hour after shifting by the offset's minutes (30 for Asia/Kolkata,
-        # 0 for whole-hour zones). It never goes through wall-clock time, so the two 01:00
-        # hours of a DST fall-back stay two buckets.
-        "hour": func.date_trunc("hour", UsageEvent.ts - offset_minutes) + offset_minutes,
-        "kind": UsageEvent.kind,
-        "endpoint": UsageEvent.endpoint,
+        "zone": UsageRollup.zone,
+        # `day` is the calendar day in the requested zone (a naive local wall-clock value) of
+        # the UTC hour bucket.
+        "day": func.date_trunc("day", func.timezone(tz_name, UsageRollup.bucket_start)),
+        # `hour` is the UTC hour bucket's start instant; a zone whose offset is not a whole
+        # number of hours simply sees the UTC hours (no half-hour regrouping).
+        "hour": UsageRollup.bucket_start,
+        "kind": UsageRollup.kind,
+        "endpoint": UsageRollup.endpoint,
         # Use a non-null cursor key; expose the absent type as null in the response.
-        "model_type": func.coalesce(MODEL_TYPE_COLUMN, ""),
-        "target": UsageEvent.target,
-        "method": UsageEvent.method,
-        "tool": UsageEvent.tool,
-        "requested": UsageEvent.requested,
-        "team": UsageEvent.team_id,
-        "owner_kind": UsageEvent.owner_kind,
-        "owner_id": UsageEvent.owner_id,
-        "key": UsageEvent.key_id,
-        "upstream_model": UsageEvent.upstream_model,
-        "status_class": STATUS_CLASS,
-        "outcome": UsageEvent.outcome,
-        "fallback": UsageEvent.fallback,
+        "model_type": func.coalesce(cast(UsageRollup.model_type, String), ""),
+        "target": UsageRollup.target,
+        "method": UsageRollup.method,
+        "tool": UsageRollup.tool,
+        "requested": UsageRollup.requested,
+        "team": UsageRollup.team_id,
+        "owner_kind": UsageRollup.owner_kind,
+        "owner_id": UsageRollup.owner_id,
+        "key": UsageRollup.key_id,
+        "upstream_model": UsageRollup.upstream_model,
+        "status_class": UsageRollup.status_class,
+        "outcome": UsageRollup.outcome,
+        "fallback": UsageRollup.fallback,
     }
     group_exprs: list[Any] = [
         fields[name].label(name)
@@ -449,8 +461,8 @@ def _events_query(
     ]
     aggregates: list[Any] = []
     for kind in kinds:
-        id_column = getattr(UsageEvent, f"{kind}_id")
-        raw_column = getattr(UsageEvent, kind)
+        id_column = getattr(UsageRollup, f"{kind}_id")
+        raw_column = getattr(UsageRollup, kind)
         identity = func.coalesce(cast(id_column, String), raw_column)
         group_exprs.append(identity.label(f"{kind}_identity"))
         group_exprs.append(id_column.label(f"{kind}_id"))
@@ -465,55 +477,32 @@ def _events_query(
         aggregates.append(func.array_agg(distinct(CALLED_LITERAL)).label("called_names"))
     if upstream:
         aggregates.append(
-            func.array_agg(distinct(UsageEvent.upstream_model)).label("upstream_values")
+            func.array_agg(distinct(UsageRollup.upstream_model)).label("upstream_values")
         )
-    # An error is an error outcome (the gateway reports one for a JSON-RPC error in a 200 too),
-    # or a 4xx/5xx status that is not a client cancellation (499).
-    failed = case(
-        (
-            or_(
-                UsageEvent.outcome.in_([RequestOutcome.UPSTREAM_ERROR, RequestOutcome.REJECTED]),
-                and_(
-                    UsageEvent.status >= 400,
-                    UsageEvent.outcome != RequestOutcome.CLIENT_CANCELLED,
-                ),
-            ),
-            1,
-        ),
-        else_=0,
-    )
-    amounts = [
-        func.count().label("requests"),
-        func.coalesce(func.sum(UsageEvent.prompt_tokens), 0).label("prompt_tokens"),
-        func.coalesce(func.sum(UsageEvent.completion_tokens), 0).label("completion_tokens"),
-        func.coalesce(func.sum(UsageEvent.audio_ms), 0).label("audio_ms"),
-        func.coalesce(func.sum(UsageEvent.cost_nano_usd), 0).label("cost_nano_usd"),
-        func.coalesce(func.sum(case((UsageEvent.cost_known.is_(False), 1), else_=0)), 0).label(
-            "unknown_cost_count"
-        ),
-        func.coalesce(func.sum(failed), 0).label("error_count"),
-        func.coalesce(func.sum(UsageEvent.duration_ms), 0).label("total_duration_ms"),
-        func.coalesce(func.sum(case((UsageEvent.fallback.is_(True), 1), else_=0)), 0).label(
-            "fallback_count"
-        ),
-        func.coalesce(func.sum(case((UsageEvent.attempts > 1, 1), else_=0)), 0).label(
-            "retried_count"
-        ),
-        func.percentile_cont(0.5)
-        .within_group(UsageEvent.duration_ms.asc())
-        .label("p50_duration_ms"),
-        func.percentile_cont(0.95)
-        .within_group(UsageEvent.duration_ms.asc())
-        .label("p95_duration_ms"),
-        func.percentile_cont(0.99)
-        .within_group(UsageEvent.duration_ms.asc())
-        .label("p99_duration_ms"),
+
+    def total(column: Any, label: str) -> Any:
+        return func.coalesce(func.sum(column), 0).label(label)
+
+    histogram = [
+        func.coalesce(func.sum(UsageRollup.latency_hist[index]), 0).label(f"_h{index}")
+        for index in HIST_RANGE
     ]
-    raw = select(*group_exprs, *aggregates, *amounts).where(
-        UsageEvent.ts >= from_, UsageEvent.ts < to_, *filters
-    )
+    amounts = [
+        total(UsageRollup.request_count, "requests"),
+        total(UsageRollup.prompt_tokens, "prompt_tokens"),
+        total(UsageRollup.completion_tokens, "completion_tokens"),
+        total(UsageRollup.audio_ms, "audio_ms"),
+        total(UsageRollup.cost_nano_usd, "cost_nano_usd"),
+        total(UsageRollup.unknown_cost_count, "unknown_cost_count"),
+        total(UsageRollup.error_count, "error_count"),
+        total(UsageRollup.duration_sum_ms, "total_duration_ms"),
+        total(UsageRollup.fallback_count, "fallback_count"),
+        total(UsageRollup.retried_count, "retried_count"),
+        *histogram,
+    ]
+    raw = select(*group_exprs, *aggregates, *amounts).where(*bucket_range(from_, to_), *filters)
     if readable is not None:
-        raw = raw.where(UsageEvent.team_id.in_(readable))
+        raw = raw.where(UsageRollup.team_id.in_(readable))
     if group_exprs:
         raw = raw.group_by(*group_exprs)
     if not kinds and not called:
@@ -566,10 +555,8 @@ def _events_query(
     stmt = select(
         *group_columns,
         *(func.coalesce(func.sum(reduced.c[name]), 0).label(name) for name in _AMOUNTS),
-        # Exact only while each outer group is one reduced row, which holds for every
-        # grouping except merged deleted spellings; there it reports the smallest
-        # per-row percentile. Re-check this if the inner grouping changes.
-        *(func.min(reduced.c[name]).label(name) for name in _PERCENTILES),
+        # The histograms add up, so a merged group's percentile covers all of it.
+        *(func.coalesce(func.sum(reduced.c[f"_h{i}"]), 0).label(f"_h{i}") for i in HIST_RANGE),
         *refs,
     ).select_from(reduced)
     for catalog, condition in joins:
@@ -670,8 +657,8 @@ async def _events_page(
                 **{name: int(row[name]) for name in _AMOUNTS},
                 total_tokens=int(row["prompt_tokens"]) + int(row["completion_tokens"]),
                 **{
-                    name: None if row.get(name) is None else float(row[name])
-                    for name in _PERCENTILES
+                    name: histogram_percentile([int(row[f"_h{i}"]) for i in HIST_RANGE], quantile)
+                    for name, quantile in _PERCENTILES
                 },
             )
         )
@@ -893,14 +880,14 @@ async def get_usage(
         ensure_range(start, end)
         filters: list[Any] = []
         if zone is not None:
-            filters.append(UsageEvent.zone == zone)
+            filters.append(UsageRollup.zone == zone)
         for catalog_kind, name, name_id in (
             (CatalogKind.MODEL, model, model_id),
             (CatalogKind.ALIAS, alias, alias_id),
             (CatalogKind.ROUTER, router, router_id),
         ):
-            column = getattr(UsageEvent, catalog_kind.value)
-            id_column = getattr(UsageEvent, f"{catalog_kind.value}_id")
+            column = getattr(UsageRollup, catalog_kind.value)
+            id_column = getattr(UsageRollup, f"{catalog_kind.value}_id")
             if name_id is not None:
                 filters.append(id_column == name_id)
             if name is not None:
@@ -933,33 +920,33 @@ async def get_usage(
                     )
                 )
         for column, value in (
-            (UsageEvent.kind, kind),
-            (UsageEvent.endpoint, endpoint),
-            (MODEL_TYPE_COLUMN, model_type),
-            (UsageEvent.target, target),
-            (UsageEvent.method, method),
-            (UsageEvent.tool, tool),
+            (UsageRollup.kind, kind),
+            (UsageRollup.endpoint, endpoint),
+            (UsageRollup.model_type, model_type),
+            (UsageRollup.target, target),
+            (UsageRollup.method, method),
+            (UsageRollup.tool, tool),
         ):
             if value is not None:
                 filters.append(column == value)
         if upstream_model is not None:
-            filters.append(UsageEvent.upstream_model == upstream_model)
+            filters.append(UsageRollup.upstream_model == upstream_model)
         for name, missing in (("alias", alias_missing), ("router", router_missing)):
             if missing is not None:
-                column = getattr(UsageEvent, name)
+                column = getattr(UsageRollup, name)
                 filters.append(column == "" if missing else column != "")
         if requested is not None:
-            filters.append(UsageEvent.requested == requested)
+            filters.append(UsageRollup.requested == requested)
         if scoped_team is not None:
-            filters.append(UsageEvent.team_id == scoped_team)
+            filters.append(UsageRollup.team_id == scoped_team)
         if user_id is not None:
-            filters.append(UsageEvent.owner_kind == KeyOwnerKind.USER)
-            filters.append(UsageEvent.owner_id == user_id)
+            filters.append(UsageRollup.owner_kind == KeyOwnerKind.USER)
+            filters.append(UsageRollup.owner_id == user_id)
         if service_account_id is not None:
-            filters.append(UsageEvent.owner_kind == KeyOwnerKind.SERVICE_ACCOUNT)
-            filters.append(UsageEvent.owner_id == service_account_id)
+            filters.append(UsageRollup.owner_kind == KeyOwnerKind.SERVICE_ACCOUNT)
+            filters.append(UsageRollup.owner_id == service_account_id)
         if key_id is not None:
-            filters.append(UsageEvent.key_id == key_id)
+            filters.append(UsageRollup.key_id == key_id)
         if admin_teams is not None:
             # A team admin keeps the whole-team view. A plain member sees whole-team totals only
             # when the result cannot identify another member: no `owner`/`key` dimension and no
@@ -978,10 +965,10 @@ async def get_usage(
             if splits_owner:
                 filters.append(
                     or_(
-                        UsageEvent.team_id.in_(admin_teams),
+                        UsageRollup.team_id.in_(admin_teams),
                         and_(
-                            UsageEvent.owner_kind == KeyOwnerKind.USER,
-                            UsageEvent.owner_id == authz.user_id,
+                            UsageRollup.owner_kind == KeyOwnerKind.USER,
+                            UsageRollup.owner_id == authz.user_id,
                         ),
                     )
                 )
@@ -1111,10 +1098,10 @@ async def get_usage_leaderboard(
 
     # Without a zone filter the board merges every zone into one row per identity; with it,
     # rows stay per zone. `zone` in the response is null for a merged row.
-    zone_group = [UsageEvent.zone] if zone is not None else []
+    zone_group = [UsageRollup.zone] if zone is not None else []
     extra_columns: list[Any] = []
     if by == "requested":
-        group_columns = [*zone_group, UsageEvent.requested]
+        group_columns = [*zone_group, UsageRollup.requested]
     elif by == "called":
         group_columns = [
             *zone_group,
@@ -1126,32 +1113,30 @@ async def get_usage_leaderboard(
             func.min(CALLED_KIND).label("called_kind"),
         ]
     elif by == "key":
-        group_columns = [*zone_group, UsageEvent.team_id, UsageEvent.key_id]
+        group_columns = [*zone_group, UsageRollup.team_id, UsageRollup.key_id]
     else:
         group_columns = [
             *zone_group,
-            UsageEvent.team_id,
-            UsageEvent.owner_kind,
-            UsageEvent.owner_id,
+            UsageRollup.team_id,
+            UsageRollup.owner_kind,
+            UsageRollup.owner_id,
         ]
-    total_tokens = func.coalesce(func.sum(UsageEvent.prompt_tokens), 0) + func.coalesce(
-        func.sum(UsageEvent.completion_tokens), 0
+    total_tokens = func.coalesce(func.sum(UsageRollup.prompt_tokens), 0) + func.coalesce(
+        func.sum(UsageRollup.completion_tokens), 0
     )
-    spend = func.coalesce(func.sum(UsageEvent.cost_nano_usd), 0)
+    spend = func.coalesce(func.sum(UsageRollup.cost_nano_usd), 0)
     stmt = (
         select(
             *group_columns,
             *extra_columns,
-            func.count().label("requests"),
-            func.coalesce(func.sum(UsageEvent.prompt_tokens), 0).label("prompt_tokens"),
-            func.coalesce(func.sum(UsageEvent.completion_tokens), 0).label("completion_tokens"),
+            func.coalesce(func.sum(UsageRollup.request_count), 0).label("requests"),
+            func.coalesce(func.sum(UsageRollup.prompt_tokens), 0).label("prompt_tokens"),
+            func.coalesce(func.sum(UsageRollup.completion_tokens), 0).label("completion_tokens"),
             total_tokens.label("total_tokens"),
             spend.label("cost_nano_usd"),
-            func.coalesce(func.sum(case((UsageEvent.cost_known.is_(False), 1), else_=0)), 0).label(
-                "unknown_cost_count"
-            ),
+            func.coalesce(func.sum(UsageRollup.unknown_cost_count), 0).label("unknown_cost_count"),
         )
-        .where(UsageEvent.ts >= start, UsageEvent.ts < end, UsageEvent.kind == kind)
+        .where(*bucket_range(start, end), UsageRollup.kind == kind)
         .group_by(*group_columns)
         .order_by(
             *(
@@ -1164,11 +1149,11 @@ async def get_usage_leaderboard(
         .limit(limit)
     )
     if scoped_team is not None:
-        stmt = stmt.where(UsageEvent.team_id == scoped_team)
+        stmt = stmt.where(UsageRollup.team_id == scoped_team)
     elif readable is not None:
-        stmt = stmt.where(UsageEvent.team_id.in_(readable))
+        stmt = stmt.where(UsageRollup.team_id.in_(readable))
     if zone is not None:
-        stmt = stmt.where(UsageEvent.zone == zone)
+        stmt = stmt.where(UsageRollup.zone == zone)
     rows = (await session.execute(stmt)).mappings().all()
 
     admin_team_ids = admin_teams or set()

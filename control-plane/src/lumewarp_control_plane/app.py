@@ -42,6 +42,7 @@ from lumewarp_control_plane.metrics import (
     start_metrics_server,
 )
 from lumewarp_control_plane.settings import Settings, get_settings, split_bind
+from lumewarp_control_plane.usage import partitions as usage_partitions
 from lumewarp_control_plane.zones import ensure_zones
 
 log = logging.getLogger(__name__)
@@ -132,6 +133,12 @@ async def start_background(app: FastAPI) -> Runtime:
     runtime.tasks["rollover"] = _supervise(
         app, runtime, "rollover", usage.rollover_scheduler(settings, factory)
     )
+    runtime.tasks["usage_partitions"] = _supervise(
+        app,
+        runtime,
+        "usage_partitions",
+        usage_partitions.run_partition_maintenance(settings, factory, runtime.stop, metrics),
+    )
     if settings.key_reconcile_enabled:
         runtime.tasks["key_reconciler"] = _supervise(
             app,
@@ -203,6 +210,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # failure here is a startup failure and the process restarts.
         if settings.background_enabled:
             await ensure_zones(app.state.session_factory, settings)
+            # Before the usage service accepts events: today +/- 7 days must have a
+            # partition, and retention must have run once for this process.
+            await usage_partitions.startup(app.state.session_factory, settings, app.state.metrics)
         runtime = await start_background(app) if settings.background_enabled else Runtime()
         app.state.runtime = runtime
         app.state.tasks = runtime.tasks

@@ -19,6 +19,7 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from lumewarp_control_plane import audit, catalog, sealing, upstream_client
+from lumewarp_control_plane.api import gateway_warnings
 from lumewarp_control_plane.api.common import (
     LimitDep,
     SessionDep,
@@ -510,11 +511,18 @@ async def _record_probe(session: AsyncSession, entity, conditions: list, ok: boo
 async def _upstreams_out(session: AsyncSession, rows: Sequence[Upstream]) -> list[UpstreamOut]:
     """UpstreamOut with `health` from its own zone's connected gateways."""
     reports = await _reports_by_zone(session, GatewaySession.upstream_health)
+    warnings = await gateway_warnings.by_zone(session, {row.zone for row in rows})
     out = []
     for row in rows:
         item = UpstreamOut.model_validate(row)
         if row.health_check_interval_ms is not None:
             item.health = _health(reports.get(row.zone, []), row.name)
+        item.credential_missing_gateways = gateway_warnings.credential_missing(
+            warnings, row.zone, "upstream", row.name
+        )
+        item.credential_env_visible = gateway_warnings.env_visible(
+            warnings, row.zone, row.api_key_ref
+        )
         out.append(item)
     return out
 

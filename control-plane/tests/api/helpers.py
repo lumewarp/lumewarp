@@ -5,6 +5,7 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, datetime
 
+from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from lumewarp_control_plane.auth import sessions
@@ -24,7 +25,23 @@ from lumewarp_control_plane.models import (
     Zone,
 )
 from lumewarp_control_plane.security import SecretKind, generate_secret
+from lumewarp_control_plane.usage import rollup as usage_rollup
 from tests.factories import make_user
+
+
+@event.listens_for(UsageEvent, "after_insert")
+def _write_rollup_for_stored_event(mapper, connection, target: UsageEvent) -> None:
+    """Keep `usage_rollup` in step with a row a test stores directly.
+
+    `/usage` reads the rollup, so a helper-built event must land there too, in the same
+    transaction as the detail row (a rollback takes both away). `usage.ingest` writes its
+    own rollup from the bulk insert, which never emits mapper events.
+    """
+    connection.execute(
+        usage_rollup.upsert_statement(
+            [usage_rollup.rollup_row(usage_rollup.values_from_event(target))]
+        )
+    )
 
 
 def app_zone(client) -> str:

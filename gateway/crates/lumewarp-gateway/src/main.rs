@@ -3,6 +3,7 @@ mod a2a_ids;
 mod affinity;
 mod auth;
 mod balance;
+mod budget;
 mod catalog;
 mod config_stream;
 mod endpoint;
@@ -33,6 +34,7 @@ mod telemetry;
 mod transform;
 mod upstream_auth;
 mod usage;
+mod usage_spool;
 
 /// Per-thread allocation counter for allocation regression tests.
 #[cfg(test)]
@@ -143,6 +145,19 @@ struct Args {
     /// control-plane mode; required with a URL in standalone mode.
     #[arg(long, env = "LUMEWARP_SHARED_LIMITS_NAMESPACE")]
     shared_limits_namespace: Option<String>,
+    /// Directory for the durable usage spool (created 0700). Default:
+    /// <state-dir>/usage-spool in control-plane mode; standalone mode has no
+    /// usage reporting and ignores it.
+    #[arg(long, env = "LUMEWARP_USAGE_SPOOL_DIR")]
+    usage_spool_dir: Option<PathBuf>,
+    /// Maximum bytes the usage spool may hold before dropping the newest events
+    /// (0 = unlimited).
+    #[arg(
+        long,
+        env = "LUMEWARP_USAGE_SPOOL_MAX_BYTES",
+        default_value_t = usage_spool::DEFAULT_MAX_BYTES
+    )]
+    usage_spool_max_bytes: u64,
 }
 
 #[derive(Subcommand)]
@@ -197,12 +212,20 @@ fn standalone(
         std::fs::read_to_string(path).with_context(|| format!("loading {}", path.display()))?;
     let (settings, snapshot) = Config::parse(&yaml)?;
     let runtime = runtime::Runtime::from_env_shared_limits(shared_limits);
-    let routing_table = activated(router::RoutingTable::compile(
-        &snapshot,
-        AuthMode::standalone(&snapshot),
-        &runtime,
-    ))
-    .context("compiling routing table snapshot")?;
+    let routing_table =
+        router::RoutingTable::compile(&snapshot, AuthMode::standalone(&snapshot), &runtime)
+            .context("compiling routing table snapshot")?;
+    // Standalone mode fails fast: a pushed config degrades an entity with a
+    // missing credential, but a YAML file is read once at boot, so a missing
+    // credential is a startup error, not a half-working gateway.
+    if let Some(warning) = routing_table.warnings().first() {
+        anyhow::bail!(
+            "compiling routing table snapshot: {}: {}",
+            warning.name,
+            warning.reason
+        );
+    }
+    let routing_table = activated(Ok(routing_table)).context("compiling routing table snapshot")?;
     runtime
         .metrics
         .set_yaml_hash(&hex::encode(Sha256::digest(yaml.as_bytes()))[..12]);
@@ -245,8 +268,17 @@ async fn main() -> anyhow::Result<()> {
         default_namespace,
     )?;
     let telemetry = tokio::task::spawn_blocking(telemetry::init).await??;
+    if args.config.is_some() {
+        if let Some(dir) = &args.usage_spool_dir {
+            tracing::warn!(
+                dir = %dir.display(),
+                "usage spool ignored: standalone mode has no usage reporting"
+            );
+        }
+    }
     let mut stream = None;
     let mut reporter = None;
+    let mut ledger = None;
     let (settings, snapshot, runtime) = match (&args.config, &args.control_plane) {
         (Some(path), _) => standalone(path, shared_limits.is_some())?,
         (None, Some(url)) => {
@@ -273,7 +305,11 @@ async fn main() -> anyhow::Result<()> {
             let metrics = Arc::new(metrics::Metrics::with_shared_limits(
                 shared_limits.is_some(),
             ));
-            let (sink, handle) = usage::spawn_reporter(
+            let spool_dir = args
+                .usage_spool_dir
+                .clone()
+                .unwrap_or_else(|| state_dir.join("usage-spool"));
+            let (sink, handle) = usage::spawn_reporter_with_spool(
                 usage::ReporterConfig {
                     endpoint: url.clone(),
                     token: token.clone(),
@@ -283,8 +319,11 @@ async fn main() -> anyhow::Result<()> {
                     batch_max: usage::ReporterConfig::DEFAULT_BATCH_MAX,
                     flush_interval: usage::ReporterConfig::DEFAULT_FLUSH_INTERVAL,
                 },
+                usage_spool::SpoolConfig::new(spool_dir, args.usage_spool_max_bytes),
                 metrics.clone(),
-            );
+            )
+            .await
+            .context("opening the usage spool")?;
             reporter = Some(handle);
             // Zone known now; the id arrives in the stream's Welcome.
             metrics.set_gateway_info(&zone, "");
@@ -293,6 +332,11 @@ async fn main() -> anyhow::Result<()> {
                 sink,
                 runtime::EnvOptions::from_env(),
             );
+            // Before the cached snapshot is compiled, so its budget scopes find
+            // the spend a previous process recorded.
+            let path = state_dir.join("budget-ledger");
+            runtime.budget.load(&path);
+            ledger = Some((budget::spawn_ledger(runtime.clone(), path.clone()), path));
 
             // Serve a valid cached snapshot immediately; otherwise stay
             // not-ready (never an open routing table) until the first full arrives.
@@ -359,6 +403,7 @@ async fn main() -> anyhow::Result<()> {
         )?),
         None => None,
     };
+    let server_runtime = runtime.clone();
     let result = server::serve(&settings, snapshot, runtime, telemetry.is_some()).await;
     if let Some(task) = shared_sync {
         task.abort();
@@ -368,6 +413,12 @@ async fn main() -> anyhow::Result<()> {
     }
     if let Some(stream) = stream {
         stream.abort();
+    }
+    if let Some((task, path)) = ledger {
+        task.abort();
+        if let Err(err) = budget::tick_and_persist(&server_runtime, &path).await {
+            tracing::warn!(%err, "final budget ledger write failed");
+        }
     }
     if let Some(reporter) = reporter {
         reporter.shutdown(Duration::from_secs(5)).await;
@@ -432,5 +483,21 @@ mod tests {
             "the YAML snapshot is active without a stream"
         );
         assert!(!runtime.usage.enabled(), "no usage reporter is built");
+    }
+
+    /// A pushed config degrades an entity with a missing credential, but the
+    /// standalone YAML fails fast at load.
+    #[test]
+    fn standalone_still_fails_fast_on_a_missing_credential() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("gateway.yaml");
+        std::fs::write(
+            &path,
+            "upstreams:\n  - {name: u, kind: vllm, base_url: 'http://localhost:8000/v1', api_key_env: LUMEWARP_YAML_NO_SUCH_VAR_1F2E}\nmodels:\n  - {type: llm, name: d, upstream: u, upstream_model: m}\nrouters:\n  - {name: r, members: [{model: d}]}\n",
+        )
+        .unwrap();
+        let error = format!("{:#}", standalone(&path, false).err().expect("must fail"));
+        assert!(error.contains("upstream:u"), "{error}");
+        assert!(error.contains("LUMEWARP_YAML_NO_SUCH_VAR_1F2E"), "{error}");
     }
 }

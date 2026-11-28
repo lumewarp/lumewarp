@@ -60,6 +60,7 @@ pub async fn serve(
     let shutdown_grace = Duration::from_millis(config.shutdown_grace_ms);
     let client = runtime.client.clone();
     runtime.retry_budget.configure(config.retry_budget_percent);
+    runtime.apply_stream_idle_timeout_setting(config.stream_idle_timeout_ms);
     let listener = TcpListener::bind(listen)
         .await
         .with_context(|| format!("binding {listen}"))?;
@@ -567,6 +568,7 @@ mod tests {
                 header_read_timeout_ms: 1000,
                 body_read_timeout_ms: 1000,
                 retry_budget_percent: 20,
+                stream_idle_timeout_ms: 300_000,
             };
             let task = tokio::spawn({
                 let settings = settings.clone();

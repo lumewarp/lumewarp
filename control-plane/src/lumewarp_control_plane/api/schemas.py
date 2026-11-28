@@ -965,6 +965,21 @@ class UpstreamOut(ReadModel):
             " unknown when no connected gateway has reported it yet."
         ),
     )
+    credential_missing_gateways: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Connected gateways in its zone that report a missing credential for this"
+            " upstream; empty when none."
+        ),
+    )
+    credential_env_visible: bool | None = Field(
+        default=None,
+        description=(
+            "Whether a connected gateway in its zone lists `api_key_ref` in"
+            " `Hello.visible_env`; null when it has no `api_key_ref` or no gateway in the"
+            " zone is connected."
+        ),
+    )
     probe: ProbeResultOut | None = Field(
         default=None,
         description="The last Test now of the saved settings from the control plane, if any.",
@@ -2234,6 +2249,21 @@ class ZoneOut(ReadModel):
 # --------------------------------------------------------------------------- gateways/config
 
 
+class ConfigWarningOut(ReadModel):
+    """A configuration problem a gateway accepted with a version (proto `ConfigWarning`)."""
+
+    kind: str = Field(
+        description="Fixed warning class; `credential_missing` is the one the API joins on."
+    )
+    name: str = Field(
+        description=(
+            "The entity as `<target>:<name>`, target `upstream`, `mcp` or `a2a`, so one"
+            " namespace holds all three."
+        )
+    )
+    reason: str = Field(description="Short human explanation; never a credential.")
+
+
 class GatewayOut(ApiModel):
     """One gateway stream: its id, version and status."""
 
@@ -2269,6 +2299,18 @@ class GatewayOut(ApiModel):
     )
     shared_limits_namespace: str = Field(
         description="`Hello.shared_limits.namespace`; empty while sharing is off."
+    )
+    config_warnings: list[ConfigWarningOut] = Field(
+        description=(
+            "Warnings of the version it serves: last from an ACK, before that from its"
+            " Hello; empty when none."
+        )
+    )
+    visible_env: list[str] = Field(
+        description=(
+            "Env var names its process can see that the snapshot references; names only,"
+            " never values."
+        )
     )
 
 
@@ -2585,6 +2627,12 @@ class McpServerOut(ReadModel):
         description="The auth plugin or its settings cannot be served by the gateways today."
     )
     config_problems: list[str]
+    credential_missing_gateways: list[str] = Field(
+        description=(
+            "Connected gateways in its zone that report a missing credential for this"
+            " server; empty when none."
+        )
+    )
     created_at: datetime
     updated_at: datetime
 
@@ -2722,5 +2770,11 @@ class A2aAgentOut(ReadModel):
     last_card_at: datetime | None
     config_invalid: bool
     config_problems: list[str]
+    credential_missing_gateways: list[str] = Field(
+        description=(
+            "Connected gateways in its zone that report a missing credential for this"
+            " agent; empty when none."
+        )
+    )
     created_at: datetime
     updated_at: datetime

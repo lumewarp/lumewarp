@@ -13,6 +13,7 @@ use hyper::{
     HeaderMap, Method, Request, Response, StatusCode,
 };
 use serde_json::Value;
+use std::time::Duration;
 use tokio_stream::wrappers::ReceiverStream;
 use tracing::Instrument;
 pub const REQUEST_LIMIT: usize = 4 * 1024 * 1024;
@@ -118,9 +119,15 @@ pub async fn send(
         .metrics
         .mcp_upstream_duration(&target.name)
         .observe(start.elapsed().as_secs_f64());
-    result
+    let mut response = result
         .map_err(|_| SendError::UpstreamTimeout)?
-        .map_err(|_| SendError::Other)
+        .map_err(|_| SendError::Other)?;
+    // The relay builds its body without a `Runtime`; the process-wide deadline
+    // travels with the response instead of changing every call site.
+    response
+        .extensions_mut()
+        .insert(proxy::StreamIdleTimeout(runtime.stream_idle_timeout()));
+    Ok(response)
 }
 pub async fn json(response: Response<Incoming>) -> Result<Value, ()> {
     if !response.status().is_success() {
@@ -223,90 +230,111 @@ fn rewrite_event(event: &[u8], server: Option<&str>) -> Result<Bytes, ()> {
 /// when the upstream ended the stream, `UpstreamError` when it broke, and the
 /// recorder's own `Drop` when the client disappears (`tx.send` fails or the
 /// receiver is dropped).
-pub fn relay(
-    response: Response<Incoming>,
+pub fn relay<B>(
+    response: Response<B>,
     server: Option<String>,
     usage: Option<crate::usage::TrafficRecorder>,
-) -> Response<ProxyBody> {
+) -> Response<ProxyBody>
+where
+    B: hyper::body::Body<Data = Bytes> + Unpin + Send + 'static,
+    B::Error: Into<proxy::BoxError> + Send + Sync + 'static,
+{
     use lumewarp_proto::usage::v1::RequestOutcome;
     let sse = is_sse(response.headers());
-    let (mut parts, mut body) = response.into_parts();
+    let idle_timeout = response
+        .extensions()
+        .get::<proxy::StreamIdleTimeout>()
+        .copied()
+        .map(|timeout| timeout.0)
+        .unwrap_or(Duration::ZERO);
+    let (mut parts, body) = response.into_parts();
     response_headers(&mut parts.headers);
     let (tx, rx) = tokio::sync::mpsc::channel(2);
-    tokio::spawn(async move {
-        let mut usage = usage;
-        let mut outcome = RequestOutcome::Completed;
-        let mut events = super::sse::Events::default();
-        let mut total = 0usize;
-        loop {
-            let frame = tokio::select! {
-                // The client is gone: `usage` drops unfinished, which records
-                // the cancellation.
-                _ = tx.closed() => return,
-                frame = body.frame() => match frame { Some(frame) => frame, None => break },
-            };
-            let data = match frame {
-                Ok(frame) => match frame.into_data() {
-                    Ok(d) => d,
-                    Err(_) => continue,
-                },
-                Err(_) => {
-                    // A broken upstream body is a mid-stream failure.
-                    outcome = RequestOutcome::UpstreamError;
-                    break;
-                }
-            };
-            if !sse {
-                total = total.saturating_add(data.len());
-                if total > RESPONSE_LIMIT {
-                    let _ = tx
-                        .send(Err(std::io::Error::other("MCP response limit")))
-                        .await;
-                    finish(&mut usage, RequestOutcome::UpstreamError);
-                    return;
-                }
-                if tx.send(Ok(Frame::data(data))).await.is_err() {
-                    return;
-                }
-                continue;
-            }
-            for &byte in data.iter() {
-                let event = match events.push(byte) {
-                    Ok(event) => event,
-                    Err(()) => {
-                        let _ = tx.send(Err(std::io::Error::other("MCP event limit"))).await;
+    let span = tracing::Span::current();
+    let body_span = span.clone();
+    tokio::spawn(
+        async move {
+            let mut body = proxy::IdleBody::new(body, idle_timeout, body_span);
+            let mut usage = usage;
+            let mut outcome = RequestOutcome::Completed;
+            let mut events = super::sse::Events::default();
+            let mut total = 0usize;
+            loop {
+                let frame = tokio::select! {
+                    // The client is gone: `usage` drops unfinished, which records
+                    // the cancellation.
+                    _ = tx.closed() => return,
+                    frame = body.frame() => match frame { Some(frame) => frame, None => break },
+                };
+                let data = match frame {
+                    Ok(frame) => match frame.into_data() {
+                        Ok(d) => d,
+                        Err(_) => continue,
+                    },
+                    Err(error) => {
+                        // A broken or idle upstream body is a mid-stream failure.
+                        if error.is::<proxy::StreamIdleTimeoutError>() {
+                            let _ = tx
+                                .send(Err(std::io::Error::other("upstream stream idle timeout")))
+                                .await;
+                        }
+                        outcome = RequestOutcome::UpstreamError;
+                        break;
+                    }
+                };
+                if !sse {
+                    total = total.saturating_add(data.len());
+                    if total > RESPONSE_LIMIT {
+                        let _ = tx
+                            .send(Err(std::io::Error::other("MCP response limit")))
+                            .await;
                         finish(&mut usage, RequestOutcome::UpstreamError);
                         return;
                     }
-                };
-                if let Some(event) = event {
-                    if server.is_none() {
-                        continue;
+                    if tx.send(Ok(Frame::data(data))).await.is_err() {
+                        return;
                     }
-                    match rewrite_event(&event, server.as_deref()) {
-                        Ok(out) => {
-                            if tx.send(Ok(Frame::data(out))).await.is_err() {
-                                return;
-                            }
-                        }
+                    continue;
+                }
+                for &byte in data.iter() {
+                    let event = match events.push(byte) {
+                        Ok(event) => event,
                         Err(()) => {
-                            let _ = tx
-                                .send(Err(std::io::Error::other("Invalid MCP event")))
-                                .await;
+                            let _ = tx.send(Err(std::io::Error::other("MCP event limit"))).await;
                             finish(&mut usage, RequestOutcome::UpstreamError);
                             return;
                         }
+                    };
+                    if let Some(event) = event {
+                        if server.is_none() {
+                            continue;
+                        }
+                        match rewrite_event(&event, server.as_deref()) {
+                            Ok(out) => {
+                                if tx.send(Ok(Frame::data(out))).await.is_err() {
+                                    return;
+                                }
+                            }
+                            Err(()) => {
+                                let _ = tx
+                                    .send(Err(std::io::Error::other("Invalid MCP event")))
+                                    .await;
+                                finish(&mut usage, RequestOutcome::UpstreamError);
+                                return;
+                            }
+                        }
                     }
                 }
+                // Direct endpoints preserve the exact upstream wire bytes. The
+                // scanner is only used for bounds, not for reserializing CRLF.
+                if server.is_none() && tx.send(Ok(Frame::data(data))).await.is_err() {
+                    return;
+                }
             }
-            // Direct endpoints preserve the exact upstream wire bytes. The
-            // scanner is only used for bounds, not for reserializing CRLF.
-            if server.is_none() && tx.send(Ok(Frame::data(data))).await.is_err() {
-                return;
-            }
+            finish(&mut usage, outcome);
         }
-        finish(&mut usage, outcome);
-    });
+        .instrument(span),
+    );
     Response::from_parts(
         parts,
         StreamBody::new(ReceiverStream::new(rx))
@@ -372,8 +400,52 @@ pub fn empty(status: StatusCode) -> Response<ProxyBody> {
 }
 
 #[cfg(test)]
+mod idle_tests {
+    use super::*;
+
+    struct Stalling {
+        first: bool,
+    }
+    impl hyper::body::Body for Stalling {
+        type Data = Bytes;
+        type Error = std::io::Error;
+        fn poll_frame(
+            mut self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Option<Result<Frame<Bytes>, std::io::Error>>> {
+            if self.first {
+                self.first = false;
+                std::task::Poll::Ready(Some(Ok(Frame::data(Bytes::from_static(b"first")))))
+            } else {
+                std::task::Poll::Pending
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn relay_ends_the_client_body_on_idle_timeout() {
+        let mut response = Response::builder()
+            .header("content-type", "text/event-stream")
+            .body(Stalling { first: true })
+            .unwrap();
+        response
+            .extensions_mut()
+            .insert(proxy::StreamIdleTimeout(Duration::from_millis(20)));
+        let response = relay(response, None, None);
+        let mut body = response.into_body();
+        assert_eq!(
+            body.frame().await.unwrap().unwrap().into_data().unwrap(),
+            Bytes::from_static(b"first")
+        );
+        let error = body.frame().await.unwrap().unwrap_err();
+        assert!(error.to_string().contains("idle timeout"));
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn reverse_ids_and_priming() {
         let bytes = rewrite_event(b"event: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"elicitation/create\",\"id\":17}\n\n", Some("s1")).unwrap();

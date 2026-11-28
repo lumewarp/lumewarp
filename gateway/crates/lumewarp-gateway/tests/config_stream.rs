@@ -255,6 +255,13 @@ async fn ack(conn: &mut Conn, version: u64, state: &Path) {
     }
 }
 
+async fn recv_ack(conn: &mut Conn) -> lumewarp_proto::config::v1::Ack {
+    match conn.recv().await.msg {
+        Some(Msg::Ack(ack)) => ack,
+        other => panic!("expected Ack, got {other:?}"),
+    }
+}
+
 async fn recv_nack(conn: &mut Conn) -> lumewarp_proto::config::v1::Nack {
     match conn.recv().await.msg {
         Some(Msg::Nack(nack)) => nack,
@@ -402,13 +409,6 @@ async fn invalid_snapshot_is_nacked_without_swap() {
     conn.send(full(unsupported));
     assert_eq!(nack_code(&mut conn).await, NackCode::UnsupportedFeature);
 
-    // An unresolvable upstream secret is also INVALID_CONFIG.
-    let mut unresolved = snapshot(4, &[]);
-    unresolved.upstreams[0].api_key_ref = "LUMEWARP_G2_NO_SUCH_VAR".into();
-    conn.send(full(unresolved));
-    let nack = recv_nack(&mut conn).await;
-    assert_eq!(nack.code(), NackCode::InvalidConfig);
-
     assert_eq!(on_disk_version(&env.state), Some(1));
     assert_eq!(gw.models("secret-1").await, 200);
     assert_eq!(gw.models("secret-2").await, 401);
@@ -419,7 +419,7 @@ async fn invalid_snapshot_is_nacked_without_swap() {
             "lumewarp_config_apply_failures_total",
             &[("code", "invalid_config")]
         ),
-        2.0
+        1.0
     );
 }
 
@@ -802,19 +802,22 @@ async fn sealed_upstream_key_is_opened_with_the_encryption_key() {
 }
 
 #[tokio::test]
-async fn sealed_upstream_key_without_the_encryption_key_is_nacked() {
+async fn sealed_upstream_key_without_the_encryption_key_degrades_the_upstream() {
     let env = env();
     let mut cp = FakeCp::start().await;
     let _gw = Gw::spawn(&cp.url(), &env.state, &env.work, "gw-nokey");
     let mut conn = cp.accept().await;
     hello(&mut conn).await;
     conn.send(full(sealed_snapshot(1, "127.0.0.1:1".parse().unwrap())));
-    let nack = recv_nack(&mut conn).await;
-    assert_eq!(nack.code, NackCode::InvalidConfig as i32);
+    let ack = recv_ack(&mut conn).await;
+    assert_eq!(ack.version, 1);
+    assert_eq!(ack.warnings.len(), 1);
+    assert_eq!(ack.warnings[0].kind, "credential_missing");
+    assert_eq!(ack.warnings[0].name, "upstream:u");
     assert!(
-        nack.reason.contains("LUMEWARP_ENCRYPTION_KEY"),
+        ack.warnings[0].reason.contains("LUMEWARP_ENCRYPTION_KEY"),
         "{}",
-        nack.reason
+        ack.warnings[0].reason
     );
 }
 
@@ -882,4 +885,148 @@ async fn probe_state_changes_are_reported_to_the_control_plane() {
             "last report: {report:?}"
         );
     }
+}
+
+const MISSING_ENV: &str = "LUMEWARP_CW_NO_SUCH_VAR";
+const VISIBLE_ENV: &str = "LUMEWARP_CW_VISIBLE_KEY";
+
+/// `d` on upstream `u` (its `api_key_ref` is unset in the gateway's
+/// environment) and `e` on `w` (set, served by `mock`), both members of `m1`;
+/// `only_d` is a router with `d` alone.
+fn degraded_snapshot(version: u64, mock: SocketAddr) -> Snapshot {
+    let mut s = snapshot(version, &[("k1", "secret-1")]);
+    s.upstreams[0].api_key_ref = MISSING_ENV.into();
+    s.upstreams.push(Upstream {
+        name: "w".into(),
+        kind: UpstreamKind::Vllm as i32,
+        base_url: format!("http://{mock}/v1"),
+        timeout_ms: 1000,
+        api_key_ref: VISIBLE_ENV.into(),
+        ..Default::default()
+    });
+    s.models.push(Model {
+        r#type: 1,
+        name: "e".into(),
+        upstream: "w".into(),
+        upstream_model: "actual".into(),
+        ..Default::default()
+    });
+    s.routers[0].members.push(RouterMember {
+        model: "e".into(),
+        weight: 1,
+        ..Default::default()
+    });
+    s.routers.push(Router {
+        name: "only_d".into(),
+        members: vec![RouterMember {
+            model: "d".into(),
+            weight: 1,
+            ..Default::default()
+        }],
+        strategy: "weighted".into(),
+        ..Default::default()
+    });
+    s
+}
+
+async fn chat(gw: &Gw, model: &str) -> (u16, String) {
+    let request = Request::builder()
+        .method("POST")
+        .uri(format!("http://{}/v1/chat/completions", gw.addr))
+        .header("authorization", "Bearer secret-1")
+        .header("content-type", "application/json")
+        .body(Full::new(Bytes::from(format!(r#"{{"model":"{model}"}}"#))))
+        .unwrap();
+    let response = bounded(gw.http.request(request)).await.unwrap();
+    let status = response.status().as_u16();
+    (
+        status,
+        String::from_utf8_lossy(&bytes(response).await).into_owned(),
+    )
+}
+
+#[tokio::test]
+async fn a_missing_credential_acks_with_warnings_and_degrades_only_that_upstream() {
+    let env = env();
+    let mut mock = Mock::start(Behavior::Json).await;
+    let mut cp = FakeCp::start().await;
+    let vars = [(VISIBLE_ENV, "sk-visible-secret")];
+    let gw = Gw::spawn_with_env(&cp.url(), &env.state, &env.work, "gw-cw", &vars);
+    let mut conn = cp.accept().await;
+    let first = hello(&mut conn).await;
+    assert!(first.warnings.is_empty() && first.visible_env.is_empty());
+
+    conn.send(full(degraded_snapshot(1, mock.addr)));
+    let ack = recv_ack(&mut conn).await;
+    assert_eq!(ack.version, 1, "the version is accepted, not NACKed");
+    assert_eq!(ack.warnings.len(), 1, "{:?}", ack.warnings);
+    assert_eq!(ack.warnings[0].kind, "credential_missing");
+    assert_eq!(ack.warnings[0].name, "upstream:u");
+    assert!(ack.warnings[0].reason.contains(MISSING_ENV));
+    assert!(!format!("{:?}", ack.warnings).contains("sk-visible-secret"));
+    assert_eq!(on_disk_version(&env.state), Some(1));
+
+    // The router with a healthy member serves, and only through it.
+    for _ in 0..4 {
+        let (status, _) = chat(&gw, "m1").await;
+        assert_eq!(status, 200);
+        assert_eq!(
+            mock.next().await.headers["authorization"],
+            "Bearer sk-visible-secret"
+        );
+    }
+    // A name whose every candidate is degraded says why.
+    let (status, body) = chat(&gw, "only_d").await;
+    assert_eq!(status, 503, "{body}");
+    assert!(body.contains("upstream_credential_missing"), "{body}");
+    assert!(!body.contains("recovery trial"), "{body}");
+
+    let metrics = gw.metrics().await;
+    assert_eq!(
+        metrics.value("lumewarp_upstream_credential_missing", &[("upstream", "u")]),
+        1.0
+    );
+    assert_eq!(
+        metrics.value("lumewarp_upstream_credential_missing", &[("upstream", "w")]),
+        0.0
+    );
+    assert_eq!(
+        metrics.value("lumewarp_upstream_healthy", &[("upstream", "u")]),
+        0.0
+    );
+    assert_eq!(
+        metrics.value(
+            "lumewarp_requests_total",
+            &[("code", "upstream_credential_missing")]
+        ),
+        1.0
+    );
+    assert_eq!(
+        metrics.value(
+            "lumewarp_config_apply_failures_total",
+            &[("code", "invalid_config")]
+        ),
+        0.0
+    );
+
+    // A restart from the cache reports the same warnings and the visible name
+    // (names only) in Hello.
+    drop(gw);
+    let gw2 = Gw::spawn_with_env(&cp.url(), &env.state, &env.work, "gw-cw2", &vars);
+    let mut conn = cp.accept().await;
+    let resumed = hello(&mut conn).await;
+    assert_eq!(resumed.have_version, 1);
+    assert_eq!(resumed.warnings.len(), 1);
+    assert_eq!(resumed.warnings[0].name, "upstream:u");
+    assert_eq!(resumed.visible_env, [VISIBLE_ENV]);
+
+    // Fixing the reference clears the warning on the next version.
+    let mut fixed = degraded_snapshot(2, mock.addr);
+    fixed.upstreams[0].api_key_ref = VISIBLE_ENV.into();
+    fixed.upstreams[0].base_url = format!("http://{}/v1", mock.addr);
+    conn.send(full(fixed));
+    let ack = recv_ack(&mut conn).await;
+    assert!(ack.warnings.is_empty());
+    let (status, _) = chat(&gw2, "only_d").await;
+    assert_eq!(status, 200);
 }

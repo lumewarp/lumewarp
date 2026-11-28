@@ -1137,6 +1137,7 @@ mod tests {
             scopes: scopes.iter().map(|(id, l)| ((*id).into(), *l)).collect(),
             team_label: 0,
             grants: crate::grants::Grants::none(),
+            budget: Vec::new(),
         }))
     }
 

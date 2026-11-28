@@ -876,3 +876,177 @@ async fn mcp_and_a2a_targets_round_trip_through_the_config_stream() {
     // report from applying a snapshot).
     assert!(conn.catalog.is_empty(), "{:?}", conn.catalog);
 }
+
+fn static_bearer_from(secret_ref: &str) -> UpstreamAuth {
+    UpstreamAuth {
+        plugin: Some(PluginRef {
+            plugin: "static_bearer".into(),
+            ..Default::default()
+        }),
+        secret_ref: secret_ref.into(),
+        secret_ciphertext: Vec::new(),
+    }
+}
+
+async fn send(
+    gw: &Gw,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: serde_json::Value,
+) -> (u16, hyper::HeaderMap, String) {
+    let mut request = Request::builder()
+        .method(method)
+        .uri(format!("http://{}{path}", gw.addr));
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    let body = if body.is_null() {
+        Bytes::new()
+    } else {
+        Bytes::from(body.to_string())
+    };
+    let response = bounded(gw.http.request(request.body(Full::new(body)).unwrap()))
+        .await
+        .expect("request");
+    let status = response.status().as_u16();
+    let headers = response.headers().clone();
+    let text = String::from_utf8_lossy(&bytes(response).await).into_owned();
+    (status, headers, text)
+}
+
+/// A missing `secret_ref` degrades the MCP server and the A2A agent it belongs
+/// to instead of NACKing the zone's version: ACK with warnings, a direct MCP
+/// call and an A2A call are 503, the aggregate MCP endpoint leaves the server
+/// out, and `GET /a2a` omits the agent.
+#[tokio::test]
+async fn a_missing_secret_ref_degrades_the_mcp_server_and_a2a_agent() {
+    let env = env();
+    let mut cp = FakeCp::start().await;
+    let gw = Gw::spawn(&cp.url(), &env.state, &env.work);
+    let mut conn = accept(&mut cp).await;
+    hello(&mut conn).await;
+
+    let mut s = snapshot(1);
+    s.required_capabilities.push("auth:static_bearer".into());
+    s.api_keys = vec![
+        key("k1", "secret-1", &[("s1", &[])], &["a1"]),
+        // No grant for the degraded entities.
+        key("k2", "secret-2", &[], &[]),
+    ];
+    s.mcp_servers[0].auth = Some(static_bearer_from("LUMEWARP_MCP_NO_SUCH_SECRET"));
+    s.a2a_agents[0].auth = Some(static_bearer_from("LUMEWARP_A2A_NO_SUCH_SECRET"));
+    conn.send(full(s));
+    let ack = match conn.recv().await.msg {
+        Some(Msg::Ack(ack)) => ack,
+        other => panic!("expected Ack, got {other:?}"),
+    };
+    assert_eq!(ack.version, 1);
+    let warnings: Vec<_> = ack
+        .warnings
+        .iter()
+        .map(|w| (w.kind.as_str(), w.name.as_str()))
+        .collect();
+    assert_eq!(
+        warnings,
+        [
+            ("credential_missing", "a2a:a1"),
+            ("credential_missing", "mcp:s1")
+        ]
+    );
+    assert!(ack.warnings[1]
+        .reason
+        .contains("LUMEWARP_MCP_NO_SUCH_SECRET"));
+    assert_eq!(on_disk(&env.state).version, 1);
+    wait_ready(&gw).await;
+
+    let mcp = [
+        ("x-lumewarp-key", "secret-1"),
+        ("accept", "application/json, text/event-stream"),
+        ("content-type", "application/json"),
+    ];
+    let initialize = serde_json::json!({
+        "jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": {"protocolVersion": "2025-11-25", "capabilities": {},
+                   "clientInfo": {"name": "test", "version": "1"}},
+    });
+    // Direct: 503 with the new code.
+    let (status, _, body) = send(&gw, "POST", "/mcp/servers/s1", &mcp, initialize.clone()).await;
+    assert_eq!(status, 503, "{body}");
+    assert!(body.contains("upstream_credential_missing"), "{body}");
+    // Aggregate: the server is skipped, its tools are absent.
+    let (status, headers, _) = send(&gw, "POST", "/mcp", &mcp, initialize).await;
+    assert_eq!(status, 200);
+    let session = headers["mcp-session-id"].to_str().unwrap().to_owned();
+    let with_session = [
+        ("x-lumewarp-key", "secret-1"),
+        ("accept", "application/json, text/event-stream"),
+        ("content-type", "application/json"),
+        ("mcp-session-id", session.as_str()),
+        ("mcp-protocol-version", "2025-11-25"),
+    ];
+    let (status, _, body) = send(
+        &gw,
+        "POST",
+        "/mcp",
+        &with_session,
+        serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let list: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(list["result"]["tools"], serde_json::json!([]), "{body}");
+    // A call to its tools: 503.
+    let (status, _, body) = send(
+        &gw,
+        "POST",
+        "/mcp",
+        &with_session,
+        serde_json::json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                           "params": {"name": "s1__echo", "arguments": {}}}),
+    )
+    .await;
+    assert_eq!(status, 503, "{body}");
+    assert!(body.contains("upstream_credential_missing"), "{body}");
+
+    // A2A: the granted key gets 503 CREDENTIAL_MISSING; a key without the
+    // grant still sees the ordinary unknown-agent error.
+    let a2a = |key: &'static str| {
+        [
+            ("x-lumewarp-key", key),
+            ("content-type", "application/json"),
+            ("a2a-version", "1.0"),
+        ]
+    };
+    let call = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "SendMessage",
+        "params": {"message": {"messageId": "m1", "role": "ROLE_USER",
+                               "parts": [{"text": "hi", "mediaType": "text/plain"}]}}});
+    let (status, _, body) = send(&gw, "POST", "/a2a/a1", &a2a("secret-1"), call.clone()).await;
+    assert_eq!(status, 503, "{body}");
+    assert!(body.contains("CREDENTIAL_MISSING"), "{body}");
+    let (status, _, body) = send(&gw, "POST", "/a2a/a1", &a2a("secret-2"), call).await;
+    assert_eq!(status, 404, "{body}");
+    assert!(body.contains("UNKNOWN_AGENT"), "{body}");
+    let (status, _, body) = send(
+        &gw,
+        "GET",
+        "/a2a",
+        &[("x-lumewarp-key", "secret-1"), ("a2a-version", "1.0")],
+        serde_json::Value::Null,
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(body.trim(), "[]", "the degraded agent is not listed");
+
+    // Both entities are reported by the gauge, and nothing was NACKed.
+    let (_, _, metrics) = {
+        let (status, headers, body) = gw.request(true, "GET", "/metrics", &[]).await;
+        (status, headers, String::from_utf8_lossy(&body).into_owned())
+    };
+    for line in [
+        r#"lumewarp_target_credential_missing{kind="mcp",target="s1"} 1"#,
+        r#"lumewarp_target_credential_missing{kind="a2a",target="a1"} 1"#,
+    ] {
+        assert!(metrics.contains(line), "{line} not in\n{metrics}");
+    }
+}

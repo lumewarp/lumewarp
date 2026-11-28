@@ -3,7 +3,7 @@ import { useNavigate, useParams } from "@tanstack/react-router";
 import { useState } from "react";
 
 import { api, type McpDiscover, type McpServer, type Schemas } from "../api";
-import { Badge } from "../components/Bits";
+import { Badge, CredentialMissingBadge } from "../components/Bits";
 import { Dialog } from "../components/Dialog";
 import { EditPage, Section } from "../components/EditPage";
 import { CheckField, NumberField, SelectField, TextField, useForm } from "../components/Form";
@@ -192,7 +192,12 @@ function McpServerForm({ existing, zone, zoneLabel }: { existing?: McpServer; zo
       backLabel="MCP servers"
       dirty={dirty}
       submitLabel={existing ? "Save" : "Create"}
-      actions={<DiscoverNow url={v.url} serverId={existing?.id} />}
+      actions={
+        <>
+          {existing && <CredentialMissingBadge gateways={existing.credential_missing_gateways} />}
+          <DiscoverNow url={v.url} serverId={existing?.id} />
+        </>
+      }
       onSubmit={async () => {
         setSubmitted(true);
         if (!form.validate()) return false;

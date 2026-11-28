@@ -47,7 +47,7 @@ serde_json = { version = "1", features = ["raw_value"] }
 serde_yaml = "0.9"
 thiserror = "2"
 tempfile = "3"
-tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "time", "sync"] }
+tokio = { version = "1", features = ["fs", "macros", "net", "rt-multi-thread", "signal", "time", "sync"] }
 tracing = "0.1"
 tokio-stream = "0.1"
 uuid = { version = "1.10", features = ["v7", "fast-rng"] }

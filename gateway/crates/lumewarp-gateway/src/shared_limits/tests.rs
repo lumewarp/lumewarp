@@ -59,6 +59,7 @@ fn caller(rpm: u32, parallel: u32) -> Caller {
         )],
         team_label: 0,
         grants: crate::grants::Grants::none(),
+        budget: Vec::new(),
     }))
 }
 

@@ -882,6 +882,9 @@ impl UsageCapture {
             );
             if let Some(nano_usd) = cost.filter(|&nano_usd| nano_usd > 0) {
                 metrics.spend(team, nano_usd);
+                if let Caller::Key(key) = &self.caller {
+                    crate::budget::charge(&key.budget, nano_usd);
+                }
             }
         }
         if !self.runtime.usage.enabled() {
@@ -1023,15 +1026,36 @@ impl ReporterConfig {
 pub struct ReporterHandle {
     task: Option<tokio::task::JoinHandle<()>>,
     stop: Option<oneshot::Sender<TokioInstant>>,
+    /// Present when the reporter reads from a durable spool.
+    spool: Option<crate::usage_spool::SpoolHandle>,
 }
 
 impl ReporterHandle {
     /// Stops batching, reports what is queued (retrying failures) until
-    /// `deadline`, then stops the task. Unsent events are counted as dropped.
+    /// `deadline`, then stops the task. Unsent events are counted as dropped
+    /// for the in-memory queue; unACKed spool events stay on disk for replay.
     pub async fn shutdown(mut self, deadline: Duration) {
         let until = TokioInstant::now() + deadline;
         // The batcher stops a little early so it can count what it gives up.
         let margin = (deadline / 10).min(Duration::from_millis(100));
+        // Stop the writer first so it flushes, fsyncs and publishes its final
+        // batch, and wait for it; only then signal the reporter, which drains
+        // everything on disk within the remaining budget.
+        let mut spool = self.spool.take();
+        if let Some(spool) = &mut spool {
+            if let Some(stop) = spool.stop.take() {
+                let _ = stop.send(until - margin);
+            }
+            if let Some(mut task) = spool.task.take() {
+                if tokio::time::timeout_at(until - margin, &mut task)
+                    .await
+                    .is_err()
+                {
+                    tracing::warn!("usage spool writer did not stop before the deadline");
+                    task.abort();
+                }
+            }
+        }
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(until - margin);
         }
@@ -1045,12 +1069,15 @@ impl ReporterHandle {
 }
 
 /// Starts the reporter (control-plane mode). The returned sink goes into
-/// `Runtime::with_usage`; `metrics` is the same `Arc` the runtime uses.
+/// `Runtime::with_usage`; `metrics` is the same `Arc` the runtime uses. The
+/// gateway itself uses [`spawn_reporter_with_spool`]; this in-memory
+/// constructor stays part of the frozen interface and is used by tests.
+#[allow(dead_code)]
 pub fn spawn_reporter(cfg: ReporterConfig, metrics: Arc<Metrics>) -> (UsageSink, ReporterHandle) {
     let (tx, rx) = mpsc::channel::<UsageEvent>(cfg.capacity.max(1));
     let (stop, stopped) = oneshot::channel();
     let reporter = Reporter::new(&cfg, metrics.clone());
-    let task = tokio::spawn(reporter.run(rx, stopped));
+    let task = tokio::spawn(reporter.run(Source::Queue(rx), stopped));
     (
         UsageSink {
             tx: Some(tx),
@@ -1059,8 +1086,91 @@ pub fn spawn_reporter(cfg: ReporterConfig, metrics: Arc<Metrics>) -> (UsageSink,
         ReporterHandle {
             task: Some(task),
             stop: Some(stop),
+            spool: None,
         },
     )
+}
+
+/// Starts the reporter backed by the durable on-disk spool. The writer drains
+/// the same bounded queue as `spawn_reporter`; the reporter reports what the
+/// writer published, so a crash replays every unACKed event.
+pub async fn spawn_reporter_with_spool(
+    cfg: ReporterConfig,
+    spool: crate::usage_spool::SpoolConfig,
+    metrics: Arc<Metrics>,
+) -> std::io::Result<(UsageSink, ReporterHandle)> {
+    let (tx, rx) = mpsc::channel::<UsageEvent>(cfg.capacity.max(1));
+    let (reader, spool) = crate::usage_spool::spawn(spool, rx, metrics.clone()).await?;
+    let (stop, stopped) = oneshot::channel();
+    let reporter = Reporter::new(&cfg, metrics.clone());
+    let task = tokio::spawn(reporter.run(Source::Spool(reader), stopped));
+    Ok((
+        UsageSink {
+            tx: Some(tx),
+            metrics: Some(metrics),
+        },
+        ReporterHandle {
+            task: Some(task),
+            stop: Some(stop),
+            spool: Some(spool),
+        },
+    ))
+}
+
+/// Where the reporter takes events from: the in-memory queue (standalone and
+/// tests) or the durable spool (control-plane mode). A spool batch also carries
+/// its end position so the reporter can ACK after the control plane answered.
+enum Source {
+    /// Only constructed by the frozen in-memory constructor above (tests).
+    #[allow(dead_code)]
+    Queue(mpsc::Receiver<UsageEvent>),
+    Spool(crate::usage_spool::SpoolReader),
+}
+
+impl Source {
+    async fn recv_many(&mut self, out: &mut Vec<UsageEvent>, max: usize) -> usize {
+        match self {
+            Self::Queue(rx) => rx.recv_many(out, max).await,
+            Self::Spool(reader) => reader.recv_many(out, max).await,
+        }
+    }
+
+    async fn try_recv(&mut self) -> Option<UsageEvent> {
+        match self {
+            Self::Queue(rx) => rx.try_recv().ok(),
+            Self::Spool(reader) => reader.try_recv().await,
+        }
+    }
+
+    fn take_end(&mut self) -> Option<crate::usage_spool::Position> {
+        match self {
+            Self::Spool(reader) => reader.take_end(),
+            Self::Queue(_) => None,
+        }
+    }
+
+    async fn commit(&mut self, end: crate::usage_spool::Position, rejected: usize) {
+        if let Self::Spool(reader) = self {
+            reader.commit(end, rejected).await;
+        }
+    }
+
+    fn depth(&self) -> Option<usize> {
+        match self {
+            Self::Queue(rx) => Some(rx.len()),
+            Self::Spool(_) => None,
+        }
+    }
+
+    fn durable(&self) -> bool {
+        matches!(self, Self::Spool(_))
+    }
+
+    fn close(&mut self) {
+        if let Self::Queue(rx) = self {
+            rx.close();
+        }
+    }
 }
 
 enum ReportError {
@@ -1144,20 +1254,20 @@ impl Reporter {
         }
     }
 
-    async fn run(
-        mut self,
-        mut rx: mpsc::Receiver<UsageEvent>,
-        stop: oneshot::Receiver<TokioInstant>,
-    ) {
+    async fn run(mut self, mut source: Source, stop: oneshot::Receiver<TokioInstant>) {
         let mut stop = Some(stop);
         let mut batch = Vec::with_capacity(self.batch_max);
+        let mut end = None;
         let mut deadline: Option<TokioInstant> = None;
         let mut closed = false;
         loop {
             if deadline.is_none() && !closed {
                 if batch.is_empty() {
                     tokio::select! {
-                        n = rx.recv_many(&mut batch, self.batch_max) => closed = n == 0,
+                        n = source.recv_many(&mut batch, self.batch_max) => {
+                            closed = n == 0;
+                            end = source.take_end().or(end);
+                        }
                         until = stopped(&mut stop) => deadline = Some(until),
                     }
                 }
@@ -1165,42 +1275,58 @@ impl Reporter {
                 while deadline.is_none() && !closed && batch.len() < self.batch_max {
                     let room = self.batch_max - batch.len();
                     tokio::select! {
-                        n = rx.recv_many(&mut batch, room) => closed = n == 0,
+                        n = source.recv_many(&mut batch, room) => {
+                            closed = n == 0;
+                            end = source.take_end().or(end);
+                        }
                         _ = tokio::time::sleep_until(flush_at) => break,
                         until = stopped(&mut stop) => deadline = Some(until),
                     }
                 }
             }
             if deadline.is_some() || closed {
-                // Draining: take what is queued, never wait for more.
+                // Draining: take what is available, never wait for more.
                 while batch.len() < self.batch_max {
-                    match rx.try_recv() {
-                        Ok(event) => batch.push(event),
-                        Err(_) => break,
+                    match source.try_recv().await {
+                        Some(event) => {
+                            batch.push(event);
+                            end = source.take_end().or(end);
+                        }
+                        None => break,
                     }
                 }
                 if batch.is_empty() {
                     break;
                 }
             }
-            self.metrics.usage_queue_depth(rx.len());
+            if let Some(depth) = source.depth() {
+                self.metrics.usage_queue_depth(depth);
+            }
             if !batch.is_empty() {
-                self.send(&mut batch, &rx, &mut deadline, &mut stop).await;
+                self.send(&mut batch, &mut source, &mut end, &mut deadline, &mut stop)
+                    .await;
             }
             if deadline.is_some_and(|until| TokioInstant::now() >= until) {
                 break;
             }
         }
-        rx.close();
+        source.close();
         let mut lost = batch.len() as u64;
-        while rx.try_recv().is_ok() {
+        while source.try_recv().await.is_some() {
             lost += 1;
         }
         if lost > 0 {
-            self.metrics.usage_dropped_n(lost);
-            tracing::warn!(lost, "usage events not reported before shutdown");
+            if source.durable() {
+                // The ACK stays behind these frames; a restart replays them.
+                tracing::debug!(lost, "usage events remain on the spool for replay");
+            } else {
+                self.metrics.usage_dropped_n(lost);
+                tracing::warn!(lost, "usage events not reported before shutdown");
+            }
         }
-        self.metrics.usage_queue_depth(0);
+        if let Some(depth) = source.depth() {
+            self.metrics.usage_queue_depth(depth);
+        }
     }
 
     /// Reports `batch`, retrying with jittered exponential backoff until it is
@@ -1209,7 +1335,8 @@ impl Reporter {
     async fn send(
         &mut self,
         batch: &mut Vec<UsageEvent>,
-        queue: &mpsc::Receiver<UsageEvent>,
+        source: &mut Source,
+        end: &mut Option<crate::usage_spool::Position>,
         deadline: &mut Option<TokioInstant>,
         stop: &mut Option<oneshot::Receiver<TokioInstant>>,
     ) {
@@ -1239,16 +1366,24 @@ impl Reporter {
                 Ok(()) => {
                     self.metrics.usage_batch(n, 0);
                     batch.clear();
+                    if let Some(position) = end.take() {
+                        source.commit(position, 0).await;
+                    }
                     return;
                 }
                 Err(ReportError::Rejected) => {
                     self.metrics.usage_dropped_n(n);
                     batch.clear();
+                    if let Some(position) = end.take() {
+                        source.commit(position, n as usize).await;
+                    }
                     return;
                 }
                 Err(ReportError::Retry) => self.metrics.usage_batch(0, n),
             }
-            self.metrics.usage_queue_depth(queue.len());
+            if let Some(depth) = source.depth() {
+                self.metrics.usage_queue_depth(depth);
+            }
             attempts += 1;
             let half = backoff / 2;
             let sleep = half + half.mul_f64(fastrand::f64());
@@ -1641,6 +1776,7 @@ data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\
             scopes: Vec::new(),
             team_label: 0,
             grants: crate::grants::Grants::none(),
+            budget: Vec::new(),
         })
     }
 
@@ -2748,6 +2884,181 @@ data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\
         drop(handle);
         sink.try_record(event("detached"));
         assert_eq!(cp.next().await.request.events[0].request_id, "detached");
+    }
+
+    #[tokio::test]
+    async fn spooled_reporter_delivers_and_acks() {
+        let mut cp = FakeUsage::start(None).await;
+        let dir = tempfile::tempdir().unwrap();
+        let metrics = Arc::new(Metrics::new());
+        let (sink, handle) = spawn_reporter_with_spool(
+            config(
+                cp.url(),
+                100,
+                2,
+                Duration::from_millis(10),
+                crate::gateway_id::Identity::new(),
+            ),
+            crate::usage_spool::SpoolConfig::new(dir.path(), 1 << 20),
+            metrics.clone(),
+        )
+        .await
+        .unwrap();
+        sink.try_record(event("a"));
+        sink.try_record(event("b"));
+        let report = cp.next().await;
+        assert_eq!(report.request.events.len(), 2);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !dir.path().join("ack").exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the batch was acked on disk");
+        handle.shutdown(Duration::from_secs(1)).await;
+        assert!(metric(&metrics, "lumewarp_usage_events_reported_total 2"));
+
+        // A restart must not replay an acked batch.
+        let mut further = FakeUsage::start(None).await;
+        let (sink, handle) = spawn_reporter_with_spool(
+            config(
+                further.url(),
+                100,
+                2,
+                Duration::from_millis(10),
+                crate::gateway_id::Identity::new(),
+            ),
+            crate::usage_spool::SpoolConfig::new(dir.path(), 1 << 20),
+            metrics.clone(),
+        )
+        .await
+        .unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(500), further.reports.recv())
+                .await
+                .is_err(),
+            "an acked batch was replayed"
+        );
+        handle.shutdown(Duration::from_secs(1)).await;
+        drop(sink);
+    }
+
+    #[tokio::test]
+    async fn spooled_shutdown_delivers_events_recorded_just_before() {
+        let mut cp = FakeUsage::start(None).await;
+        let dir = tempfile::tempdir().unwrap();
+        let metrics = Arc::new(Metrics::new());
+        // A long flush interval: nothing is sent before the stop signal.
+        let (sink, handle) = spawn_reporter_with_spool(
+            config(
+                cp.url(),
+                100,
+                500,
+                Duration::from_secs(60),
+                crate::gateway_id::Identity::new(),
+            ),
+            crate::usage_spool::SpoolConfig::new(dir.path(), 1 << 20),
+            metrics.clone(),
+        )
+        .await
+        .unwrap();
+        for i in 0..5 {
+            sink.try_record(event(&format!("e{i}")));
+        }
+        handle.shutdown(Duration::from_secs(5)).await;
+        let mut ids = Vec::new();
+        while let Ok(report) = cp.reports.try_recv() {
+            ids.extend(report.request.events.into_iter().map(|e| e.request_id));
+        }
+        ids.sort();
+        assert_eq!(ids, ["e0", "e1", "e2", "e3", "e4"]);
+        assert!(metric(&metrics, "lumewarp_usage_events_reported_total 5"));
+        drop(sink);
+    }
+
+    #[tokio::test]
+    async fn poison_batch_advances_to_the_next_event() {
+        let mut cp = FakeUsage::start(None).await;
+        cp.reject_next(1);
+        let dir = tempfile::tempdir().unwrap();
+        let metrics = Arc::new(Metrics::new());
+        let (sink, handle) = spawn_reporter_with_spool(
+            config(
+                cp.url(),
+                100,
+                1,
+                Duration::from_millis(10),
+                crate::gateway_id::Identity::new(),
+            ),
+            crate::usage_spool::SpoolConfig::new(dir.path(), 1 << 20),
+            metrics.clone(),
+        )
+        .await
+        .unwrap();
+        sink.try_record(event("poison"));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !metric(
+                &metrics,
+                "lumewarp_usage_spool_dropped_total{reason=\"rejected\"} 1",
+            ) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the poison batch is dropped, not retried");
+        sink.try_record(event("after"));
+        assert_eq!(cp.next().await.request.events[0].request_id, "after");
+        handle.shutdown(Duration::from_secs(1)).await;
+    }
+
+    #[tokio::test]
+    async fn spool_replays_unacked_events_after_restart() {
+        let reserved = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = reserved.local_addr().unwrap();
+        drop(reserved);
+        let dir = tempfile::tempdir().unwrap();
+        let metrics = Arc::new(Metrics::new());
+        let original = event("replayed");
+        let reporter_config = |identity| {
+            config(
+                format!("http://{addr}"),
+                100,
+                500,
+                Duration::from_millis(10),
+                identity,
+            )
+        };
+        let (sink, handle) = spawn_reporter_with_spool(
+            reporter_config(crate::gateway_id::Identity::new()),
+            crate::usage_spool::SpoolConfig::new(dir.path(), 1 << 20),
+            metrics.clone(),
+        )
+        .await
+        .unwrap();
+        sink.try_record(original.clone());
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !metric(&metrics, "lumewarp_usage_events_failed_total 1")
+                && !metric(&metrics, "lumewarp_usage_events_failed_total 2")
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("a failed report leaves the event unACKed");
+        handle.shutdown(Duration::from_millis(200)).await;
+
+        let mut cp = FakeUsage::start(Some(addr)).await;
+        let (sink, handle) = spawn_reporter_with_spool(
+            reporter_config(crate::gateway_id::Identity::new()),
+            crate::usage_spool::SpoolConfig::new(dir.path(), 1 << 20),
+            metrics.clone(),
+        )
+        .await
+        .unwrap();
+        let report = cp.next().await;
+        assert_eq!(report.request.events, vec![original]);
+        handle.shutdown(Duration::from_secs(1)).await;
+        drop(sink);
     }
 
     /// Release-mode cost of the stream filter per frame:

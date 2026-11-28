@@ -236,6 +236,11 @@ struct UpstreamLabels {
     upstream: String,
 }
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct TargetLabels {
+    kind: &'static str,
+    target: String,
+}
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
 struct McpRequestLabels {
     server: String,
     method: &'static str,
@@ -356,6 +361,10 @@ struct RateLimitedLabels {
     scope: &'static str,
 }
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct BudgetKindLabels {
+    scope_kind: &'static str,
+}
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
 struct RequestedLabels {
     requested: String,
 }
@@ -410,6 +419,11 @@ struct UsageStateLabels {
     state: &'static str,
 }
 type SpendCounter = Counter<f64, AtomicU64>;
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct SpoolDropLabels {
+    reason: &'static str,
+}
 
 type Histograms<L> = Family<L, Histogram, fn() -> Histogram>;
 fn duration_histogram() -> Histogram {
@@ -519,10 +533,17 @@ pub struct Metrics {
     /// (team, requested, model, endpoint) and kept across snapshot swaps.
     handle_cache: papaya::HashMap<HandleKey, Arc<RequestMetrics>>,
     requests: Family<RequestLabels, Counter>,
+    /// 1 while an upstream's API key cannot be resolved, 0 otherwise; one
+    /// series per configured upstream of the active snapshot.
+    upstream_credential_missing: Family<UpstreamLabels, Gauge>,
+    /// The same for MCP servers (`kind="mcp"`) and A2A agents (`"a2a"`).
+    target_credential_missing: Family<TargetLabels, Gauge>,
     gateway_info: Family<GatewayInfoLabels, Gauge>,
     /// The label set currently exported by `gateway_info`.
     gateway_info_current: Mutex<Option<GatewayInfoLabels>>,
     rate_limited: Family<RateLimitedLabels, Counter>,
+    budget_rejections: Family<BudgetKindLabels, Counter>,
+    budget_scopes: Gauge,
     request_attempts: Histograms<RequestedLabels>,
     durations: Histograms<Labels>,
     overhead: Histograms<EndpointLabels>,
@@ -541,6 +562,9 @@ pub struct Metrics {
     usage_failed: Counter,
     usage_queue_depth: Gauge,
     usage_capture: [Counter; USAGE_STATES.len()],
+    spool_bytes: Gauge,
+    spool_segments: Gauge,
+    spool_dropped: Family<SpoolDropLabels, Counter>,
     tokens: Family<TokenLabels, Counter>,
     spend: Family<SpendLabels, SpendCounter>,
     /// team -> spend series, so recording spend is lock- and allocation-free
@@ -588,7 +612,11 @@ impl Metrics {
         let mut registry = Registry::default();
         let requests = Family::default();
         let gateway_info = Family::default();
+        let upstream_credential_missing = Family::default();
+        let target_credential_missing = Family::default();
         let rate_limited = Family::default();
+        let budget_rejections = Family::default();
+        let budget_scopes = Gauge::default();
         let request_attempts =
             Family::new_with_constructor(attempts_histogram as fn() -> Histogram);
         let durations = Family::new_with_constructor(duration_histogram as fn() -> Histogram);
@@ -605,6 +633,9 @@ impl Metrics {
         let usage_reported = Counter::default();
         let usage_failed = Counter::default();
         let usage_queue_depth = Gauge::default();
+        let spool_bytes = Gauge::default();
+        let spool_segments = Gauge::default();
+        let spool_dropped = Family::default();
         let usage_capture_family = Family::<UsageStateLabels, Counter>::default();
         let usage_capture = USAGE_STATES.map(|state| {
             usage_capture_family
@@ -727,6 +758,16 @@ impl Metrics {
             model_healthy.clone(),
         );
         registry.register(
+            "lumewarp_upstream_credential_missing",
+            "1 while the upstream's API key cannot be resolved on this gateway (environment variable unset, sealed key that does not open), so the upstream is excluded from routing; 0 otherwise",
+            upstream_credential_missing.clone(),
+        );
+        registry.register(
+            "lumewarp_target_credential_missing",
+            "1 while an MCP server's (kind mcp) or A2A agent's (kind a2a) secret cannot be resolved on this gateway, so it is not served; 0 otherwise",
+            target_credential_missing.clone(),
+        );
+        registry.register(
             "lumewarp_gateway_info",
             "Constant 1 labelled with this gateway's zone, control-plane assigned id (empty until the stream's Welcome, and in standalone mode) and version",
             gateway_info.clone(),
@@ -735,6 +776,16 @@ impl Metrics {
             "lumewarp_rate_limited",
             "Requests rejected by this gateway's own rate limiter, by the kind of scope that rejected (key, team, member, org, service_account); an upstream 429 is not counted",
             rate_limited.clone(),
+        );
+        registry.register(
+            "lumewarp_budget_guard_rejections",
+            "Requests rejected by the local budget guard (insufficient_quota from the snapshot's remaining budget plus spend since), by the kind of scope that ran out (org, team, member, service_account)",
+            budget_rejections.clone(),
+        );
+        registry.register(
+            "lumewarp_budget_guard_scopes",
+            "Budget scopes whose spend this gateway tracks locally",
+            budget_scopes.clone(),
         );
         registry.register(
             "lumewarp_request_attempts",
@@ -826,6 +877,24 @@ impl Metrics {
             "Finalized requests by usage state (missing/partial/invalid = metering gaps)",
             usage_capture_family,
         );
+        registry.register(
+            "lumewarp_usage_spool_bytes",
+            "Bytes stored in durable usage spool segments",
+            spool_bytes.clone(),
+        );
+        registry.register(
+            "lumewarp_usage_spool_segments",
+            "Usage spool segment files on disk",
+            spool_segments.clone(),
+        );
+        registry.register(
+            "lumewarp_usage_spool_dropped",
+            "Usage events dropped by the durable spool, by reason",
+            spool_dropped.clone(),
+        );
+        for reason in ["full", "corrupt", "rejected"] {
+            drop(spool_dropped.get_or_create(&SpoolDropLabels { reason }));
+        }
         let mcp_requests = Family::default();
         registry.register(
             "lumewarp_mcp_requests",
@@ -961,12 +1030,19 @@ impl Metrics {
             usage_failed,
             usage_queue_depth,
             usage_capture,
+            spool_bytes,
+            spool_segments,
+            spool_dropped,
             tokens,
             spend,
             spend_cache: papaya::HashMap::new(),
+            upstream_credential_missing,
+            target_credential_missing,
             gateway_info,
             gateway_info_current: Mutex::new(None),
             rate_limited,
+            budget_rejections,
+            budget_scopes,
             request_attempts,
             attempts,
             fallbacks,
@@ -1020,11 +1096,48 @@ impl Metrics {
         *current = Some(labels);
     }
 
+    /// Replaces the credential gauges with the active snapshot's state: one
+    /// series per configured upstream and target, series of names that are
+    /// gone are removed. Runs once per accepted snapshot, off the request path.
+    pub fn set_credential_missing(
+        &self,
+        upstreams: Vec<(String, bool)>,
+        targets: Vec<(&'static str, String, bool)>,
+    ) {
+        // A scrape between `clear` and the sets sees no series; an alert on
+        // `== 1` is not affected by that.
+        self.upstream_credential_missing.clear();
+        self.target_credential_missing.clear();
+        for (upstream, missing) in upstreams {
+            self.upstream_credential_missing
+                .get_or_create(&UpstreamLabels { upstream })
+                .set(i64::from(missing));
+        }
+        for (kind, target, missing) in targets {
+            self.target_credential_missing
+                .get_or_create(&TargetLabels { kind, target })
+                .set(i64::from(missing));
+        }
+    }
+
     /// `lumewarp_rate_limited_total{scope}`: a local limiter rejection.
     pub fn rate_limited(&self, scope: &'static str) {
         self.rate_limited
             .get_or_create(&RateLimitedLabels { scope })
             .inc();
+    }
+
+    /// `lumewarp_budget_guard_rejections_total{scope_kind}`.
+    pub fn budget_rejected(&self, scope_kind: &'static str) {
+        self.budget_rejections
+            .get_or_create(&BudgetKindLabels { scope_kind })
+            .inc();
+    }
+
+    /// `lumewarp_budget_guard_scopes`.
+    pub fn budget_scopes(&self, tracked: usize) {
+        self.budget_scopes
+            .set(i64::try_from(tracked).unwrap_or(i64::MAX));
     }
 
     pub fn shared_limits_sync(&self, elapsed: Duration, result: &'static str) {
@@ -1232,6 +1345,22 @@ impl Metrics {
     pub fn usage_queue_depth(&self, depth: usize) {
         self.usage_queue_depth
             .set(i64::try_from(depth).unwrap_or(i64::MAX));
+    }
+
+    pub fn usage_spool_bytes(&self, bytes: u64) {
+        self.spool_bytes
+            .set(i64::try_from(bytes).unwrap_or(i64::MAX));
+    }
+
+    pub fn usage_spool_segments(&self, segments: usize) {
+        self.spool_segments
+            .set(i64::try_from(segments).unwrap_or(i64::MAX));
+    }
+
+    pub fn usage_spool_dropped_n(&self, reason: &'static str, n: u64) {
+        self.spool_dropped
+            .get_or_create(&SpoolDropLabels { reason })
+            .inc_by(n);
     }
 
     /// One finalized request (or reported rejection) in `state`.
@@ -2023,6 +2152,10 @@ routers:
         metrics.usage_batch(500, 3);
         metrics.usage_dropped_n(2);
         metrics.usage_queue_depth(7);
+        metrics.usage_spool_bytes(1024);
+        metrics.usage_spool_segments(2);
+        metrics.usage_spool_dropped_n("full", 1);
+        metrics.usage_spool_dropped_n("corrupt", 3);
         metrics.usage_captured(UsageState::Reported);
         metrics.usage_captured(UsageState::Partial);
         let handles = metrics.handles("public", "d", 0, "t1");
@@ -2043,6 +2176,11 @@ routers:
             "lumewarp_usage_capture_total{state=\"invalid\"} 0",
             "lumewarp_usage_events_reported_total 500",
             "lumewarp_usage_events_failed_total 3",
+            "lumewarp_usage_spool_bytes 1024",
+            "lumewarp_usage_spool_segments 2",
+            "lumewarp_usage_spool_dropped_total{reason=\"full\"} 1",
+            "lumewarp_usage_spool_dropped_total{reason=\"corrupt\"} 3",
+            "lumewarp_usage_spool_dropped_total{reason=\"rejected\"} 0",
             "lumewarp_tokens_total{requested=\"public\",team=\"t1\",direction=\"input\"} 10",
             "lumewarp_tokens_total{requested=\"public\",team=\"t1\",direction=\"output\"} 4",
             "lumewarp_spend_total{team=\"t1\"} 1.5",

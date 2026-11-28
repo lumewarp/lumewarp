@@ -302,6 +302,10 @@ pub struct McpTarget {
     pub timeout: Duration,
     pub review: ReviewMode,
     approved: Approved,
+    /// Why this server's credential could not be resolved (an unset
+    /// `secret_ref`, a sealed secret that does not open). The server is then
+    /// degraded: no request is forwarded and `auth` is a placeholder.
+    pub credential_missing: Option<Arc<str>>,
 }
 
 impl McpTarget {
@@ -337,6 +341,9 @@ pub struct A2aTarget {
     /// Card the control plane stored (pasted by an administrator or reported by
     /// a gateway), served until the gateway fetched one itself.
     pub card_json: Option<Arc<str>>,
+    /// Why this agent's credential could not be resolved; see
+    /// [`McpTarget::credential_missing`]. The agent is degraded.
+    pub credential_missing: Option<Arc<str>>,
 }
 
 /// The MCP servers and A2A agents of one snapshot.
@@ -366,16 +373,18 @@ impl Targets {
         let mut targets = Targets::default();
         for server in &snapshot.mcp_servers {
             let name: Arc<str> = server.name.as_str().into();
+            let (auth, credential_missing) = compile_auth(
+                server.auth.as_ref(),
+                &format!("mcp server {name:?}"),
+                encryption_secret,
+            )?;
             let target = Arc::new(McpTarget {
                 id: server.id.as_str().into(),
                 name: name.clone(),
                 url: plain_http_uri(&server.url)
                     .ok_or_else(|| invalid(format!("mcp server {name:?} has an invalid url")))?,
-                auth: compile_auth(
-                    server.auth.as_ref(),
-                    &format!("mcp server {name:?}"),
-                    encryption_secret,
-                )?,
+                auth,
+                credential_missing,
                 timeout: timeout(server.timeout_ms),
                 review: ReviewMode::from_pb(server.review_mode).ok_or_else(|| {
                     invalid(format!("mcp server {name:?} has an unknown review_mode"))
@@ -396,16 +405,18 @@ impl Targets {
                 plain_http_uri(&agent.card_url)
                     .ok_or_else(|| invalid(format!("a2a agent {name:?} has an invalid card_url")))?
             };
+            let (auth, credential_missing) = compile_auth(
+                agent.auth.as_ref(),
+                &format!("a2a agent {name:?}"),
+                encryption_secret,
+            )?;
             let target = Arc::new(A2aTarget {
                 id: agent.id.as_str().into(),
                 name: name.clone(),
                 url,
                 card_url,
-                auth: compile_auth(
-                    agent.auth.as_ref(),
-                    &format!("a2a agent {name:?}"),
-                    encryption_secret,
-                )?,
+                auth,
+                credential_missing,
                 middleware: agent
                     .middleware
                     .as_ref()
@@ -742,44 +753,63 @@ pub fn compile_llm_auth(
     compile_plugin(plugin, what).map(Some)
 }
 
+/// Compiles a target's auth. A credential that cannot be resolved here (the
+/// environment variable is unset, the sealed secret does not open, the token is
+/// not a header value) is not a refusal of the version: it returns `Auth::None`
+/// with the reason, and the caller marks the target degraded so no request is
+/// ever sent upstream without the credential. The reason never holds a secret.
 fn compile_auth(
     auth: Option<&pb::UpstreamAuth>,
     what: &str,
     encryption_secret: Option<&str>,
-) -> Result<Auth, ApplyError> {
+) -> Result<(Auth, Option<Arc<str>>), ApplyError> {
     let Some(auth) = auth else {
-        return Ok(Auth::None);
+        return Ok((Auth::None, None));
     };
     check_auth(Some(auth), what)?;
     let plugin = auth.plugin.as_ref().expect("check_auth requires a plugin");
     match plugin.plugin.as_str() {
-        "none" => Ok(Auth::None),
-        "passthrough" => Ok(Auth::Passthrough),
+        "none" => Ok((Auth::None, None)),
+        "passthrough" => Ok((Auth::Passthrough, None)),
         "static_bearer" => {
             let token = if !auth.secret_ciphertext.is_empty() {
-                open_secret(encryption_secret, &auth.secret_ciphertext).map_err(|error| {
-                    invalid(format!("{what} static_bearer secret_ciphertext: {error}"))
-                })?
+                match open_secret(encryption_secret, &auth.secret_ciphertext) {
+                    Ok(token) => token,
+                    Err(error) => {
+                        return Ok(missing(format!(
+                            "secret_ciphertext cannot be opened: {error}"
+                        )))
+                    }
+                }
             } else {
                 let name = &auth.secret_ref;
                 // Do not retain VarError::NotUnicode: its Display quotes the value.
-                std::env::var(name).map_err(|_| {
-                    invalid(format!(
-                        "{what} static_bearer secret_ref {name:?} is not set"
-                    ))
-                })?
+                match std::env::var(name) {
+                    Ok(token) => token,
+                    Err(std::env::VarError::NotPresent) => {
+                        return Ok(missing(format!(
+                            "secret_ref environment variable {name:?} is not set"
+                        )))
+                    }
+                    Err(std::env::VarError::NotUnicode(_)) => {
+                        return Ok(missing(format!(
+                            "secret_ref environment variable {name:?} is not valid UTF-8"
+                        )))
+                    }
+                }
             };
-            let mut authorization =
-                HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| {
-                    invalid(format!(
-                        "{what} static_bearer token is not a valid header value"
-                    ))
-                })?;
+            let Ok(mut authorization) = HeaderValue::from_str(&format!("Bearer {token}")) else {
+                return Ok(missing("the token is not a valid header value".to_owned()));
+            };
             authorization.set_sensitive(true);
-            Ok(Auth::StaticBearer { authorization })
+            Ok((Auth::StaticBearer { authorization }, None))
         }
-        _ => Ok(Auth::Plugin(compile_plugin(plugin, what)?)),
+        _ => Ok((Auth::Plugin(compile_plugin(plugin, what)?), None)),
     }
+}
+
+fn missing(reason: String) -> (Auth, Option<Arc<str>>) {
+    (Auth::None, Some(reason.into()))
 }
 
 /// Opens a secret sealed by the control plane with [`SEALED_INFO`] (same
@@ -1211,13 +1241,17 @@ mod tests {
             secret_ref: String::new(),
             secret_ciphertext: sealed.clone(),
         });
-        let error = Targets::compile(
+        // The server is degraded, the version is not refused.
+        let targets = Targets::compile(
             &snapshot(vec![std::mem::take(&mut server_cipher)], vec![]),
             Some("another-key-0123456789abcdef012345"),
         )
-        .unwrap_err();
-        assert!(error.reason.contains("does not open"));
-        assert!(!error.reason.contains("sk-auth-123"));
+        .unwrap();
+        let degraded = targets.server("s1").unwrap();
+        let reason = degraded.credential_missing.as_deref().unwrap();
+        assert!(reason.contains("does not open"));
+        assert!(!reason.contains("sk-auth-123"));
+        assert!(degraded.auth.authorization().is_none());
         // No key at all.
         let mut server_nokey = server_with(UpstreamAuth {
             plugin: Some(PluginRef {
@@ -1228,12 +1262,18 @@ mod tests {
             secret_ref: String::new(),
             secret_ciphertext: sealed,
         });
-        let error = Targets::compile(
+        let targets = Targets::compile(
             &snapshot(vec![std::mem::take(&mut server_nokey)], vec![]),
             None,
         )
-        .unwrap_err();
-        assert!(error.reason.contains("not set"));
+        .unwrap();
+        assert!(targets
+            .server("s1")
+            .unwrap()
+            .credential_missing
+            .as_deref()
+            .unwrap()
+            .contains("cannot be opened"));
         // From the environment, like Upstream.api_key_ref.
         std::env::set_var("LUMEWARP_TEST_MCP_AUTH_TOKEN", "env-token");
         let mut server_env = server_with(UpstreamAuth {
@@ -1260,7 +1300,8 @@ mod tests {
                 .as_bytes(),
             b"Bearer env-token"
         );
-        // A missing variable is INVALID_CONFIG, not a silent no-auth.
+        assert!(targets_ok_credential(&targets));
+        // A missing variable degrades the server (never a silent no-auth).
         let mut server_missing = server_with(UpstreamAuth {
             plugin: Some(PluginRef {
                 plugin: "static_bearer".into(),
@@ -1270,12 +1311,52 @@ mod tests {
             secret_ref: "LUMEWARP_TEST_MCP_AUTH_TOKEN_MISSING".into(),
             secret_ciphertext: Vec::new(),
         });
-        let error = Targets::compile(
+        let targets = Targets::compile(
             &snapshot(vec![std::mem::take(&mut server_missing)], vec![]),
             None,
         )
-        .unwrap_err();
-        assert!(error.reason.contains("is not set"));
+        .unwrap();
+        let degraded = targets.server("s1").unwrap();
+        let reason = degraded.credential_missing.as_deref().unwrap();
+        assert!(reason.contains("LUMEWARP_TEST_MCP_AUTH_TOKEN_MISSING"));
+        assert!(reason.contains("is not set"));
+        assert!(matches!(degraded.auth, Auth::None));
+    }
+
+    fn targets_ok_credential(targets: &Targets) -> bool {
+        targets.servers().all(|s| s.credential_missing.is_none())
+    }
+
+    #[test]
+    fn a_missing_a2a_secret_degrades_only_that_agent() {
+        let auth = |secret_ref: &str| {
+            Some(UpstreamAuth {
+                plugin: Some(PluginRef {
+                    plugin: "static_bearer".into(),
+                    params_json: String::new(),
+                    timeout_ms: 0,
+                }),
+                secret_ref: secret_ref.into(),
+                secret_ciphertext: Vec::new(),
+            })
+        };
+        std::env::set_var("LUMEWARP_TEST_A2A_PRESENT", "tok");
+        let snap = snapshot(
+            vec![],
+            vec![
+                pb::A2aAgent {
+                    auth: auth("LUMEWARP_TEST_A2A_ABSENT"),
+                    ..agent("bad", "https://y.test/rpc", "")
+                },
+                pb::A2aAgent {
+                    auth: auth("LUMEWARP_TEST_A2A_PRESENT"),
+                    ..agent("good", "https://y.test/rpc", "")
+                },
+            ],
+        );
+        let targets = Targets::compile(&snap, None).unwrap();
+        assert!(targets.agent("bad").unwrap().credential_missing.is_some());
+        assert!(targets.agent("good").unwrap().credential_missing.is_none());
     }
 
     #[test]

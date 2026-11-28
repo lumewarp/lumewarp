@@ -3,7 +3,11 @@
 
 use std::{
     collections::HashMap,
-    sync::{atomic::AtomicUsize, atomic::Ordering, Arc, Mutex},
+    sync::{
+        atomic::{AtomicU64, AtomicUsize, Ordering},
+        Arc, Mutex,
+    },
+    time::Duration,
 };
 
 use crate::{
@@ -65,6 +69,33 @@ impl EnvOptions {
 /// one deployment can set both.
 pub const PUBLIC_URL_ENV: &str = "LUMEWARP_GATEWAY_PUBLIC_URL";
 
+/// Longest gap between upstream response frames (env/flag; 0 disables).
+pub const STREAM_IDLE_TIMEOUT_ENV: &str = "LUMEWARP_STREAM_IDLE_TIMEOUT_MS";
+pub const DEFAULT_STREAM_IDLE_TIMEOUT_MS: u64 = 300_000;
+
+/// `LUMEWARP_STREAM_IDLE_TIMEOUT_MS`: a malformed value keeps the 300 s default,
+/// like the other environment settings.
+pub fn stream_idle_timeout_from_env() -> u64 {
+    match std::env::var(STREAM_IDLE_TIMEOUT_ENV) {
+        Ok(raw) => match parse_stream_idle_timeout(&raw) {
+            Ok(value) => value,
+            Err(_) => {
+                tracing::error!(
+                    env = STREAM_IDLE_TIMEOUT_ENV,
+                    value = %raw,
+                    "ignoring an invalid stream idle timeout"
+                );
+                DEFAULT_STREAM_IDLE_TIMEOUT_MS
+            }
+        },
+        Err(_) => DEFAULT_STREAM_IDLE_TIMEOUT_MS,
+    }
+}
+
+fn parse_stream_idle_timeout(raw: &str) -> Result<u64, std::num::ParseIntError> {
+    raw.trim().parse()
+}
+
 /// Normalizes `LUMEWARP_GATEWAY_PUBLIC_URL`: an absolute http(s) origin (and
 /// optional path prefix) without a query string or userinfo, trailing slashes
 /// stripped.
@@ -95,6 +126,8 @@ pub struct Runtime {
     pub metrics: Arc<Metrics>,
     pub inflight: InFlightRegistry,
     pub limiters: ratelimit::Registry,
+    /// Local budget guard: spend per budget scope since the snapshot's `budget_as_of`.
+    pub budget: crate::budget::Guard,
     /// Fixed at construction, before serving: `UsageSink::disabled()` in
     /// standalone mode, the `spawn_reporter` sink in control-plane mode.
     pub usage: UsageSink,
@@ -120,6 +153,10 @@ pub struct Runtime {
     /// Session-affinity overrides, process-lifetime so snapshot swaps keep
     /// a moved session where it is.
     pub affinity: affinity::Overrides,
+    /// Longest gap between upstream response frames before the body errors.
+    /// Atomic because a standalone YAML file is applied after construction when
+    /// the environment did not override it; 0 disables the deadline.
+    stream_idle_timeout_ms: AtomicU64,
 }
 
 impl Runtime {
@@ -144,13 +181,27 @@ impl Runtime {
     /// Control plane: `metrics` is the `Arc` given to `spawn_reporter`.
     #[cfg_attr(not(test), allow(dead_code))] // tests only; the process uses `with_usage_and_env`.
     pub fn with_usage(metrics: Arc<Metrics>, usage: UsageSink) -> Arc<Self> {
-        Self::with_usage_and_env(metrics, usage, EnvOptions::default())
+        Self::build(
+            metrics,
+            usage,
+            EnvOptions::default(),
+            DEFAULT_STREAM_IDLE_TIMEOUT_MS,
+        )
     }
 
     pub fn with_usage_and_env(
         metrics: Arc<Metrics>,
         usage: UsageSink,
         env: EnvOptions,
+    ) -> Arc<Self> {
+        Self::build(metrics, usage, env, stream_idle_timeout_from_env())
+    }
+
+    fn build(
+        metrics: Arc<Metrics>,
+        usage: UsageSink,
+        env: EnvOptions,
+        stream_idle_timeout_ms: u64,
     ) -> Arc<Self> {
         let mut handles: HashMap<String, HashMap<String, crate::metrics::PluginHandles>> =
             HashMap::new();
@@ -180,12 +231,27 @@ impl Runtime {
             metrics,
             inflight: InFlightRegistry::default(),
             limiters: ratelimit::Registry::new(),
+            budget: crate::budget::Guard::new(),
             usage,
             health: health::Registry::default(),
             retry_budget: health::RetryBudget::new(),
             balance: balance::Registry::default(),
             client: proxy::client(),
+            stream_idle_timeout_ms: AtomicU64::new(stream_idle_timeout_ms),
         })
+    }
+
+    /// The configured inter-frame deadline; `Duration::ZERO` disables it.
+    pub fn stream_idle_timeout(&self) -> Duration {
+        Duration::from_millis(self.stream_idle_timeout_ms.load(Ordering::Relaxed))
+    }
+
+    /// Applies `server.stream_idle_timeout_ms` from the standalone YAML; the
+    /// environment variable wins when it is set.
+    pub fn apply_stream_idle_timeout_setting(&self, ms: u64) {
+        if std::env::var_os(STREAM_IDLE_TIMEOUT_ENV).is_none() {
+            self.stream_idle_timeout_ms.store(ms, Ordering::Relaxed);
+        }
     }
 
     pub fn encode_metrics(&self) -> Result<String, std::fmt::Error> {
@@ -283,6 +349,21 @@ mod tests {
             "the control plane's variable is not the gateway's"
         );
         std::env::remove_var("LUMEWARP_PUBLIC_URL");
+    }
+
+    #[test]
+    fn stream_idle_timeout_defaults_and_validates_values() {
+        assert_eq!(
+            Runtime::new().stream_idle_timeout(),
+            Duration::from_millis(DEFAULT_STREAM_IDLE_TIMEOUT_MS)
+        );
+        assert_eq!(parse_stream_idle_timeout("200"), Ok(200));
+        assert_eq!(parse_stream_idle_timeout("0"), Ok(0));
+        assert!(parse_stream_idle_timeout("not-a-number").is_err());
+
+        let runtime = Runtime::new();
+        runtime.stream_idle_timeout_ms.store(150, Ordering::Relaxed);
+        assert_eq!(runtime.stream_idle_timeout(), Duration::from_millis(150));
     }
 
     #[test]

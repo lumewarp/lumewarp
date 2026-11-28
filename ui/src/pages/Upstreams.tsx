@@ -4,7 +4,7 @@ import { ActivityIcon } from "lucide-react";
 import { useState } from "react";
 
 import { api, type Upstream } from "../api";
-import { Badge, PageHeader } from "../components/Bits";
+import { Badge, CredentialMissingBadge, PageHeader } from "../components/Bits";
 import { ConfirmDialog } from "../components/Confirm";
 import { CreateButton, IconAction, RowActions } from "../components/RowActions";
 import { DataTable } from "../components/Table";
@@ -93,7 +93,13 @@ export function Upstreams() {
           },
           { key: "kind", header: "Kind", cell: (r) => <Badge tone="info">{KINDS.find((k) => k.value === r.kind)?.label ?? r.kind}</Badge> },
           { key: "url", header: "Base URL", cell: (r) => <code>{r.base_url}</code> },
-          { key: "health", header: "Health", cell: (r) => <HealthBadge health={r.health} probe={r.probe} /> },
+          { key: "health", header: "Health", cell: (r) => (
+              <span className="inline-flex flex-wrap items-center gap-1.5">
+                <HealthBadge health={r.health} probe={r.probe} />
+                <CredentialMissingBadge gateways={r.credential_missing_gateways} />
+              </span>
+            ),
+          },
           { key: "actions", header: "", cell: (r) => <RowActions extra={perms.isInstallationAdmin && <TestUpstreamAction upstream={r} />} canEdit={perms.isInstallationAdmin} canDelete={perms.isInstallationAdmin} onEdit={() => edit(r)} onDelete={() => setDeleting(r)} /> },
         ]}
       />

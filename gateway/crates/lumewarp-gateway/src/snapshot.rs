@@ -42,6 +42,9 @@ pub const SUPPORTED_CAPABILITIES: &[&str] = &[
     "a2a",
     // One-off ProbeRequest over the config stream (gateway-side Test now).
     "upstream_probe",
+    // Local budget guard (`budget.rs`); advertised only: the control plane does
+    // not require it, so an older gateway keeps getting BUDGET_EXCEEDED keys.
+    "budget_guard",
 ];
 
 /// A custom session header: lower-case `x-`, a non-empty lower-case/digit/hyphen
@@ -816,6 +819,7 @@ pub fn apply(base: &Snapshot, update: ConfigUpdate) -> Result<Snapshot, ApplyErr
             next.version = delta.version;
             next.created_at_unix_ms = delta.created_at_unix_ms;
             next.required_capabilities = delta.required_capabilities;
+            next.budget_as_of_unix_ms = delta.budget_as_of_unix_ms;
             Ok(next)
         }
     }
@@ -1148,7 +1152,10 @@ pub(crate) mod tests {
                         ..Default::default()
                     });
                 }
-                "strategy:least_in_flight" | "rotation_grace" | "upstream_probe" => continue,
+                "strategy:least_in_flight"
+                | "rotation_grace"
+                | "upstream_probe"
+                | "budget_guard" => continue,
                 strategy => {
                     r.strategy = strategy.strip_prefix("strategy:").unwrap().into();
                     s.required_capabilities.clear();
@@ -1488,9 +1495,11 @@ pub(crate) mod tests {
         ];
         d.remove_teams = vec!["t1".into()];
         d.required_capabilities = vec!["x".into()];
+        d.budget_as_of_unix_ms = 30;
         let next = apply_delta(d).unwrap();
         assert_eq!(next.version, 2);
         assert_eq!(next.created_at_unix_ms, 20);
+        assert_eq!(next.budget_as_of_unix_ms, 30);
         assert_eq!(next.required_capabilities, ["x"]);
         assert_eq!(next.zone, "zone-a");
         let names = |v: Vec<&str>| v.into_iter().map(String::from).collect::<Vec<_>>();

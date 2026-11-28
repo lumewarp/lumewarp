@@ -179,6 +179,10 @@ class Settings(BaseSettings):
     config_versions_retained: int = 50
     # Usage ingestion keeps every key/request id IN-list under asyncpg's 32767-parameter cap.
     max_usage_batch_events: int = Field(default=10_000, ge=1, le=10_000)
+    # Days of `usage_events` partitions to keep: the current UTC day plus this many previous
+    # days are kept; whole older daily partitions are dropped by the partition maintenance
+    # loop. 0 keeps every day. `usage_rollup` is never dropped.
+    usage_retention_days: int = Field(default=0, ge=0)
 
     # Run the gRPC server and background loops in `serve`. Tests turn it off.
     background_enabled: bool = True

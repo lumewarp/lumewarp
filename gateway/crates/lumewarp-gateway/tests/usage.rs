@@ -299,6 +299,7 @@ fn snapshot(upstream: SocketAddr) -> Snapshot {
         mcp_servers: vec![],
         a2a_agents: vec![],
         version: 7,
+        budget_as_of_unix_ms: 0,
         upstreams: vec![
             config("u", upstream, StreamUsageMode::Unspecified),
             config("passthrough", upstream, StreamUsageMode::Passthrough),

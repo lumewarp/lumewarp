@@ -1,6 +1,8 @@
 use std::{
     borrow::Cow,
     error::Error,
+    fmt,
+    future::Future,
     ops::Range,
     pin::Pin,
     sync::Arc,
@@ -26,6 +28,7 @@ use lumewarp_proto::{
 };
 use serde::Deserialize;
 use serde_json::value::RawValue;
+use tokio::time::Sleep;
 use tracing::Instrument;
 
 use crate::{
@@ -489,6 +492,31 @@ pub async fn forward(
             fields.is_some().then(|| body_session_id(&body)).flatten()
         })
     });
+    // The control plane's remaining budget minus what this gateway spent
+    // since: holds while the control plane is unreachable (`budget.rs`).
+    if let Caller::Key(key) = &caller {
+        if let Some(scope) = crate::budget::exceeded(&key.budget) {
+            let handles = routing_table.rejected_model(&caller, &model, endpoint);
+            observation.routed(handles.clone(), stream);
+            observation
+                .span
+                .record("lumewarp.budget_scope_kind", scope.kind());
+            routing_table.runtime.metrics.budget_rejected(scope.kind());
+            let err = auth::AuthError::InsufficientQuota;
+            report_rejection(
+                routing_table,
+                &caller,
+                request,
+                handles,
+                &model,
+                endpoint,
+                stream,
+                err.status(),
+                err.code(),
+            );
+            return err.into();
+        }
+    }
     let permit = match routing_table.runtime.limiters.admit(&caller) {
         Ok(permit) => permit,
         Err(limited) => {
@@ -528,6 +556,19 @@ pub async fn forward(
     else {
         let handles = routing_table.rejected_model(&caller, &model, endpoint);
         observation.routed(handles.clone(), stream);
+        // Only on this failure path: no candidate was left, and the reason is
+        // a missing credential on every one of them, not a recovery trial.
+        let (code, message) = if router.credential_blocked() {
+            (
+                "upstream_credential_missing",
+                "The upstream credential of this model is not available on this gateway",
+            )
+        } else {
+            (
+                "upstream_unavailable",
+                "Upstream recovery trial already in progress",
+            )
+        };
         report_rejection(
             routing_table,
             &caller,
@@ -537,13 +578,9 @@ pub async fn forward(
             endpoint,
             stream,
             StatusCode::SERVICE_UNAVAILABLE,
-            "upstream_unavailable",
+            code,
         );
-        return error::json(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "upstream_unavailable",
-            "Upstream recovery trial already in progress",
-        );
+        return error::json(StatusCode::SERVICE_UNAVAILABLE, code, message);
     };
     if let Some(counter) = initial_fallback {
         counter.inc();
@@ -607,7 +644,7 @@ pub async fn forward(
     let mut used_fallback = initial_fallback.is_some();
     let mut current_fallback = initial_fallback;
     let mut attempt = 0usize;
-    let (response, fallback_response, inject) = loop {
+    let (response, fallback_response, inject, attempt_span) = loop {
         attempt += 1;
         pending.attempts(attempt as u32);
         tried[attempt - 1] = guard.model.label;
@@ -897,7 +934,7 @@ pub async fn forward(
             }
         }
         if let Some(response) = response {
-            break (response, used_fallback, inject);
+            break (response, used_fallback, inject, span);
         }
         match last_response.take() {
             Some((response, fallback, inject, kept)) => {
@@ -910,7 +947,7 @@ pub async fn forward(
                 capture.model = Some(guard.model.clone());
                 capture.fallback = fallback;
                 pending = PendingCapture::new(capture);
-                break (response, fallback, inject);
+                break (response, fallback, inject, span);
             }
             None => {
                 let mut capture = pending.take();
@@ -980,7 +1017,11 @@ pub async fn forward(
     // The meter reads the upstream's bytes, before the rewrite; forwarded bytes
     // go through the SSE filter first, which only ever drops whole events.
     let body = MeteredBody {
-        body,
+        body: IdleBody::new(
+            body,
+            routing_table.runtime.stream_idle_timeout(),
+            attempt_span,
+        ),
         guard: Some(guard),
         permit: Some(permit),
         meter,
@@ -1265,11 +1306,115 @@ impl Meter {
     }
 }
 
+/// Response extension carrying the process-wide stream idle deadline to the MCP
+/// relay, which builds its body without a `Runtime` borrow.
+#[derive(Clone, Copy, Debug)]
+pub struct StreamIdleTimeout(pub Duration);
+
+/// The body error a [`IdleBody`] or [`MeteredBody`] returns on expiry.
+#[derive(Debug)]
+pub struct StreamIdleTimeoutError;
+
+impl fmt::Display for StreamIdleTimeoutError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("upstream stream idle timeout")
+    }
+}
+
+impl Error for StreamIdleTimeoutError {}
+
+/// Bounds the gap between upstream frames. The timer exists only when enabled
+/// and is reset on every frame; a timeout yields one error frame, then EOF.
+pub struct IdleBody<B> {
+    inner: B,
+    timeout: Duration,
+    deadline: Option<Pin<Box<Sleep>>>,
+    span: tracing::Span,
+    timed_out: bool,
+}
+
+impl<B> IdleBody<B> {
+    pub fn new(inner: B, timeout: Duration, span: tracing::Span) -> Self {
+        Self {
+            inner,
+            timeout,
+            deadline: (!timeout.is_zero()).then(|| Box::pin(tokio::time::sleep(timeout))),
+            span,
+            timed_out: false,
+        }
+    }
+
+    fn reset(&mut self) {
+        if let Some(deadline) = self.deadline.as_mut() {
+            deadline
+                .as_mut()
+                .reset(tokio::time::Instant::now() + self.timeout);
+        }
+    }
+
+    fn expire(&mut self) -> BoxError {
+        self.timed_out = true;
+        tracing::warn!(
+            parent: &self.span,
+            error_code = "stream_idle_timeout",
+            "upstream stream idle timeout"
+        );
+        Box::new(StreamIdleTimeoutError)
+    }
+}
+
+impl<B> Body for IdleBody<B>
+where
+    B: Body<Data = Bytes> + Unpin,
+    B::Error: Into<BoxError>,
+{
+    type Data = Bytes;
+    type Error = BoxError;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
+        if self.timed_out {
+            return Poll::Ready(None);
+        }
+        match Pin::new(&mut self.inner).poll_frame(cx) {
+            Poll::Pending => {
+                if let Some(deadline) = self.deadline.as_mut() {
+                    if deadline.as_mut().poll(cx).is_ready() {
+                        let error = self.expire();
+                        return Poll::Ready(Some(Err(error)));
+                    }
+                }
+                Poll::Pending
+            }
+            Poll::Ready(Some(Ok(frame))) => {
+                self.reset();
+                Poll::Ready(Some(Ok(frame)))
+            }
+            Poll::Ready(Some(Err(error))) => Poll::Ready(Some(Err(error.into()))),
+            Poll::Ready(None) => Poll::Ready(None),
+        }
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.timed_out || self.inner.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.inner.size_hint()
+    }
+}
+
 /// Upstream response body: meters usage while forwarding, holds the
 /// model reservation and rate-limit permit until EOF / error / drop,
 /// and finalizes the usage capture exactly once when dropped.
-struct MeteredBody {
-    body: Incoming,
+struct MeteredBody<B>
+where
+    B: Body<Data = Bytes> + Unpin,
+    B::Error: Into<BoxError>,
+{
+    body: IdleBody<B>,
     guard: Option<InFlight>,
     permit: Option<Permit>,
     meter: Meter,
@@ -1283,7 +1428,11 @@ struct MeteredBody {
     first_frame: Option<Instant>,
 }
 
-impl MeteredBody {
+impl<B> MeteredBody<B>
+where
+    B: Body<Data = Bytes> + Unpin,
+    B::Error: Into<BoxError>,
+{
     fn release(&mut self) -> Option<InFlight> {
         self.permit.take();
         self.guard.take()
@@ -1352,13 +1501,21 @@ impl MeteredBody {
     }
 }
 
-impl Drop for MeteredBody {
+impl<B> Drop for MeteredBody<B>
+where
+    B: Body<Data = Bytes> + Unpin,
+    B::Error: Into<BoxError>,
+{
     fn drop(&mut self) {
         self.finalize();
     }
 }
 
-impl Body for MeteredBody {
+impl<B> Body for MeteredBody<B>
+where
+    B: Body<Data = Bytes> + Unpin,
+    B::Error: Into<BoxError>,
+{
     type Data = Bytes;
     type Error = BoxError;
 
@@ -1386,10 +1543,19 @@ impl Body for MeteredBody {
                 }
                 Poll::Ready(Some(Err(err))) => {
                     this.end = Some(RequestOutcome::UpstreamError);
+                    if err.is::<StreamIdleTimeoutError>() {
+                        if let Some(capture) = this.capture.as_mut() {
+                            capture.error_code = "stream_idle_timeout";
+                        }
+                    }
                     if let Some(guard) = this.release() {
                         guard.metrics.upstream_error(UpstreamError::Stream);
+                    } else if let Some(capture) = &this.capture {
+                        // A body built without an in-flight guard (unit tests): the
+                        // per-request handles are the same series the guard carries.
+                        capture.handles.upstream_error(UpstreamError::Stream);
                     }
-                    return Poll::Ready(Some(Err(Box::new(err))));
+                    return Poll::Ready(Some(Err(err)));
                 }
                 Poll::Ready(Some(Ok(frame))) => match frame.into_data() {
                     Ok(data) => {
@@ -1460,6 +1626,87 @@ impl Body for MeteredBody {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::metrics::Metrics;
+    use crate::runtime::Runtime;
+    use crate::usage::UsageSink;
+
+    /// One data frame, then silence: the shape of a stuck upstream SSE stream.
+    struct Stalling {
+        first: bool,
+    }
+    impl Body for Stalling {
+        type Data = Bytes;
+        type Error = std::io::Error;
+        fn poll_frame(
+            mut self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+        ) -> Poll<Option<Result<Frame<Bytes>, std::io::Error>>> {
+            if self.first {
+                self.first = false;
+                Poll::Ready(Some(Ok(Frame::data(Bytes::from_static(b"first")))))
+            } else {
+                Poll::Pending
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn idle_timeout_ends_the_body_and_records_usage() {
+        let (sink, mut events) = UsageSink::for_test();
+        let runtime = Runtime::with_usage(Arc::new(Metrics::new()), sink);
+        let endpoint = crate::endpoint::endpoint_index("/v1/chat/completions");
+        let handles = runtime.metrics.handles("public", "d", endpoint, "");
+        let capture = UsageCapture {
+            runtime: runtime.clone(),
+            caller: Caller::Anonymous,
+            request: RequestCtx::new(Instant::now()),
+            handles,
+            requested: "public".into(),
+            alias: None,
+            router: None,
+            model: None,
+            fallback: false,
+            attempts: 1,
+            config_version: 1,
+            endpoint,
+            stream: true,
+            status: 200,
+            error_code: "",
+            ttft_ms: 0,
+        };
+        let mut body = MeteredBody {
+            body: IdleBody::new(
+                Stalling { first: true },
+                Duration::from_millis(20),
+                tracing::Span::none(),
+            ),
+            guard: None,
+            permit: None,
+            meter: Meter::Off,
+            capture: Some(capture),
+            end: None,
+            held: None,
+            first_frame: None,
+        };
+
+        assert_eq!(
+            body.frame().await.unwrap().unwrap().into_data().unwrap(),
+            Bytes::from_static(b"first")
+        );
+        let error = body.frame().await.unwrap().unwrap_err();
+        assert!(error.is::<StreamIdleTimeoutError>());
+        drop(body);
+
+        let event = events.recv().await.expect("usage event");
+        assert_eq!(event.error_code, "stream_idle_timeout");
+        assert_eq!(event.outcome, RequestOutcome::UpstreamError as i32);
+        assert_eq!(event.usage_state, UsageState::Missing as i32);
+        let metrics = runtime.encode_metrics().unwrap();
+        assert!(
+            metrics.contains("lumewarp_upstream_errors_total{model=\"d\",kind=\"stream\"} 1"),
+            "{metrics}"
+        );
+    }
 
     #[test]
     fn rewrite_preserves_order_and_nested_fields() {

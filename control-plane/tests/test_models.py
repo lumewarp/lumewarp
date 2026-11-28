@@ -81,7 +81,7 @@ async def test_usage_events_dedupe_on_request_id(session: AsyncSession) -> None:
     stmt = (
         insert(UsageEvent)
         .values(**_event(rid, ids))
-        .on_conflict_do_nothing(index_elements=["request_id"])
+        .on_conflict_do_nothing(index_elements=["request_id", "ts"])
         .returning(UsageEvent.id)
     )
     assert (await session.execute(stmt)).scalar_one_or_none() is not None

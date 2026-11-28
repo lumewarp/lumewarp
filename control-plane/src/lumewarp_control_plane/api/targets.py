@@ -24,6 +24,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from lumewarp_control_plane import audit, sealing
+from lumewarp_control_plane.api import gateway_warnings
 from lumewarp_control_plane.api.common import (
     LimitDep,
     MetricsDep,
@@ -240,6 +241,7 @@ def _definition_page_cursor(cursor: str | None) -> uuid.UUID | None:
 async def _mcp_servers_out(session: AsyncSession, rows: Sequence[McpServer]) -> list[McpServerOut]:
     registries = {zone: await load_plugins(session, zone) for zone in {r.zone for r in rows}}
     counts = await _definition_counts(session, [row.id for row in rows])
+    warnings = await gateway_warnings.by_zone(session, {row.zone for row in rows})
     problems = {
         row.id: _target_problems(
             registries[row.zone], PluginKind.UPSTREAM_AUTH, row.auth_plugin, row.auth_params or {}
@@ -260,6 +262,9 @@ async def _mcp_servers_out(session: AsyncSession, rows: Sequence[McpServer]) -> 
             definitions=counts[row.id],
             config_invalid=bool(problems[row.id]),
             config_problems=problems[row.id],
+            credential_missing_gateways=gateway_warnings.credential_missing(
+                warnings, row.zone, "mcp", row.name
+            ),
             created_at=row.created_at,
             updated_at=row.updated_at,
         )
@@ -791,6 +796,7 @@ async def discover_mcp_server(
 
 async def _agents_out(session: AsyncSession, rows: Sequence[A2aAgent]) -> list[A2aAgentOut]:
     registries = {zone: await load_plugins(session, zone) for zone in {r.zone for r in rows}}
+    warnings = await gateway_warnings.by_zone(session, {row.zone for row in rows})
     out: list[A2aAgentOut] = []
     for row in rows:
         registry = registries[row.zone]
@@ -824,6 +830,9 @@ async def _agents_out(session: AsyncSession, rows: Sequence[A2aAgent]) -> list[A
                 last_card_at=row.last_card_at,
                 config_invalid=bool(problems),
                 config_problems=problems,
+                credential_missing_gateways=gateway_warnings.credential_missing(
+                    warnings, row.zone, "a2a", row.name
+                ),
                 created_at=row.created_at,
                 updated_at=row.updated_at,
             )

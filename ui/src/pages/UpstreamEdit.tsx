@@ -3,7 +3,7 @@ import { useNavigate, useParams } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 
 import { api, ApiError, type Schemas, type Upstream, type UpstreamTest } from "../api";
-import { Badge } from "../components/Bits";
+import { Badge, CredentialMissingBadge } from "../components/Bits";
 import { EditPage, Section } from "../components/EditPage";
 import { CheckField, NumberField, required, SelectField, TextField, useForm } from "../components/Form";
 import { PluginRefFields } from "../components/PluginRefFields";
@@ -252,6 +252,7 @@ function UpstreamForm({ existing, zone, zoneLabel }: { existing?: Upstream; zone
       actions={
         <>
           {existing && <HealthBadge health={existing.health} probe={existing.probe} />}
+          {existing && <CredentialMissingBadge gateways={existing.credential_missing_gateways} />}
           {test.button}
           {test.hint && <HelpTip label="Test now" text={test.hint} />}
         </>
@@ -297,7 +298,15 @@ function UpstreamForm({ existing, zone, zoneLabel }: { existing?: Upstream; zone
           />
         )}
         {v.key_source === "env" && (
-          <TextField label="Variable name" value={v.api_key_ref} onChange={(x) => form.set("api_key_ref", x)} error={form.errors.api_key_ref} placeholder="OPENAI_API_KEY" hint="Every gateway must have it set." />
+          <TextField
+            label="Variable name"
+            value={v.api_key_ref}
+            onChange={(x) => form.set("api_key_ref", x)}
+            error={form.errors.api_key_ref}
+            placeholder="OPENAI_API_KEY"
+            hint="Every gateway must have it set."
+            note={existing?.credential_env_visible === false && existing.api_key_ref === v.api_key_ref.trim() ? "No connected gateway in this zone sees this environment variable." : undefined}
+          />
         )}
         {v.key_source === "plugin" && (
           <>
