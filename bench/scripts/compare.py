@@ -6,8 +6,9 @@
 
 Each group is a set of run directories produced by `run.sh` (one directory per
 A/B repetition). The tool loads `results.json` and `meta.json`, refuses to
-compare when the machine fingerprint, any CPU set or the profile differs
-(`--force` overrides with a warning), and prints a markdown table with the
+compare when the machine fingerprint, any CPU set, the profile or the runtime
+(`config.runtime`, host or container; a schema-2 meta without it counts as
+host) differs (`--force` overrides with a warning), and prints a markdown table with the
 median and min-max range per scenario for the gateway overhead p50/p99, RPS,
 CPU, memory and the extra `sse50k`/`soak` fields. Delta is B - A; Delta% is B
 vs A. A p99 delta is marked as a regression only when it is above +10 % and
@@ -133,6 +134,12 @@ def _profile(run: dict[str, Any]) -> str | None:
     return run["meta"].get("profile")
 
 
+def _runtime(run: dict[str, Any]) -> str:
+    """`config.runtime` (schema 3); schema-2 meta predates it and ran on the host."""
+    config = run["meta"].get("config") or {}
+    return str(config.get("runtime") or "host")
+
+
 def _cpusets(run: dict[str, Any]) -> dict[str, Any]:
     """Machine cpuset layout plus the per-gateway sets recorded for the run."""
     machine = dict(_machine(run).get("cpusets") or {})
@@ -161,6 +168,7 @@ def check_compatibility(
     fingerprints = sorted({str(_fingerprint(run)) for run in runs})
     profiles = sorted({str(_profile(run)) for run in runs})
     cpusets = sorted({_canonical(_cpusets(run)) for run in runs})
+    runtimes = sorted({_runtime(run) for run in runs})
     errors: list[str] = []
     if len(fingerprints) > 1:
         errors.append(f"machine_fingerprint differs: {', '.join(fingerprints)}")
@@ -168,6 +176,8 @@ def check_compatibility(
         errors.append(f"profile differs: {', '.join(profiles)}")
     if len(cpusets) > 1:
         errors.append("cpusets differ: " + " | ".join(cpusets))
+    if len(runtimes) > 1:
+        errors.append(f"runtime differs: {', '.join(runtimes)}")
     warnings: list[str] = []
     for key in (
         "mock_latency_ms",
@@ -190,6 +200,7 @@ def check_compatibility(
         "fingerprints": fingerprints,
         "profiles": profiles,
         "cpusets": [json.loads(item) for item in cpusets],
+        "runtimes": runtimes,
         "warnings": warnings,
         "forced": bool(errors and force),
     }
@@ -203,6 +214,7 @@ def _group_facts(runs: list[dict[str, Any]]) -> dict[str, Any]:
         "fingerprint": _fingerprint(runs[0]) if runs else None,
         "profile": _profile(runs[0]) if runs else None,
         "cpusets": _cpusets(runs[0]) if runs else {},
+        "runtime": _runtime(runs[0]) if runs else None,
     }
 
 
@@ -526,6 +538,7 @@ def render_markdown(comparison: dict[str, Any], compatibility: dict[str, Any]) -
     lines.append(f"- A: {a_label or 'group A'} ({len(a['runs'])} run(s))")
     lines.append(f"- B: {b_label or 'group B'} ({len(b['runs'])} run(s))")
     lines.append(f"- profile: {a.get('profile')} / {b.get('profile')}")
+    lines.append(f"- runtime: {a.get('runtime')} / {b.get('runtime')}")
     lines.append(
         f"- machine fingerprint: {a.get('fingerprint')} / {b.get('fingerprint')}"
     )
@@ -580,6 +593,8 @@ def _write_run(
     profile: str = "quick",
     p99: float = 1.0,
     rps: float = 1000.0,
+    schema_version: int = 3,
+    runtime: str | None = "host",
 ) -> dict[str, Any]:
     cpusets = cpusets or {
         "mode": "on",
@@ -590,7 +605,7 @@ def _write_run(
     }
     root.mkdir(parents=True, exist_ok=True)
     meta = {
-        "schema_version": 2,
+        "schema_version": schema_version,
         "run_id": root.name,
         "profile": profile,
         "auth": "off",
@@ -603,6 +618,8 @@ def _write_run(
         },
         "config": {"mock_latency_ms": 50, "rates": [1000], "duration_secs": 15, "repetitions": 1},
     }
+    if runtime is not None:
+        meta["config"]["runtime"] = runtime
     results = {
         "nonstream": {
             "1000": {
@@ -750,6 +767,7 @@ def _selftest() -> int:
                 },
             ),
             ("profile", {"profile": "full"}),
+            ("runtime", {"runtime": "container"}),
         ):
             other = _write_run(root / f"bad-{label}", p99=1.2, **kwargs)
             try:
@@ -761,6 +779,13 @@ def _selftest() -> int:
             forced = check_compatibility([a], [other], force=True)
             check(forced["forced"] is True, f"{label} force flag")
             check(any("forced" in w for w in forced["warnings"]), f"{label} force warning")
+
+        # A schema-2 meta without config.runtime counts as host.
+        legacy = _write_run(root / "schema2", p99=1.2, schema_version=2, runtime=None)
+        check(
+            check_compatibility([a], [legacy])["runtimes"] == ["host"],
+            "schema 2 meta counts as host runtime",
+        )
 
         # A configuration difference is a warning, not a refusal.
         run = _write_run(root / "config-diff", p99=1.2)
@@ -795,7 +820,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--force",
         action="store_true",
-        help="compare despite a mismatched fingerprint, cpuset or profile (warning only)",
+        help="compare despite a mismatched fingerprint, cpuset, profile or runtime (warning only)",
     )
     parser.add_argument("--json", action="store_true", help="print the comparison as JSON")
     parser.add_argument("--selftest", action="store_true", help="run the synthetic self-test")

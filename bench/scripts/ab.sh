@@ -49,6 +49,8 @@ Environment:
   LITELLM_PORT=4101     unused with BENCH_LITELLM=0
   BENCH_LITELLM=0       set to 1 to start LiteLLM too (still nodb by default)
   BENCH_LITELLM_MODE=nodb
+  BENCH_RUNTIME=host    the only supported runtime: ab.sh compares host
+                        binaries; container A/B (two image pairs) is deferred
 
 The gateway binaries are built with `cargo build --release` from each ref; the
 bench configs, mock and run.sh come from this checkout. The comparison uses
@@ -60,6 +62,11 @@ EOF
 if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
   usage
   exit 0
+fi
+# Comparing two refs as images would need two gateway/control-plane image
+# pairs per run; only the host runtime is supported.
+if [[ "${BENCH_RUNTIME:-host}" != "host" ]]; then
+  die "BENCH_RUNTIME=${BENCH_RUNTIME} is not supported by ab.sh (it A/Bs host binaries built from each ref); unset BENCH_RUNTIME or set it to host"
 fi
 if (($# < 2)); then
   usage >&2

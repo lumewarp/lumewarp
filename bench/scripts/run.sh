@@ -12,6 +12,11 @@
 # separate from both databases. --p50 is the low-load p50 profile; --soak is
 # the fixed-rate memory/fd soak.
 #
+# BENCH_RUNTIME=container runs Lumewarp (standalone gateway, or the control
+# plane and gateway through cp_harness.py) and nodb LiteLLM from Docker images
+# instead of host processes; container targets are sampled from their cgroup
+# (cgroup_sampler.py, memory = anon). Host and container runs are not compared.
+#
 # Overhead = latency through a gateway - latency direct to the mock upstream at
 # the same offered load. Saturation is recorded and flagged, never fatal.
 #
@@ -51,12 +56,31 @@ Usage: bench/scripts/run.sh [--quick|--full|--p50|--soak|--sse50k] [--no-build] 
               SSE50K_CONCURRENCY (50000), linear ramp SSE50K_RAMP_SECS (120)
               and hold SSE50K_HOLD_SECS (600) over four mock listeners and
               four client source IPs; reports peak PSS, fds, TTFT and errors
-  --no-build  do not run `cargo build --release` for mock/gateway
+  --no-build  do not run `cargo build --release` for mock/gateway, and in
+              BENCH_RUNTIME=container do not build the Lumewarp images (the
+              lumewarp-bench/* tags for this commit must already exist)
 
 Each scenario is repeated REPEAT times (1 for --quick, 3 for --full and
 --p50), with the per-repetition target order rotated; results report medians.
 
 Environment overrides (defaults):
+  BENCH_RUNTIME=host          host: Lumewarp is the host binary (LUMEWARP_BIN),
+                              sampled from /proc (PSS); nodb LiteLLM runs with uvx.
+                              container: Lumewarp runs from the gateway image
+                              (standalone) or the gateway + control-plane images
+                              (quickstart, via cp_harness.py), nodb LiteLLM runs
+                              LITELLM_IMAGE without a database, and every
+                              container target is sampled from its cgroup
+                              (memory = anon, no fd count). ab.sh refuses it.
+  LUMEWARP_GATEWAY_IMAGE      container runtime: gateway image (pulled if
+                              missing); unset builds gateway/Dockerfile from the
+                              tree as lumewarp-bench/gateway:<short sha>[-dirty-<hash>]
+  LUMEWARP_CP_IMAGE           container runtime: control-plane image (pulled if
+                              missing); unset builds control-plane/Dockerfile as
+                              lumewarp-bench/control-plane:<short sha>[-dirty-<hash>]
+  LUMEWARP_IMAGE_VERSION      shorthand for both: ghcr.io/lumewarp/lumewarp-gateway:<v>
+                              and ghcr.io/lumewarp/lumewarp-control-plane:<v>
+                              (an explicit *_IMAGE still wins)
   MOCK_PORT=9000              Lumewarp-facing mock upstream port
   LUMEWARP_PORT=4000          Lumewarp listen port
   LITELLM_PORT=4001           LiteLLM listen port
@@ -87,13 +111,15 @@ Environment overrides (defaults):
                               postgres:16, virtual key and spend logs, with the
                               Lumewarp target in control-plane mode (real key,
                               usage reporting) via bench/scripts/cp_harness.py
-                              nodb: the old uvx litellm[proxy] without a DB and
-                              standalone Lumewarp. Defaults to nodb when LiteLLM
+                              nodb: the old uvx litellm[proxy] without a DB (in
+                              BENCH_RUNTIME=container: LITELLM_IMAGE without a
+                              DB) and standalone Lumewarp. Defaults to nodb when LiteLLM
                               is not run (BENCH_LITELLM=0, --p50, --soak, --sse50k)
                               or BENCH_POLICY=cheapest-first; set quickstart
                               explicitly to measure the CP instead.
   LITELLM_IMAGE=docker.litellm.ai/berriai/litellm:v$LITELLM_VERSION
-                              image used by quickstart mode (pulled if missing)
+                              image used by quickstart mode, and by nodb mode in
+                              BENCH_RUNTIME=container (pulled if missing)
   LITELLM_PG_IMAGE=postgres:16  throwaway database image for quickstart mode
   LITELLM_PG_PORT=<free port> host port of that throwaway Postgres (picked at
                               startup; override to pin it)
@@ -149,7 +175,8 @@ Environment overrides (defaults):
                               their TTFT is the reported steady TTFT (0 disables)
   SSE50K_SOURCE_IPS="127.0.0.2 127.0.0.3 127.0.0.4 127.0.0.5"
                               client source addresses (each gets one client)
-  MOCK_BIN / SSE_BENCH_BIN / LUMEWARP_BIN   override binary paths
+  MOCK_BIN / SSE_BENCH_BIN / LUMEWARP_BIN   override binary paths (LUMEWARP_BIN
+                              is not used in BENCH_RUNTIME=container)
 EOF
 }
 
@@ -241,6 +268,23 @@ BENCH_SOAK_MAX_SLOPE_MB_H="${BENCH_SOAK_MAX_SLOPE_MB_H:-5}"
 HEALTH_TIMEOUT_SECS="${HEALTH_TIMEOUT_SECS:-180}"
 SETTLE_SECS="${SETTLE_SECS:-10}"
 RESULTS_DIR="${RESULTS_DIR:-$BENCH_DIR/results}"
+BENCH_RUNTIME="${BENCH_RUNTIME:-host}"
+case "$BENCH_RUNTIME" in
+  host | container) ;;
+  *) die "BENCH_RUNTIME must be host or container (got: $BENCH_RUNTIME)" ;;
+esac
+LUMEWARP_IMAGE_VERSION="${LUMEWARP_IMAGE_VERSION:-}"
+LUMEWARP_GATEWAY_IMAGE="${LUMEWARP_GATEWAY_IMAGE:-}"
+LUMEWARP_CP_IMAGE="${LUMEWARP_CP_IMAGE:-}"
+if [[ -n "$LUMEWARP_IMAGE_VERSION" ]]; then
+  LUMEWARP_GATEWAY_IMAGE="${LUMEWARP_GATEWAY_IMAGE:-ghcr.io/lumewarp/lumewarp-gateway:$LUMEWARP_IMAGE_VERSION}"
+  LUMEWARP_CP_IMAGE="${LUMEWARP_CP_IMAGE:-ghcr.io/lumewarp/lumewarp-control-plane:$LUMEWARP_IMAGE_VERSION}"
+fi
+LUMEWARP_GATEWAY_IMAGE_DIGEST=""
+LUMEWARP_CP_IMAGE_DIGEST=""
+# Raised for every gateway container (Lumewarp and LiteLLM nodb); --sse50k needs
+# two fds per held stream inside the gateway.
+CONTAINER_NOFILE=1048576
 
 MOCK_BIN="${MOCK_BIN:-$BENCH_DIR/mock-upstream/target/release/mock-upstream}"
 SSE_BENCH_BIN="${SSE_BENCH_BIN:-$BENCH_DIR/mock-upstream/target/release/sse-bench}"
@@ -679,18 +723,30 @@ pinned() {
 # Tooling and build
 # --------------------------------------------------------------------------- #
 
-for tool in oha curl python3 uvx nproc; do
+REQUIRED_TOOLS=(oha curl python3 nproc)
+if [[ "$BENCH_RUNTIME" == "host" ]]; then
+  # nodb LiteLLM runs from uvx on the host; in the container runtime it is the image.
+  REQUIRED_TOOLS+=(uvx)
+else
+  REQUIRED_TOOLS+=(docker)
+fi
+for tool in "${REQUIRED_TOOLS[@]}"; do
   command -v "$tool" >/dev/null 2>&1 || die "missing required tool: $tool"
 done
 if (( BUILD )); then
   command -v cargo >/dev/null 2>&1 || die "missing required tool: cargo (or pass --no-build)"
 fi
+if [[ "$BENCH_RUNTIME" == "container" ]]; then
+  docker info >/dev/null 2>&1 || die "the docker daemon is not reachable (needed for BENCH_RUNTIME=container)"
+fi
 
 if (( BUILD )); then
   log "building mock-upstream + sse-bench (release)"
   (cd "$BENCH_DIR/mock-upstream" && cargo build --release)
-  log "building lumewarp (release)"
-  (cd "$REPO_ROOT/gateway" && cargo build --release)
+  if [[ "$BENCH_RUNTIME" == "host" ]]; then
+    log "building lumewarp (release)"
+    (cd "$REPO_ROOT/gateway" && cargo build --release)
+  fi
 fi
 if [[ "$BENCH_POLICY" == "cheapest-first" ]]; then
   if (( BUILD )); then
@@ -703,7 +759,9 @@ fi
 
 [[ -x "$MOCK_BIN" ]] || die "mock-upstream binary not found: $MOCK_BIN"
 [[ -x "$SSE_BENCH_BIN" ]] || die "sse-bench binary not found: $SSE_BENCH_BIN"
-[[ -x "$LUMEWARP_BIN" ]] || die "lumewarp binary not found: $LUMEWARP_BIN"
+if [[ "$BENCH_RUNTIME" == "host" ]]; then
+  [[ -x "$LUMEWARP_BIN" ]] || die "lumewarp binary not found: $LUMEWARP_BIN"
+fi
 
 # --------------------------------------------------------------------------- #
 # Client auth (BENCH_AUTH=1)
@@ -754,7 +812,7 @@ mkdir -p "$RUN_DIR/logs" "$RUN_DIR/configs" "$RUN_DIR/nonstream" "$RUN_DIR/strea
 : > "$RUN_DIR/scenarios.jsonl"
 
 log "run directory: $RUN_DIR"
-log "profile: $PROFILE, auth: $AUTH_MODE, rewrite: $BENCH_REWRITE, embeddings bytes: $BENCH_EMBED_BYTES, litellm: $BENCH_LITELLM, lumewarp mode: $LUMEWARP_MODE, litellm mode: $BENCH_LITELLM_MODE, policy: $BENCH_POLICY, repetitions: $REPEAT"
+log "profile: $PROFILE, runtime: $BENCH_RUNTIME, auth: $AUTH_MODE, rewrite: $BENCH_REWRITE, embeddings bytes: $BENCH_EMBED_BYTES, litellm: $BENCH_LITELLM, lumewarp mode: $LUMEWARP_MODE, litellm mode: $BENCH_LITELLM_MODE, policy: $BENCH_POLICY, repetitions: $REPEAT"
 
 # --------------------------------------------------------------------------- #
 # Cleanup
@@ -769,6 +827,8 @@ LITELLM_PG_CONTAINER=""
 LITELLM_IS_CONTAINER=0
 LITELLM_SAMPLER_WARNED=0
 LITELLM_LOG_PID=""
+LUMEWARP_CONTAINER=""
+LUMEWARP_PID=""
 LITELLM_IMAGE_DIGEST=""
 LITELLM_SPEND_LOGS=""
 LUMEWARP_USAGE_EVENTS=""
@@ -781,7 +841,7 @@ cleanup() {
     kill_tree "$LOAD_PID" TERM
   fi
   if [[ -n "$SAMPLER_PID" ]] && kill -0 "$SAMPLER_PID" 2>/dev/null; then
-    kill -TERM "$SAMPLER_PID" 2>/dev/null || true
+    kill_tree "$SAMPLER_PID" TERM
     wait "$SAMPLER_PID" 2>/dev/null || true
   fi
   local pid round alive
@@ -813,12 +873,27 @@ cleanup() {
   if [[ -n "${LUMEWARP_PID:-}" ]] && kill -0 "$LUMEWARP_PID" 2>/dev/null; then
     kill_tree "$LUMEWARP_PID" TERM
   fi
+  # The standalone Lumewarp container (BENCH_RUNTIME=container): a short
+  # graceful stop, then remove. Both are idempotent.
+  if [[ -n "$LUMEWARP_CONTAINER" ]]; then
+    docker stop -t 5 "$LUMEWARP_CONTAINER" >/dev/null 2>&1 || true
+    docker rm -f "$LUMEWARP_CONTAINER" >/dev/null 2>&1 || true
+  fi
   # LiteLLM first, then its database. `docker rm -f` is idempotent.
   if [[ -n "$LITELLM_CONTAINER" ]]; then
     docker rm -f "$LITELLM_CONTAINER" >/dev/null 2>&1 || true
   fi
   if [[ -n "$LITELLM_PG_CONTAINER" ]]; then
     docker rm -f "$LITELLM_PG_CONTAINER" >/dev/null 2>&1 || true
+  fi
+  # Safety sweep: anything this run labelled and named after its RUN_ID (never
+  # another run's containers; the harness names its own and removes them above).
+  if command -v docker >/dev/null 2>&1; then
+    local leftover
+    for leftover in $(docker ps -aq --filter label=lumewarp-bench=1 \
+      --filter "name=-${RUN_ID}\$" 2>/dev/null); do
+      docker rm -f "$leftover" >/dev/null 2>&1 || true
+    done
   fi
   wait 2>/dev/null || true
   exit "$status"
@@ -885,6 +960,72 @@ resolve_litellm_image() {
   log "litellm image: $LITELLM_IMAGE ($LITELLM_IMAGE_DIGEST)"
 }
 
+# Same identity expression as the LiteLLM image: the registry digest when the
+# image came from a registry, else the local image id.
+image_digest() {
+  docker image inspect \
+    --format '{{if .RepoDigests}}{{index .RepoDigests 0}}{{else}}{{.Id}}{{end}}' "$1"
+}
+
+# BENCH_RUNTIME=container: the gateway and control-plane images. A given image
+# (LUMEWARP_*_IMAGE or LUMEWARP_IMAGE_VERSION) is pulled if missing; otherwise
+# the tree is built into lumewarp-bench/<name>:<short sha>[-dirty-<hash>], or with
+# --no-build that tag must already exist.
+resolve_lumewarp_images() {
+  local sha tag role var dockerfile name image digest
+  sha="$(git -C "$REPO_ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+  tag="$sha"
+  # A dirty tree (tracked changes or untracked, non-ignored files) gets a tag
+  # derived from its content, so two different dirty trees never share a tag.
+  if [[ -n "$(git -C "$REPO_ROOT" status --porcelain 2>/dev/null)" ]]; then
+    tag="${sha}-dirty-$(
+      {
+        git -C "$REPO_ROOT" diff --binary HEAD 2>/dev/null
+        git -C "$REPO_ROOT" ls-files -o --exclude-standard -z 2>/dev/null |
+          (cd "$REPO_ROOT" && xargs -0 -r sha256sum 2>/dev/null)
+      } | sha256sum | cut -c1-8
+    )"
+  fi
+  for role in gateway cp; do
+    if [[ "$role" == "gateway" ]]; then
+      var=LUMEWARP_GATEWAY_IMAGE dockerfile=gateway/Dockerfile name=gateway
+    else
+      var=LUMEWARP_CP_IMAGE dockerfile=control-plane/Dockerfile name=control-plane
+    fi
+    image="${!var}"
+    if [[ -n "$image" ]]; then
+      if ! docker image inspect "$image" >/dev/null 2>&1; then
+        log "pulling $image"
+        if ! docker pull "$image" >"$RUN_DIR/logs/docker-pull-$name.log" 2>&1; then
+          tail -n 40 "$RUN_DIR/logs/docker-pull-$name.log" >&2 || true
+          die "docker pull $image failed (set $var to a local image, or check LUMEWARP_IMAGE_VERSION)"
+        fi
+      fi
+    else
+      image="lumewarp-bench/$name:$tag"
+      if (( BUILD )); then
+        log "building $image from $dockerfile (log: logs/docker-build-$name.log)"
+        if ! (cd "$REPO_ROOT" && docker build -f "$dockerfile" -t "$image" .) \
+          >"$RUN_DIR/logs/docker-build-$name.log" 2>&1; then
+          tail -n 60 "$RUN_DIR/logs/docker-build-$name.log" >&2 || true
+          die "docker build of $image failed (see $RUN_DIR/logs/docker-build-$name.log)"
+        fi
+      elif ! docker image inspect "$image" >/dev/null 2>&1; then
+        die "--no-build: image $image does not exist; build it (drop --no-build) or set $var / LUMEWARP_IMAGE_VERSION"
+      fi
+      printf -v "$var" '%s' "$image"
+    fi
+    digest="$(image_digest "$image")" || digest=""
+    [[ -n "$digest" ]] || die "cannot resolve the digest of $image"
+    if [[ "$role" == "gateway" ]]; then
+      LUMEWARP_GATEWAY_IMAGE_DIGEST="$digest"
+    else
+      LUMEWARP_CP_IMAGE_DIGEST="$digest"
+    fi
+    log "lumewarp $name image: $image ($digest)"
+  done
+}
+
 # Container processes belong to another UID on this host, so `kill -0` returns
 # EPERM even while the container is healthy; ask Docker instead.
 wait_for_container_http() {
@@ -933,6 +1074,7 @@ start_litellm_postgres() {
   log "starting the throwaway LiteLLM Postgres ($LITELLM_PG_IMAGE) on 127.0.0.1:$LITELLM_PG_PORT"
   # shellcheck disable=SC2046 # docker_cpuset_args is intentionally word-split
   docker run -d --name "$LITELLM_PG_CONTAINER" \
+    --label lumewarp-bench=1 \
     $(docker_cpuset_args db) \
     -e POSTGRES_USER=litellm \
     -e POSTGRES_PASSWORD="$LITELLM_PG_PASSWORD" \
@@ -1006,6 +1148,7 @@ SQL
 litellm_paused=0
 litellm_pause() {
   (( BENCH_LITELLM )) && [[ "$LITELLM_IS_CONTAINER" == 1 ]] || return 0
+  [[ "$BENCH_LITELLM_MODE" == "quickstart" ]] || return 0
   (( litellm_paused )) && return 0
   if [[ "$(docker inspect -f '{{.State.Paused}}' "$LITELLM_CONTAINER" 2>/dev/null)" != "true" ]]; then
     docker pause "$LITELLM_CONTAINER" >/dev/null 2>&1 || true
@@ -1016,6 +1159,7 @@ litellm_pause() {
 
 litellm_unpause() {
   (( BENCH_LITELLM )) && [[ "$LITELLM_IS_CONTAINER" == 1 ]] || return 0
+  [[ "$BENCH_LITELLM_MODE" == "quickstart" ]] || return 0
   (( litellm_paused )) || return 0
   if [[ "$(docker inspect -f '{{.State.Paused}}' "$LITELLM_CONTAINER" 2>/dev/null)" == "true" ]]; then
     docker unpause "$LITELLM_CONTAINER" >/dev/null 2>&1 || true
@@ -1027,6 +1171,7 @@ litellm_unpause() {
 
 wait_litellm_spend_settle() {
   (( BENCH_LITELLM )) && [[ "$LITELLM_IS_CONTAINER" == 1 ]] || return 0
+  [[ "$BENCH_LITELLM_MODE" == "quickstart" ]] || return 0
   local expected count start
   expected="$(expected_spend_rows)"
   start=$SECONDS
@@ -1113,9 +1258,18 @@ print(u.username or "postgres", unquote((u.path or "/").lstrip("/")) or "postgre
 sse50k_preflight() {
   local fd_limit required somaxconn port_min port_max ports tw_reuse ip
   fd_limit="$(ulimit -n)"
-  required=$((2 * SSE50K_CONCURRENCY + 8192))
-  if (( fd_limit < required )); then
-    die "ulimit -n ${fd_limit} is below the ${required} needed for ${SSE50K_CONCURRENCY} streams (gateway: 2 fds/stream); run 'ulimit -n 1048576' first"
+  if [[ "$BENCH_RUNTIME" == "container" ]]; then
+    # The gateway container gets --ulimit nofile; this shell only runs the
+    # load generator (one fd per stream).
+    required=$((SSE50K_CONCURRENCY + 8192))
+    if (( fd_limit < required )); then
+      die "ulimit -n ${fd_limit} is below the ${required} needed for ${SSE50K_CONCURRENCY} streams (load generator: 1 fd/stream; the gateway container gets nofile=${CONTAINER_NOFILE}); run 'ulimit -n 1048576' first"
+    fi
+  else
+    required=$((2 * SSE50K_CONCURRENCY + 8192))
+    if (( fd_limit < required )); then
+      die "ulimit -n ${fd_limit} is below the ${required} needed for ${SSE50K_CONCURRENCY} streams (gateway: 2 fds/stream); run 'ulimit -n 1048576' first"
+    fi
   fi
   if (( fd_limit < 1048576 )); then
     log "warning: ulimit -n ${fd_limit}; 1048576 is recommended for ${SSE50K_CONCURRENCY} streams"
@@ -1143,6 +1297,9 @@ sse50k_preflight() {
 
 if [[ "$PROFILE" == "sse50k" ]]; then
   sse50k_preflight
+fi
+if [[ "$BENCH_RUNTIME" == "container" ]]; then
+  resolve_lumewarp_images
 fi
 
 require_port_free "$MOCK_PORT"
@@ -1216,6 +1373,48 @@ if [[ "$PROFILE" == "p50" ]]; then
 fi
 start_mock "$MOCK_LATENCY_START"
 
+# BENCH_RUNTIME=container, standalone YAML: the gateway image on the host
+# network (every URL stays 127.0.0.1), as this user so the mounted config is
+# readable, with the gateway cpuset and a raised nofile limit. Values reach the
+# container as `-e NAME` from the docker CLI's environment, never on its argv.
+LUMEWARP_CP_GATEWAY_CONTAINER=""
+start_lumewarp_container() {
+  local -a docker_env=() docker_args=() env_assign=()
+  local assignment
+  LUMEWARP_CONTAINER="lw-bench-gw-$RUN_ID"
+  docker rm -f "$LUMEWARP_CONTAINER" >/dev/null 2>&1 || true
+  for assignment in ${LUMEWARP_OTEL_ENV[@]+"${LUMEWARP_OTEL_ENV[@]}"}; do
+    env_assign+=("$assignment")
+    docker_env+=(-e "${assignment%%=*}")
+  done
+  if [[ "$BENCH_POLICY" == "cheapest-first" ]]; then
+    # The router names the WASM strategy; the gateway refuses the config (and
+    # exits) when the plugin is not loaded, so a successful startup proves it.
+    docker_args+=(-v "$LUMEWARP_ROUTER_PLUGIN_DIR:/plugins/router:ro")
+    env_assign+=("LUMEWARP_ROUTER_PLUGIN_DIR=/plugins/router")
+    docker_env+=(-e LUMEWARP_ROUTER_PLUGIN_DIR)
+  fi
+  log "starting lumewarp (standalone container $LUMEWARP_GATEWAY_IMAGE) on 127.0.0.1:$LUMEWARP_PORT"
+  # shellcheck disable=SC2046 # docker_cpuset_args is intentionally word-split
+  env ${env_assign[@]+"${env_assign[@]}"} docker run -d --name "$LUMEWARP_CONTAINER" \
+    --network host \
+    --label lumewarp-bench=1 \
+    --user "$(id -u):$(id -g)" \
+    --ulimit "nofile=$CONTAINER_NOFILE:$CONTAINER_NOFILE" \
+    $(docker_cpuset_args gateway) \
+    -v "$LUMEWARP_CONFIG:/etc/lumewarp/config.yaml:ro" \
+    ${docker_args[@]+"${docker_args[@]}"} \
+    ${docker_env[@]+"${docker_env[@]}"} \
+    "$LUMEWARP_GATEWAY_IMAGE" \
+    --config /etc/lumewarp/config.yaml \
+    >"$RUN_DIR/logs/docker-lumewarp.log" 2>&1 ||
+    die "docker run $LUMEWARP_GATEWAY_IMAGE failed (see $RUN_DIR/logs/docker-lumewarp.log)"
+  docker logs -f "$LUMEWARP_CONTAINER" >"$RUN_DIR/logs/lumewarp.log" 2>&1 &
+  SERVER_PIDS+=("$!")
+  wait_for_container_http "lumewarp" "http://127.0.0.1:$LUMEWARP_PORT/healthz" \
+    "$HEALTH_TIMEOUT_SECS" "$LUMEWARP_CONTAINER" "$RUN_DIR/logs/lumewarp.log"
+}
+
 # Lumewarp. quickstart: the control-plane harness starts a keyed gateway that
 # reports usage to Postgres (the realistic counterpart of LiteLLM quickstart).
 # nodb and --sse50k: the standalone YAML gateway.
@@ -1244,17 +1443,37 @@ if [[ "$LUMEWARP_MODE" == "control-plane" ]]; then
   if (( BENCH_EMBED_BYTES > 0 )); then
     CP_HARNESS_ARGS+=(--embedding)
   fi
+  if [[ "$BENCH_RUNTIME" == "container" ]]; then
+    CP_HARNESS_ARGS+=(
+      --runtime container
+      --gateway-image "$LUMEWARP_GATEWAY_IMAGE"
+      --cp-image "$LUMEWARP_CP_IMAGE"
+    )
+  else
+    CP_HARNESS_ARGS+=(--runtime host)
+  fi
   log "starting the control-plane harness (Lumewarp on 127.0.0.1:$LUMEWARP_PORT with a real API key and usage reporting)"
   if ! python3 -I "$SCRIPT_DIR/cp_harness.py" "${CP_HARNESS_ARGS[@]}" \
     >"$RUN_DIR/logs/cp-harness.log" 2>&1; then
     tail -n 80 "$RUN_DIR/logs/cp-harness.log" >&2 || true
     die "cp_harness.py up failed (see $RUN_DIR/logs/cp-harness.log)"
   fi
-  LUMEWARP_PID="$(python3 -I -c '
+  if [[ "$BENCH_RUNTIME" == "container" ]]; then
+    # The harness owns (and removes) this container; it is only sampled here.
+    LUMEWARP_CP_GATEWAY_CONTAINER="$(python3 -I -c '
+import json, sys
+print((json.load(open(sys.argv[1])).get("containers") or {}).get("gateway") or "")
+' "$CP_HARNESS_STATE/harness.json")" ||
+      die "cp_harness.py did not write containers.gateway to harness.json"
+    [[ -n "$LUMEWARP_CP_GATEWAY_CONTAINER" ]] || die "cp_harness.py returned no gateway container"
+  else
+    LUMEWARP_PID="$(python3 -I -c '
 import json, sys
 print(json.load(open(sys.argv[1]))["pids"]["gateway"])
 ' "$CP_HARNESS_STATE/harness.json")" ||
-    die "cp_harness.py did not write pids.gateway to harness.json"
+      die "cp_harness.py did not write pids.gateway to harness.json"
+    [[ -n "$LUMEWARP_PID" ]] || die "cp_harness.py returned an empty gateway pid"
+  fi
   LUMEWARP_API_KEY="$(python3 -I -c '
 import json, sys
 print(json.load(open(sys.argv[1]))["api_keys"][0])
@@ -1276,9 +1495,12 @@ print(json.load(open(sys.argv[1])).get("zone") or "")
 import json, sys
 print(json.load(open(sys.argv[1])).get("cp_url") or "")
 ' "$CP_HARNESS_STATE/harness.json")"
-  [[ -n "$LUMEWARP_PID" ]] || die "cp_harness.py returned an empty gateway pid"
   [[ -n "$LUMEWARP_API_KEY" ]] || die "cp_harness.py returned no API key"
-  log "lumewarp control plane up: gateway pid $LUMEWARP_PID, zone ${LUMEWARP_ZONE:-?}"
+  if [[ "$BENCH_RUNTIME" == "container" ]]; then
+    log "lumewarp control plane up: gateway container $LUMEWARP_CP_GATEWAY_CONTAINER, zone ${LUMEWARP_ZONE:-?}"
+  else
+    log "lumewarp control plane up: gateway pid $LUMEWARP_PID, zone ${LUMEWARP_ZONE:-?}"
+  fi
 else
   # Standalone YAML (configs are templated so ports can be overridden).
   LUMEWARP_CONFIG="$RUN_DIR/configs/lumewarp.yaml"
@@ -1361,20 +1583,24 @@ http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), Sink).serve_for
     printf '%s\n' "${LUMEWARP_OTEL_ENV[@]}" >"$RUN_DIR/otel-env.txt"
   fi
 
-  log "starting lumewarp (standalone) on 127.0.0.1:$LUMEWARP_PORT"
-  LUMEWARP_PLUGIN_ENV=()
-  if [[ "$BENCH_POLICY" == "cheapest-first" ]]; then
-    # The router names the WASM strategy; the gateway refuses the config (and
-    # exits) when the plugin is not loaded, so a successful startup proves it.
-    LUMEWARP_PLUGIN_ENV=("LUMEWARP_ROUTER_PLUGIN_DIR=$LUMEWARP_ROUTER_PLUGIN_DIR")
+  if [[ "$BENCH_RUNTIME" == "container" ]]; then
+    start_lumewarp_container
+  else
+    log "starting lumewarp (standalone) on 127.0.0.1:$LUMEWARP_PORT"
+    LUMEWARP_PLUGIN_ENV=()
+    if [[ "$BENCH_POLICY" == "cheapest-first" ]]; then
+      # The router names the WASM strategy; the gateway refuses the config (and
+      # exits) when the plugin is not loaded, so a successful startup proves it.
+      LUMEWARP_PLUGIN_ENV=("LUMEWARP_ROUTER_PLUGIN_DIR=$LUMEWARP_ROUTER_PLUGIN_DIR")
+    fi
+    pinned "$BENCH_CPUSET_GATEWAY" \
+      env ${LUMEWARP_OTEL_ENV[@]+"${LUMEWARP_OTEL_ENV[@]}"} \
+      ${LUMEWARP_PLUGIN_ENV[@]+"${LUMEWARP_PLUGIN_ENV[@]}"} \
+      "$LUMEWARP_BIN" --config "$LUMEWARP_CONFIG" >"$RUN_DIR/logs/lumewarp.log" 2>&1 &
+    LUMEWARP_PID=$!
+    SERVER_PIDS+=("$LUMEWARP_PID")
+    wait_for_http "lumewarp" "http://127.0.0.1:$LUMEWARP_PORT/healthz" "$HEALTH_TIMEOUT_SECS" "$LUMEWARP_PID" "$RUN_DIR/logs/lumewarp.log"
   fi
-  pinned "$BENCH_CPUSET_GATEWAY" \
-    env ${LUMEWARP_OTEL_ENV[@]+"${LUMEWARP_OTEL_ENV[@]}"} \
-    ${LUMEWARP_PLUGIN_ENV[@]+"${LUMEWARP_PLUGIN_ENV[@]}"} \
-    "$LUMEWARP_BIN" --config "$LUMEWARP_CONFIG" >"$RUN_DIR/logs/lumewarp.log" 2>&1 &
-  LUMEWARP_PID=$!
-  SERVER_PIDS+=("$LUMEWARP_PID")
-  wait_for_http "lumewarp" "http://127.0.0.1:$LUMEWARP_PORT/healthz" "$HEALTH_TIMEOUT_SECS" "$LUMEWARP_PID" "$RUN_DIR/logs/lumewarp.log"
 fi
 
 # LiteLLM: quickstart (Docker image + Postgres + virtual key + spend logs) or
@@ -1434,6 +1660,7 @@ if (( BENCH_LITELLM )); then
     log "starting LiteLLM ${LITELLM_VERSION} (quickstart container) on 127.0.0.1:$LITELLM_PORT with ${LITELLM_WORKERS} workers"
     # shellcheck disable=SC2046 # docker_cpuset_args is intentionally word-split
     docker run -d --name "$LITELLM_CONTAINER" \
+      --label lumewarp-bench=1 \
       $(docker_cpuset_args gateway) \
       --network host \
       -e LITELLM_MASTER_KEY="$LITELLM_MASTER_KEY" \
@@ -1489,6 +1716,71 @@ print(json.load(sys.stdin)["key"])
         "LW_BENCH_POLICY_MARKER=$LITELLM_POLICY_MARKER"
       )
     fi
+    LITELLM_HEALTH_ARGS=()
+    if (( AUTH )); then
+      # /health is behind user_api_key_auth once a master key is configured.
+      LITELLM_HEALTH_ARGS+=(-H "Authorization: Bearer ${BENCH_API_KEY}")
+    fi
+  fi
+  if [[ "$BENCH_LITELLM_MODE" == "nodb" && "$BENCH_RUNTIME" == "container" ]]; then
+    # The pinned image without DATABASE_URL, the container counterpart of uvx:
+    # host network, gateway cpuset, the same raised nofile as Lumewarp.
+    require_docker "LiteLLM in BENCH_RUNTIME=container"
+    resolve_litellm_image
+    LITELLM_CONTAINER="lumewarp-bench-litellm-$RUN_ID"
+    docker rm -f "$LITELLM_CONTAINER" >/dev/null 2>&1 || true
+    LITELLM_CONTAINER_ARGS=()
+    LITELLM_CONTAINER_ENV=(
+      LITELLM_LOG=ERROR
+      LITELLM_DONT_SHOW_FEEDBACK_BOX=True
+      LITELLM_LOCAL_MODEL_COST_MAP=True
+      DISABLE_SCHEMA_UPDATE=True
+    )
+    if [[ "$BENCH_POLICY" == "cheapest-first" ]]; then
+      # Same worker startup hook as the uvx path; the marker goes to a
+      # directory the container (root) can write and this user can clean up.
+      LITELLM_POLICY_DIR="$RUN_DIR/litellm-policy"
+      mkdir -p "$LITELLM_POLICY_DIR"
+      chmod 0777 "$LITELLM_POLICY_DIR"
+      LITELLM_POLICY_MARKER="$LITELLM_POLICY_DIR/litellm-policy-used.txt"
+      LITELLM_CONTAINER_ARGS+=(
+        -v "$BENCH_DIR/litellm:/bench-litellm:ro"
+        -v "$LITELLM_POLICY_DIR:/bench-policy"
+      )
+      LITELLM_CONTAINER_ENV+=(
+        "LITELLM_WORKER_STARTUP_HOOKS=cheapest_first_strategy:install"
+        "PYTHONPATH=/bench-litellm"
+        "LW_BENCH_POLICY_MARKER=/bench-policy/litellm-policy-used.txt"
+      )
+    fi
+    LITELLM_DOCKER_ENV=()
+    for assignment in "${LITELLM_CONTAINER_ENV[@]}"; do
+      LITELLM_DOCKER_ENV+=(-e "${assignment%%=*}")
+    done
+    log "starting LiteLLM ${LITELLM_VERSION} (nodb container) on 127.0.0.1:$LITELLM_PORT with ${LITELLM_WORKERS} workers"
+    # shellcheck disable=SC2046 # docker_cpuset_args is intentionally word-split
+    env "${LITELLM_CONTAINER_ENV[@]}" docker run -d --name "$LITELLM_CONTAINER" \
+      --label lumewarp-bench=1 \
+      $(docker_cpuset_args gateway) \
+      --network host \
+      --ulimit "nofile=$CONTAINER_NOFILE:$CONTAINER_NOFILE" \
+      "${LITELLM_DOCKER_ENV[@]}" \
+      ${LITELLM_CONTAINER_ARGS[@]+"${LITELLM_CONTAINER_ARGS[@]}"} \
+      -v "$LITELLM_CONFIG:/app/config.yaml:ro" \
+      "$LITELLM_IMAGE" \
+      --config /app/config.yaml --host 127.0.0.1 --port "$LITELLM_PORT" \
+      --num_workers "$LITELLM_WORKERS" \
+      >"$RUN_DIR/logs/docker-litellm.log" 2>&1 ||
+      die "docker run $LITELLM_IMAGE failed (see $RUN_DIR/logs/docker-litellm.log)"
+    docker logs -f "$LITELLM_CONTAINER" >"$RUN_DIR/logs/litellm.log" 2>&1 &
+    LITELLM_LOG_PID=$!
+    SERVER_PIDS+=("$LITELLM_LOG_PID")
+    LITELLM_IS_CONTAINER=1
+    LITELLM_PID=""
+    wait_for_container_http "litellm (nodb container)" "http://127.0.0.1:$LITELLM_PORT/health" \
+      "$HEALTH_TIMEOUT_SECS" "$LITELLM_CONTAINER" "$RUN_DIR/logs/litellm.log" \
+      ${LITELLM_HEALTH_ARGS[@]+"${LITELLM_HEALTH_ARGS[@]}"}
+  elif [[ "$BENCH_LITELLM_MODE" == "nodb" ]]; then
     log "starting LiteLLM ${LITELLM_VERSION} (nodb) on 127.0.0.1:$LITELLM_PORT with ${LITELLM_WORKERS} workers (first run downloads packages)"
     pinned "$BENCH_CPUSET_GATEWAY" \
       env \
@@ -1505,11 +1797,6 @@ print(json.load(sys.stdin)["key"])
       >"$RUN_DIR/logs/litellm.log" 2>&1 &
     LITELLM_PID=$!
     SERVER_PIDS+=("$LITELLM_PID")
-    LITELLM_HEALTH_ARGS=()
-    if (( AUTH )); then
-      # /health is behind user_api_key_auth once a master key is configured.
-      LITELLM_HEALTH_ARGS+=(-H "Authorization: Bearer ${BENCH_API_KEY}")
-    fi
     wait_for_http "litellm" "http://127.0.0.1:$LITELLM_PORT/health" "$HEALTH_TIMEOUT_SECS" "$LITELLM_PID" "$RUN_DIR/logs/litellm.log" "${LITELLM_HEALTH_ARGS[@]}"
   fi
 fi
@@ -1582,6 +1869,27 @@ server_pid() {
   esac
 }
 
+# The container a target runs in, or empty for a host process: LiteLLM in
+# quickstart (both runtimes) and nodb (container runtime), Lumewarp in the
+# container runtime (standalone, or the harness's gateway).
+server_container() {
+  case "$1" in
+    lumewarp | lumewarp-rewrite)
+      if [[ -n "$LUMEWARP_CONTAINER" ]]; then
+        printf '%s' "$LUMEWARP_CONTAINER"
+      else
+        printf '%s' "$LUMEWARP_CP_GATEWAY_CONTAINER"
+      fi
+      ;;
+    litellm)
+      if [[ "$LITELLM_IS_CONTAINER" == 1 ]]; then
+        printf '%s' "$LITELLM_CONTAINER"
+      fi
+      ;;
+    *) printf '' ;;
+  esac
+}
+
 logfile_for() {
   case "$1" in
     direct) printf '%s' "$RUN_DIR/logs/mock.log" ;;
@@ -1599,11 +1907,13 @@ logfile_for() {
 }
 
 ensure_alive() {
-  local target="$1" pid logfile
-  if [[ "$target" == "litellm" && "$LITELLM_IS_CONTAINER" == 1 ]]; then
-    if [[ "$(docker inspect -f '{{.State.Running}}' "$LITELLM_CONTAINER" 2>/dev/null)" != "true" ]]; then
-      docker logs "$LITELLM_CONTAINER" >&2 2>/dev/null | tail -n 80 || true
-      die "target litellm exited during the run (container $LITELLM_CONTAINER)"
+  local target="$1" pid logfile container
+  container="$(server_container "$target")"
+  if [[ -n "$container" ]]; then
+    if [[ "$(docker inspect -f '{{.State.Running}}' "$container" 2>/dev/null)" != "true" ]]; then
+      tail -n 40 "$(logfile_for "$target")" >&2 2>/dev/null || true
+      docker logs "$container" >&2 2>/dev/null | tail -n 80 || true
+      die "target $target exited during the run (container $container)"
     fi
     return
   fi
@@ -1629,38 +1939,25 @@ connections_for_rate() {
   printf '%s' "$conns"
 }
 
+# Container targets are sampled from their cgroup v2 files (CPU from
+# usage_usec, memory = anon, no fd count; see cgroup_sampler.py). The sampler
+# fails loudly instead of writing zeros: in container runtime a failure ends
+# the run; in host runtime (only LiteLLM quickstart is a container there) it is
+# logged and that target's CPU/memory cells stay empty, as before.
 start_container_sampler() {
   local container="$1" out="$2"
-  # Docker owns the container's processes under another UID, so /proc sampling
-  # and PSS are unavailable. `docker stats` still reports the container's CPU
-  # over each sample interval; memory stays empty (not comparable to PSS).
-  pinned "$BENCH_CPUSET_LOAD" python3 -I - "$container" "$out" \
-    >"$RUN_DIR/logs/sampler-container.log" 2>&1 <<'PY' &
-import subprocess, sys, time
-container, path = sys.argv[1], sys.argv[2]
-start = time.monotonic()
-with open(path, "w", encoding="utf-8") as fh:
-    fh.write("elapsed_s,cpu_pct\n")
-    fh.flush()
-    while True:
-        try:
-            text = subprocess.run(
-                ["docker", "stats", "--no-stream", "--format", "{{.CPUPerc}}", container],
-                capture_output=True, text=True, timeout=10,
-            ).stdout.strip().rstrip("%")
-            value = float(text)
-        except (OSError, ValueError, subprocess.SubprocessError):
-            time.sleep(1)
-            continue
-        fh.write(f"{time.monotonic() - start:.3f},{value:.2f}\n")
-        fh.flush()
-        time.sleep(1)
-PY
+  pinned "$BENCH_CPUSET_LOAD" python3 -I "$SCRIPT_DIR/cgroup_sampler.py" \
+    --container "$container" --interval 1 --out "$out" \
+    >"$RUN_DIR/logs/sampler.log" 2>&1 &
   SAMPLER_PID=$!
   sleep 0.3
   if ! kill -0 "$SAMPLER_PID" 2>/dev/null; then
-    log "warning: container CPU sampler failed for $container; LiteLLM's CPU column will be missing"
+    cat "$RUN_DIR/logs/sampler.log" >&2 2>/dev/null || true
     SAMPLER_PID=""
+    if [[ "$BENCH_RUNTIME" == "container" ]]; then
+      die "cgroup sampler failed for container $container (see $RUN_DIR/logs/sampler.log)"
+    fi
+    log "warning: cgroup sampler failed for container $container; its CPU/memory cells stay empty"
   fi
 }
 
@@ -1668,9 +1965,7 @@ start_sampler() {
   local pid="$1" out="$2"
   SAMPLER_PID=""
   if [[ -z "$pid" ]]; then
-    if [[ "$LITELLM_IS_CONTAINER" == 1 && -n "$LITELLM_CONTAINER" ]]; then
-      start_container_sampler "$LITELLM_CONTAINER" "$out"
-    elif [[ "$LITELLM_SAMPLER_WARNED" == 0 ]]; then
+    if [[ "$LITELLM_SAMPLER_WARNED" == 0 ]]; then
       log "note: CPU/PSS sampling is unavailable for this target; its cells stay empty"
       LITELLM_SAMPLER_WARNED=1
     fi
@@ -1687,9 +1982,25 @@ start_sampler() {
   fi
 }
 
+# Sample a target for one scenario: its container's cgroup, or its host
+# process tree from /proc.
+start_target_sampler() {
+  local target="$1" out="$2" container
+  container="$(server_container "$target")"
+  if [[ -n "$container" ]]; then
+    SAMPLER_PID=""
+    start_container_sampler "$container" "$out"
+  else
+    start_sampler "$(server_pid "$target")" "$out"
+  fi
+}
+
 stop_sampler() {
   if [[ -n "$SAMPLER_PID" ]] && kill -0 "$SAMPLER_PID" 2>/dev/null; then
-    kill -TERM "$SAMPLER_PID" 2>/dev/null || true
+    # With pinning, SAMPLER_PID is the `pinned` subshell and the sampler is its
+    # taskset child: TERM the whole tree, or the sampler outlives the scenario
+    # and keeps appending rows to its CSV.
+    kill_tree "$SAMPLER_PID" TERM
     wait "$SAMPLER_PID" 2>/dev/null || true
   fi
   SAMPLER_PID=""
@@ -1806,7 +2117,7 @@ run_nonstream() {
 
   ensure_alive "$target"
   log "  measure ${DURATION_SECS}s: nonstream $target @ ${rate} rps (${conns} connections, rep ${rep}/${REPEAT})"
-  start_sampler "$(server_pid "$target")" "$cpu"
+  start_target_sampler "$target" "$cpu"
   if ! run_oha "$target" "$rate" "$DURATION_SECS" "$raw"; then
     stop_sampler
     die "oha failed: nonstream $target @ ${rate} rps"
@@ -1830,7 +2141,7 @@ run_embeddings() {
 
   ensure_alive "$target"
   log "  measure ${DURATION_SECS}s: embeddings $target @ ${rate} rps (rep ${rep}/${REPEAT})"
-  start_sampler "$(server_pid "$target")" "$cpu"
+  start_target_sampler "$target" "$cpu"
   if ! run_oha "$target" "$rate" "$DURATION_SECS" "$raw" /v1/embeddings "$EMBED_BODY"; then
     stop_sampler
     die "oha failed: embeddings $target @ ${rate} rps"
@@ -1851,7 +2162,7 @@ run_stream() {
 
   ensure_alive "$target"
   log "  measure ${DURATION_SECS}s: stream $target @ concurrency ${concurrency} (rep ${rep}/${REPEAT})"
-  start_sampler "$(server_pid "$target")" "$cpu"
+  start_target_sampler "$target" "$cpu"
   if ! run_sse "$target" "$concurrency" "$DURATION_SECS" "$raw"; then
     stop_sampler
     die "sse-bench failed: stream $target @ concurrency ${concurrency}"
@@ -1877,7 +2188,7 @@ run_p50() {
 
   ensure_alive "$target"
   log "  measure ${DURATION_SECS}s: p50 $target @ ${rate} rps, mock latency ${latency}ms (${conns} connections, rep ${rep}/${REPEAT})"
-  start_sampler "$(server_pid "$target")" "$cpu"
+  start_target_sampler "$target" "$cpu"
   if ! run_oha "$target" "$rate" "$DURATION_SECS" "$raw"; then
     stop_sampler
     die "oha failed: p50 $target @ ${rate} rps, mock latency ${latency}ms"
@@ -1909,7 +2220,7 @@ run_sse50k() {
 
   ensure_alive lumewarp
   log "  measure sse50k: ${SSE50K_CONCURRENCY} streams, ramp ${SSE50K_RAMP_SECS}s, hold ${SSE50K_HOLD_SECS}s, streams ${SSE50K_STREAM_MS}ms, probe ${SSE50K_PROBE_RPS}/s, ${#SSE50K_SOURCE_IP_LIST[@]} source IPs"
-  start_sampler "$LUMEWARP_PID" "$cpu"
+  start_target_sampler lumewarp "$cpu"
   if ! run_load "$SSE_BENCH_BIN" \
     --url "$(base_url lumewarp)" \
     --model "$MODEL" \
@@ -1950,7 +2261,8 @@ if errors or peak < conc:
 }
 
 # Fixed-rate soak of Lumewarp alone: one long oha run while proc_sampler.py
-# records PSS/RSS and the tree's fd count at 1 Hz. The aggregator fits the
+# records PSS/RSS and the tree's fd count at 1 Hz (cgroup_sampler.py: anon, no
+# fds, in the container runtime). The aggregator fits the
 # memory slope over the whole run and over the last 75%.
 run_soak() {
   local raw="$RUN_DIR/soak/lumewarp.json"
@@ -1959,7 +2271,7 @@ run_soak() {
 
   ensure_alive lumewarp
   log "  measure ${DURATION_SECS}s: soak lumewarp @ ${BENCH_SOAK_RATE} rps, sampling memory and fds at 1 Hz"
-  start_sampler "$LUMEWARP_PID" "$cpu"
+  start_target_sampler lumewarp "$cpu"
   if ! run_oha lumewarp "$BENCH_SOAK_RATE" "$DURATION_SECS" "$raw"; then
     stop_sampler
     die "oha failed: soak lumewarp @ ${BENCH_SOAK_RATE} rps"
@@ -2136,16 +2448,17 @@ fi
 # Engine sidecars: aggregate.py copies them into results.json and renders the
 # mode, digest and row counts in summary.md.
 LITELLM_IMAGE_FOR_META=""
-if [[ "$BENCH_LITELLM_MODE" == "quickstart" ]]; then
+if [[ "$BENCH_LITELLM_MODE" == "quickstart" || "$LITELLM_IS_CONTAINER" == 1 ]]; then
   LITELLM_IMAGE_FOR_META="$LITELLM_IMAGE"
 fi
 LUMEWARP_KEY_COUNT=0
 [[ -n "$LUMEWARP_API_KEY" ]] && LUMEWARP_KEY_COUNT=1
 python3 -I -c '
 import json, sys
-path, mode, image, digest, spend, cpuset, workers, ran = sys.argv[1:9]
+path, mode, image, digest, spend, cpuset, workers, ran, runtime = sys.argv[1:10]
 doc = {
     "mode": mode,
+    "runtime": runtime,
     "ran": ran == "1",
     "image": image or None,
     "image_digest": digest or None,
@@ -2158,12 +2471,18 @@ with open(path, "w", encoding="utf-8") as fh:
     fh.write("\n")
 ' "$RUN_DIR/litellm-run.json" "$BENCH_LITELLM_MODE" "$LITELLM_IMAGE_FOR_META" \
   "$LITELLM_IMAGE_DIGEST" "$LITELLM_SPEND_LOGS" "$BENCH_CPUSET_GATEWAY" "$LITELLM_WORKERS" \
-  "$BENCH_LITELLM"
+  "$BENCH_LITELLM" "$BENCH_RUNTIME"
 python3 -I -c '
 import json, sys
-path, mode, cp_url, zone, keys, usage, cpuset = sys.argv[1:8]
+path, mode, cp_url, zone, keys, usage, cpuset, runtime = sys.argv[1:9]
+gw_image, gw_digest, cp_image, cp_digest = sys.argv[9:13]
 doc = {
     "mode": mode,
+    "runtime": runtime,
+    "gateway_image": gw_image or None,
+    "gateway_image_digest": gw_digest or None,
+    "cp_image": cp_image or None,
+    "cp_image_digest": cp_digest or None,
     "cp_url": cp_url or None,
     "zone": zone or None,
     "api_keys": int(keys),
@@ -2174,10 +2493,25 @@ with open(path, "w", encoding="utf-8") as fh:
     json.dump(doc, fh, indent=2)
     fh.write("\n")
 ' "$RUN_DIR/lumewarp-run.json" "$LUMEWARP_MODE" "${CP_URL:-}" "${LUMEWARP_ZONE:-}" \
-  "$LUMEWARP_KEY_COUNT" "$LUMEWARP_USAGE_EVENTS" "$BENCH_CPUSET_GATEWAY"
+  "$LUMEWARP_KEY_COUNT" "$LUMEWARP_USAGE_EVENTS" "$BENCH_CPUSET_GATEWAY" "$BENCH_RUNTIME" \
+  "$LUMEWARP_GATEWAY_IMAGE" "$LUMEWARP_GATEWAY_IMAGE_DIGEST" "$LUMEWARP_CP_IMAGE" \
+  "$LUMEWARP_CP_IMAGE_DIGEST"
 
+# Container runtime: the images (and digests) that ran instead of a binary.
+WRITE_META_RUNTIME_ARGS=(--runtime "$BENCH_RUNTIME")
+if [[ "$BENCH_RUNTIME" == "container" ]]; then
+  WRITE_META_RUNTIME_ARGS+=(
+    --lumewarp-gateway-image "$LUMEWARP_GATEWAY_IMAGE"
+    --lumewarp-gateway-image-digest "$LUMEWARP_GATEWAY_IMAGE_DIGEST"
+    --lumewarp-cp-image "$LUMEWARP_CP_IMAGE"
+    --lumewarp-cp-image-digest "$LUMEWARP_CP_IMAGE_DIGEST"
+  )
+else
+  WRITE_META_RUNTIME_ARGS+=(--lumewarp-bin "$LUMEWARP_BIN")
+fi
 log "writing metadata"
 python3 -I "$SCRIPT_DIR/write_meta.py" \
+  "${WRITE_META_RUNTIME_ARGS[@]}" \
   --run-dir "$RUN_DIR" \
   --run-id "$RUN_ID" \
   --profile "$PROFILE" \
@@ -2229,8 +2563,7 @@ python3 -I "$SCRIPT_DIR/write_meta.py" \
   --sse50k-source-ips "$SSE50K_SOURCE_IPS" \
   --request-body "$REQUEST_BODY" \
   --mock-bin "$MOCK_BIN" \
-  --sse-bench-bin "$SSE_BENCH_BIN" \
-  --lumewarp-bin "$LUMEWARP_BIN"
+  --sse-bench-bin "$SSE_BENCH_BIN"
 
 log "aggregating"
 python3 -I "$SCRIPT_DIR/aggregate.py" --run-dir "$RUN_DIR"

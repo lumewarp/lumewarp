@@ -4,7 +4,8 @@
     python3 bench/scripts/cp_harness.py up --state-dir DIR --gateway-port P \\
         --mock-url http://127.0.0.1:M/v1 \\
         [--cpuset-gateway SET] [--cpuset-db SET] [--cpuset-cp SET] \\
-        [--pg-port N] [--keys N] [--embedding] [--auth-keys N]
+        [--pg-port N] [--keys N] [--embedding] [--auth-keys N] \\
+        [--runtime host|container] [--gateway-image IMG] [--cp-image IMG]
     python3 bench/scripts/cp_harness.py down --state-dir DIR
 
 `up` starts a throwaway `postgres:16` container, migrates and starts the control
@@ -16,6 +17,17 @@ the current snapshot and answered a chat request, and writes `DIR/harness.json`.
 
 `down` stops the gateway and control plane and removes the container; it is
 idempotent and deletes nothing outside DIR. `up` also cleans up on SIGINT/SIGTERM.
+
+`--runtime container` (default from `BENCH_RUNTIME`, else `host`) runs the
+migration, control plane and gateway from the images given by `--cp-image` /
+`--gateway-image` (defaults `LUMEWARP_CP_IMAGE` / `LUMEWARP_GATEWAY_IMAGE`; they
+must exist locally, the harness never builds or pulls them). Every container uses
+`--network host` (all binds stay on 127.0.0.1), `--label lumewarp-bench=1` and the
+same cpusets; the gateway runs as the caller's uid:gid with its state directory
+bind-mounted from DIR, so DIR stays deletable. Secrets are passed as `-e NAME`
+with the value in the docker CLI's environment, never on the argv. `docker logs
+-f` follows each container into DIR/logs. `harness.json` then records
+`runtime`, `containers` and `images`, and `pids.cp`/`pids.gateway` are null.
 
 The control plane is started with `LUMEWARP_ZONE=bench` and
 `LUMEWARP_GATEWAY_ZONE_BENCH_TOKEN`; the gateway uses the same token and
@@ -229,6 +241,133 @@ def pinned_argv(cpuset: str | None, argv: list[str]) -> list[str]:
     return ["taskset", "-c", cpuset, *argv] if cpuset else argv
 
 
+RUNTIMES = ("host", "container")
+CONTAINER_LABEL = "lumewarp-bench=1"
+GATEWAY_CONFIG_MOUNT = "/etc/lumewarp/local.yaml"
+GATEWAY_STATE_MOUNT = "/var/lib/lumewarp/state"
+GATEWAY_NOFILE = "1048576:1048576"
+SHARED_LIMITS_ENV = "LUMEWARP_SHARED_LIMITS_REDIS_URL"
+
+
+def default_runtime(env: dict[str, str] | None = None) -> str:
+    """`BENCH_RUNTIME` from the environment, else `host` (validated later)."""
+    env = os.environ if env is None else env
+    return (env.get("BENCH_RUNTIME") or "").strip() or "host"
+
+
+def env_flags(names) -> list[str]:
+    """`-e NAME` pairs: docker copies each value from its own environment."""
+    out: list[str] = []
+    for name in names:
+        if "=" in name:
+            raise ValueError(f"env flag must be a bare name, not {name!r}")
+        out += ["-e", name]
+    return out
+
+
+def docker_cp_argv(
+    *, image: str, name: str, command: str, env_names, cpuset: str | None
+) -> list[str]:
+    """`docker run` argv for the control plane (`serve`, detached) or `migrate` (--rm)."""
+    if command not in ("serve", "migrate"):
+        raise ValueError(f"unknown control-plane command: {command!r}")
+    argv = ["docker", "run"]
+    argv += ["--rm"] if command == "migrate" else ["-d"]
+    argv += ["--name", name, "--network", "host", "--label", CONTAINER_LABEL]
+    if cpuset:
+        argv += ["--cpuset-cpus", cpuset]
+    argv += env_flags(env_names)
+    argv += [image, command]
+    return argv
+
+
+def gateway_env_names(shared_limits_url: str | None) -> list[str]:
+    names = [ZONE_TOKEN_ENV, "LUMEWARP_ENCRYPTION_KEY", "RUST_LOG"]
+    if shared_limits_url:
+        names.append(SHARED_LIMITS_ENV)
+    return names
+
+
+def docker_gateway_argv(
+    *,
+    image: str,
+    name: str,
+    uid: int,
+    gid: int,
+    cpuset: str | None,
+    state_dir: Path,
+    grpc_port: int,
+    shared_limits_url: str | None,
+) -> list[str]:
+    """`docker run -d` argv for the gateway; the Redis URL travels as env, not argv."""
+    state_dir = Path(state_dir)
+    argv = [
+        "docker",
+        "run",
+        "-d",
+        "--name",
+        name,
+        "--network",
+        "host",
+        "--label",
+        CONTAINER_LABEL,
+        "--user",
+        f"{uid}:{gid}",
+        "--ulimit",
+        f"nofile={GATEWAY_NOFILE}",
+    ]
+    if cpuset:
+        argv += ["--cpuset-cpus", cpuset]
+    argv += env_flags(gateway_env_names(shared_limits_url))
+    argv += [
+        "-v",
+        f"{state_dir / 'gateway.yaml'}:{GATEWAY_CONFIG_MOUNT}:ro",
+        "-v",
+        f"{state_dir / 'gateway-state'}:{GATEWAY_STATE_MOUNT}",
+        image,
+        "--control-plane",
+        f"http://127.0.0.1:{grpc_port}",
+        "--gateway-token-env",
+        ZONE_TOKEN_ENV,
+        "--state-dir",
+        GATEWAY_STATE_MOUNT,
+        "--zone",
+        ZONE,
+        "--local-config",
+        GATEWAY_CONFIG_MOUNT,
+    ]
+    return argv
+
+
+def runtime_fields(
+    runtime: str,
+    *,
+    cp_container: str | None = None,
+    gateway_container: str | None = None,
+    cp_image: str | None = None,
+    gateway_image: str | None = None,
+    cp_pid: int | None = None,
+    gateway_pid: int | None = None,
+) -> dict:
+    """The runtime-dependent part of harness.json."""
+    container = runtime == "container"
+    return {
+        "runtime": runtime,
+        "containers": {
+            "cp": cp_container if container else None,
+            "gateway": gateway_container if container else None,
+        },
+        "images": {
+            "gateway": gateway_image if container else None,
+            "cp": cp_image if container else None,
+        },
+        "pids": {
+            "cp": None if container else cp_pid,
+            "gateway": None if container else gateway_pid,
+        },
+    }
+
+
 def free_port() -> int:
     """A free loopback port, never one of the reserved bench/development ports."""
     while True:
@@ -309,12 +448,24 @@ def http_json(url: str, timeout: float = 10.0) -> dict:
     return json.loads(body)
 
 
-def wait_http(url: str, timeout: float, *, process: subprocess.Popen | None = None, what: str = "HTTP"):
+def wait_http(
+    url: str,
+    timeout: float,
+    *,
+    process: subprocess.Popen | None = None,
+    alive=None,
+    what: str = "HTTP",
+):
+    """Poll `url` for HTTP 200. `alive()` returns None while the target runs, else a reason."""
     deadline = time.monotonic() + timeout
     last = "no response"
     while time.monotonic() < deadline:
         if process is not None and process.poll() is not None:
             raise RuntimeError(f"{what} exited before becoming healthy (exit {process.returncode})")
+        if alive is not None:
+            reason = alive()
+            if reason:
+                raise RuntimeError(f"{what} exited before becoming healthy ({reason})")
         try:
             status, _headers, body = _http("GET", url, timeout=2)
             if status == 200:
@@ -504,6 +655,59 @@ def _docker_rm(name: str) -> None:
         print(f"cp_harness: warning: docker rm -f {name}: {result.stderr.strip()}", file=sys.stderr)
 
 
+def _docker_stop_rm(name: str) -> None:
+    """`docker stop -t 5` then `docker rm -f`; a missing container is fine."""
+    if not name:
+        return
+    try:
+        _docker("stop", "-t", "5", name, check=False, timeout=60)
+    except subprocess.TimeoutExpired:
+        pass
+    _docker_rm(name)
+
+
+def container_alive(name: str) -> str | None:
+    """None while the container runs, else why not (for wait_http's `alive`)."""
+    result = _docker("inspect", "-f", "{{.State.Running}} {{.State.ExitCode}}", name, check=False, timeout=15)
+    if result.returncode != 0:
+        return f"container {name} is gone"
+    running, _, code = result.stdout.strip().partition(" ")
+    if running == "true":
+        return None
+    return f"container {name} exited (exit {code or '?'})"
+
+
+def throttled(check, interval: float = 0.5):
+    """Call `check` at most every `interval` seconds, repeating the last answer."""
+    state = {"at": -1e9, "value": None}
+
+    def wrapper():
+        now = time.monotonic()
+        if now - state["at"] >= interval:
+            state["value"] = check()
+            state["at"] = now
+        return state["value"]
+
+    return wrapper
+
+
+def _follow_logs(name: str, log_path: Path) -> subprocess.Popen:
+    """`docker logs -f NAME` appended to `log_path`, in its own process group."""
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    log = log_path.open("ab")
+    try:
+        return subprocess.Popen(
+            ["docker", "logs", "-f", name],
+            cwd=ROOT,
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+    finally:
+        log.close()
+
+
 # --------------------------------------------------------------------------- #
 # Harness
 # --------------------------------------------------------------------------- #
@@ -533,6 +737,16 @@ class Harness:
         self.metrics_port = free_port()
         self.admin_port = free_port()
         self.container = ""
+        self.runtime = getattr(args, "runtime", None) or default_runtime()
+        self.gateway_image = getattr(args, "gateway_image", None) or ""
+        self.cp_image = getattr(args, "cp_image", None) or ""
+        run_id = secrets.token_hex(4)
+        self.cp_container_name = f"lw-bench-cp-{run_id}"
+        self.gateway_container_name = f"lw-bench-gw-{run_id}"
+        self.migrate_container_name = f"lw-bench-migrate-{run_id}"
+        self.cp_container = ""
+        self.gateway_container = ""
+        self.log_followers: dict[str, subprocess.Popen] = {}
         self.cp_proc: subprocess.Popen | None = None
         self.gateway_proc: subprocess.Popen | None = None
         self.session: AdminSession | None = None
@@ -548,8 +762,7 @@ class Harness:
             for key, value in os.environ.items()
             if not key.startswith(("LUMEWARP_", "OTEL_"))
         }
-        self.cp_env = {
-            **self.base_env,
+        self.cp_vars = {
             "LUMEWARP_DATABASE_URL": self.asyncpg_url,
             "LUMEWARP_BREAK_GLASS_PASSWORD": self.break_glass_password,
             "LUMEWARP_DEV_MODE": "true",
@@ -562,6 +775,7 @@ class Harness:
             "LUMEWARP_GRPC_BIND": f"127.0.0.1:{self.grpc_port}",
             "LUMEWARP_METRICS_BIND": f"127.0.0.1:{self.metrics_port}",
         }
+        self.cp_env = {**self.base_env, **self.cp_vars}
         self.gateway_env = {
             **self.base_env,
             ZONE_TOKEN_ENV: self.gateway_token,
@@ -569,10 +783,21 @@ class Harness:
             "RUST_LOG": "info",
         }
         self.shared_limits_url = os.environ.get("BENCH_SHARED_LIMITS_REDIS_URL") or None
+        if self.runtime == "container" and self.shared_limits_url:
+            # Read by the gateway's clap `env`; keeps a password out of `ps`.
+            self.gateway_env[SHARED_LIMITS_ENV] = self.shared_limits_url
         self.gateway_bin = Path(os.environ.get("LUMEWARP_BIN", ROOT / "gateway/target/release/lumewarp"))
         self.api_base = f"http://127.0.0.1:{self.http_port}/api/v1"
         self.gateway_url = f"http://127.0.0.1:{args.gateway_port}"
         self.admin_url = f"http://127.0.0.1:{self.admin_port}"
+
+    @property
+    def containerized(self) -> bool:
+        return self.runtime == "container"
+
+    @property
+    def cp_cpuset(self) -> str | None:
+        return self.args.cpuset_cp or self.args.cpuset_db
 
     @property
     def plain_url(self) -> str:
@@ -625,9 +850,17 @@ class Harness:
         if self.gateway_proc is not None:
             _stop_process(self.gateway_proc, "gateway", self.logs / "gateway.log")
             self.gateway_proc = None
+        if self.gateway_container:
+            _docker_stop_rm(self.gateway_container)
+            self.gateway_container = ""
         if self.cp_proc is not None:
             _stop_process(self.cp_proc, "control plane", self.logs / "cp.log")
             self.cp_proc = None
+        if self.cp_container:
+            _docker_stop_rm(self.cp_container)
+            self.cp_container = ""
+        for role in list(self.log_followers):
+            _stop_process(self.log_followers.pop(role), f"{role} log follower")
         if self.container:
             _docker_rm(self.container)
             self.container = ""
@@ -644,7 +877,15 @@ class Harness:
         pids = data.get("pids") or {}
         _stop_pid(int(pids.get("gateway") or 0), str(self.state_dir / "gateway-state"), "gateway")
         _stop_pid(int(pids.get("gateway") or 0), "lumewarp", "gateway")
+        containers = data.get("containers") or {}
+        followers = data.get("log_followers") or {}
+        _docker_stop_rm(str(containers.get("gateway") or ""))
         _stop_pid(int(pids.get("cp") or 0), "lumewarp_control_plane", "control plane")
+        _docker_stop_rm(str(containers.get("cp") or ""))
+        for role in ("gateway", "cp"):
+            name = str(containers.get(role) or "")
+            if name:
+                _stop_pid(int(followers.get(role) or 0), name, f"{role} log follower")
         _docker_rm(str(data.get("pg_container") or ""))
         data.pop("admin_auth", None)
         data["stopped_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
@@ -652,11 +893,16 @@ class Harness:
         print(f"cp_harness: down ({self.state_dir})")
 
     def _validate(self) -> None:
-        for tool in ("docker", "uv"):
-            if not _which(tool):
-                raise RuntimeError(f"missing required tool: {tool}")
-        if not self.gateway_bin.is_file():
-            raise RuntimeError(f"gateway binary not found: {self.gateway_bin} (build it with cargo build --release)")
+        if self.runtime not in RUNTIMES:
+            raise RuntimeError(f"--runtime must be one of {', '.join(RUNTIMES)}, not {self.runtime!r}")
+        if self.containerized:
+            self._validate_container()
+        else:
+            for tool in ("docker", "uv"):
+                if not _which(tool):
+                    raise RuntimeError(f"missing required tool: {tool}")
+            if not self.gateway_bin.is_file():
+                raise RuntimeError(f"gateway binary not found: {self.gateway_bin} (build it with cargo build --release)")
         if not (1 <= self.args.gateway_port <= 65535):
             raise RuntimeError("--gateway-port must be 1..65535")
         if not port_free(self.args.gateway_port):
@@ -677,6 +923,21 @@ class Harness:
         parsed = urllib.parse.urlsplit(self.args.mock_url)
         if parsed.scheme not in ("http", "https") or not parsed.netloc:
             raise RuntimeError(f"--mock-url must be an http(s) URL: {self.args.mock_url!r}")
+
+    def _validate_container(self) -> None:
+        if not _which("docker"):
+            raise RuntimeError("missing required tool: docker")
+        for flag, env, image in (
+            ("--gateway-image", "LUMEWARP_GATEWAY_IMAGE", self.gateway_image),
+            ("--cp-image", "LUMEWARP_CP_IMAGE", self.cp_image),
+        ):
+            if not image:
+                raise RuntimeError(f"--runtime container needs {flag} (or {env})")
+            result = _docker("image", "inspect", "--format", "{{.Id}}", image, check=False, timeout=30)
+            if result.returncode != 0:
+                raise RuntimeError(
+                    f"image {image} not found locally ({flag}); the harness does not build or pull images"
+                )
 
     def _start_db(self) -> None:
         name = f"lw-bench-pg-{secrets.token_hex(4)}"
@@ -701,8 +962,8 @@ class Harness:
             f"POSTGRES_DB={PG_DB}",
             PG_IMAGE,
         ]
+        self.container = name  # before `docker run`, so an interrupt still removes it
         result = _docker(*args, timeout=120)
-        self.container = name
         (self.logs / "docker.log").write_text(result.stdout + result.stderr, encoding="utf-8")
         wait_until(
             lambda: _docker(
@@ -715,6 +976,9 @@ class Harness:
         )
 
     def _migrate(self) -> None:
+        if self.containerized:
+            self._migrate_container()
+            return
         log = self.logs / "migrate.log"
         result = subprocess.run(
             [
@@ -738,7 +1002,60 @@ class Harness:
         if result.returncode != 0:
             raise RuntimeError(f"control-plane migrate failed:\n{_tail(log)}")
 
+    def _migrate_container(self) -> None:
+        log = self.logs / "migrate.log"
+        argv = docker_cp_argv(
+            image=self.cp_image,
+            name=self.migrate_container_name,
+            command="migrate",
+            env_names=list(self.cp_vars),
+            cpuset=self.cp_cpuset,
+        )
+        try:
+            result = subprocess.run(
+                argv, cwd=ROOT, env=self.cp_env, capture_output=True, text=True, timeout=600
+            )
+        except subprocess.TimeoutExpired:
+            _docker_rm(self.migrate_container_name)
+            raise RuntimeError("control-plane migrate container timed out after 600s") from None
+        log.write_text(result.stdout + result.stderr, encoding="utf-8")
+        if result.returncode != 0:
+            _docker_rm(self.migrate_container_name)
+            raise RuntimeError(f"control-plane migrate failed:\n{_tail(log)}")
+
+    def _run_detached(self, argv: list[str], env: dict[str, str], name: str, role: str, log_name: str) -> None:
+        # Record the name first: an interrupt or timeout while `docker run -d`
+        # is running may leave the container behind, and cleanup() removes it
+        # by name (a missing name is tolerated).
+        if role == "cp":
+            self.cp_container = name
+        else:
+            self.gateway_container = name
+        result = subprocess.run(argv, cwd=ROOT, env=env, capture_output=True, text=True, timeout=120)
+        if result.returncode != 0:
+            raise RuntimeError(f"docker run {name} failed ({result.returncode}):\n{result.stderr.strip()}")
+        self.log_followers[role] = _follow_logs(name, self.logs / log_name)
+
+    def _start_cp_container(self) -> None:
+        argv = docker_cp_argv(
+            image=self.cp_image,
+            name=self.cp_container_name,
+            command="serve",
+            env_names=list(self.cp_vars),
+            cpuset=self.cp_cpuset,
+        )
+        self._run_detached(argv, self.cp_env, self.cp_container_name, "cp", "cp.log")
+        wait_http(
+            f"http://127.0.0.1:{self.http_port}/readyz",
+            180,
+            alive=throttled(lambda: container_alive(self.cp_container_name)),
+            what="control plane /readyz",
+        )
+
     def _start_cp(self) -> None:
+        if self.containerized:
+            self._start_cp_container()
+            return
         argv = [
             "uv",
             "run",
@@ -754,7 +1071,7 @@ class Harness:
             argv,
             self.cp_env,
             self.logs / "cp.log",
-            self.args.cpuset_cp or self.args.cpuset_db,
+            self.cp_cpuset,
             "control plane",
         )
         wait_http(
@@ -900,7 +1217,40 @@ COMMIT;
             encoding="utf-8",
         )
 
+    def _start_gateway_container(self) -> None:
+        # Created by the caller (not dockerd) so it stays owned by the host user.
+        (self.state_dir / "gateway-state").mkdir(parents=True, exist_ok=True)
+        argv = docker_gateway_argv(
+            image=self.gateway_image,
+            name=self.gateway_container_name,
+            uid=os.getuid(),
+            gid=os.getgid(),
+            cpuset=self.args.cpuset_gateway,
+            state_dir=self.state_dir,
+            grpc_port=self.grpc_port,
+            shared_limits_url=self.shared_limits_url,
+        )
+        self._run_detached(argv, self.gateway_env, self.gateway_container_name, "gateway", "gateway.log")
+        wait_http(
+            f"{self.admin_url}/healthz",
+            60,
+            alive=throttled(lambda: container_alive(self.gateway_container_name)),
+            what="gateway /healthz",
+        )
+
+    def _gateway_gone(self):
+        """A callable returning why the gateway stopped, or None while it runs."""
+        if self.containerized:
+            name = self.gateway_container_name
+            return throttled(lambda: container_alive(name))
+        proc = self.gateway_proc
+        assert proc is not None
+        return lambda: None if proc.poll() is None else f"exit {proc.returncode}"
+
     def _start_gateway(self) -> None:
+        if self.containerized:
+            self._start_gateway_container()
+            return
         argv = [
             str(self.gateway_bin),
             "--control-plane",
@@ -953,12 +1303,13 @@ COMMIT;
         return status, raw.decode("utf-8", "replace")[:500]
 
     def _wait_applied(self) -> None:
-        assert self.gateway_proc is not None
+        gone = self._gateway_gone()
         deadline = time.monotonic() + 240
         last = "no snapshot yet"
         while time.monotonic() < deadline:
-            if self.gateway_proc.poll() is not None:
-                raise RuntimeError("gateway exited before applying a snapshot")
+            reason = gone()
+            if reason:
+                raise RuntimeError(f"gateway exited before applying a snapshot ({reason})")
             latest = self._latest_config()
             applied = self.gateway_version()
             if latest is not None and applied is not None and applied == latest["version"]:
@@ -1018,10 +1369,16 @@ COMMIT;
             "db_url": self.plain_url,
             "cp_database_url": self.asyncpg_url,
             "pg_container": self.container,
-            "pids": {
-                "cp": self.cp_proc.pid if self.cp_proc else None,
-                "gateway": self.gateway_proc.pid if self.gateway_proc else None,
-            },
+            **runtime_fields(
+                self.runtime,
+                cp_container=self.cp_container,
+                gateway_container=self.gateway_container,
+                cp_image=self.cp_image,
+                gateway_image=self.gateway_image,
+                cp_pid=self.cp_proc.pid if self.cp_proc else None,
+                gateway_pid=self.gateway_proc.pid if self.gateway_proc else None,
+            ),
+            "log_followers": {role: proc.pid for role, proc in self.log_followers.items()},
             "zone": ZONE,
             "versions": {
                 "cp": latest["version"] if latest else None,
@@ -1039,8 +1396,8 @@ COMMIT;
         path = self.state_dir / HARNESS_FILE
         _write_private_json(path, data)
         print(
-            f"cp_harness: up zone={ZONE} pg={self.container} gateway={self.gateway_url} "
-            f"cp={data['cp_url']}"
+            f"cp_harness: up runtime={self.runtime} zone={ZONE} pg={self.container} "
+            f"gateway={self.gateway_url} cp={data['cp_url']}"
         )
         print(f"cp_harness: wrote {path}")
 
@@ -1071,6 +1428,21 @@ def build_parser() -> argparse.ArgumentParser:
     up.add_argument("--keys", type=int, default=0)
     up.add_argument("--embedding", action="store_true")
     up.add_argument("--auth-keys", type=int, default=1)
+    up.add_argument(
+        "--runtime",
+        default=default_runtime(),
+        help="host (binary + uv, default) or container (images); default from BENCH_RUNTIME",
+    )
+    up.add_argument(
+        "--gateway-image",
+        default=os.environ.get("LUMEWARP_GATEWAY_IMAGE") or None,
+        help="gateway image for --runtime container (default LUMEWARP_GATEWAY_IMAGE)",
+    )
+    up.add_argument(
+        "--cp-image",
+        default=os.environ.get("LUMEWARP_CP_IMAGE") or None,
+        help="control-plane image for --runtime container (default LUMEWARP_CP_IMAGE)",
+    )
     down = sub.add_parser("down", help="stop the gateway and control plane and remove the container")
     down.add_argument("--state-dir", required=True)
     return parser

@@ -122,6 +122,30 @@ class CompareTest(unittest.TestCase):
             compare.check_compatibility([a], [b])
         self.assertIn("profile differs", str(ctx.exception))
 
+    def test_refuses_mismatched_runtime(self) -> None:
+        a = self.run_a(p99=1.0)
+        b = self.run_b(p99=1.2, runtime="container")
+        with self.assertRaises(compare.CompatibilityError) as ctx:
+            compare.check_compatibility([a], [b])
+        self.assertIn("runtime differs: container, host", str(ctx.exception))
+        forced = compare.check_compatibility([a], [b], force=True)
+        self.assertTrue(forced["forced"])
+        markdown = compare.render_markdown(compare.build_comparison([a], [b]), forced)
+        self.assertIn("- runtime: host / container", markdown)
+
+    def test_schema2_meta_counts_as_host(self) -> None:
+        legacy = self.run_a(p99=1.0, schema_version=2, runtime=None)
+        self.assertNotIn("runtime", legacy["meta"]["config"])
+        current = self.run_b(p99=1.2)
+        self.assertEqual(current["meta"]["schema_version"], 3)
+        compatibility = compare.check_compatibility([legacy], [current])
+        self.assertEqual(compatibility["runtimes"], ["host"])
+        self.assertFalse(compatibility["forced"])
+        # A schema-2 host baseline is still refused against a container run.
+        container = self.run_b("c", p99=1.2, runtime="container")
+        with self.assertRaises(compare.CompatibilityError):
+            compare.check_compatibility([legacy], [container])
+
     def test_config_difference_is_a_warning(self) -> None:
         a = self.run_a(p99=1.0)
         b = self.run_b(p99=1.2)
