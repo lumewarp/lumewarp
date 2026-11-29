@@ -990,7 +990,7 @@ function TeamSettings({ team }: { team: TeamAny }) {
           value={form.values.member_rpm_default}
           onChange={(value) => form.set("member_rpm_default", value)}
           error={form.errors.member_rpm_default}
-          hint="Member exceptions override this default, which remains capped by the team and is shared across gateways that use the same Redis namespace, otherwise counted per gateway."
+          hint="Blank removes the member default, and the team's limit still applies; member exceptions override it, it stays capped by the team and is shared across gateways that use the same Redis namespace, otherwise counted per gateway."
         />
         <NumberField
           label="Member default tokens per minute"
@@ -998,7 +998,7 @@ function TeamSettings({ team }: { team: TeamAny }) {
           value={form.values.member_tpm_default}
           onChange={(value) => form.set("member_tpm_default", value)}
           error={form.errors.member_tpm_default}
-          hint="A changed value may not exceed the team's effective value and is shared across gateways that use the same Redis namespace, otherwise counted per gateway."
+          hint="Blank removes the member default, and the team's limit still applies; a changed value may not exceed the team's effective value and is shared across gateways that use the same Redis namespace, otherwise counted per gateway."
         />
         <NumberField
           label="Max keys per member"

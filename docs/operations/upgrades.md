@@ -29,7 +29,10 @@ backup to roll back.
   `api_keys`; the stored values are lost. A limit row left with no values is deleted
   (`zone_limits` with no rpm, tpm or budget; `zone_member_defaults` with neither rpm nor
   tpm), as the API already did for an all-null write; every other row keeps its values.
-  There is no downgrade. A standalone gateway YAML that sets
+  There is no downgrade. The old control plane still reads these columns, so stop it (or
+  scale it to 0) before migrating; otherwise it answers with errors and its compiler fails
+  until the new version replaces it, while gateways keep serving from their snapshots and
+  spool usage. A standalone gateway YAML that sets
   `max_parallel_requests` no longer parses, and the gateway refuses to start; delete the
   key. The control-plane API still accepts `max_parallel` in request bodies as a
   deprecated, ignored field, so a script that sends it keeps working but silently loses

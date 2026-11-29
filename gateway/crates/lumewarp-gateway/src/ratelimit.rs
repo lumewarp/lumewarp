@@ -742,8 +742,9 @@ impl Registry {
     /// scopes whose view of the others' half or finite share still needs
     /// refreshing.
     ///
-    /// Dirty, finite-share and multi-gateway scopes are read every interval. A clean scope with only local counts, no share and one
-    /// gateway is read every fifth interval: fewer reads keep a large number
+    /// Dirty, finite-share and multi-gateway scopes are read every interval.
+    /// A clean scope with only local counts, no share and one gateway is read
+    /// every fifth interval: fewer reads keep a large number
     /// of recently used keys from loading Redis, at the cost of noticing a
     /// joining gateway within five intervals instead of one.
     ///
@@ -887,8 +888,9 @@ impl Registry {
     ///
     /// `retain` can remove an idle entry between the `get` and the clone in
     /// `state`: the request that won that race counts into an orphaned entry
-    /// whose count is never written. The lost count is one request, and only
-    /// for an entry that was already idle, so it is accepted rather than
+    /// whose count is never written. The lost count is one request or one
+    /// response's tpm charge (no request pins its scope while it streams), and
+    /// only for an entry that was already idle, so it is accepted rather than
     /// serializing every admit behind prune.
     pub fn prune(&self) {
         let minute = self.minute_now();
