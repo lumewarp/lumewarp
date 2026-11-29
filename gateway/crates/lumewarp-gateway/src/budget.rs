@@ -34,7 +34,10 @@
 //! The cutoff is `as_of - REPORT_LAG_MS`: events that completed shortly before
 //! `as_of` may still sit in the usage queue, the spool or a batch in flight
 //! and not be in the control plane's total yet. Counting that margin twice
-//! rejects slightly early; the alternative is spend that nobody counts.
+//! rejects slightly early; the alternative is spend that nobody counts. A
+//! longer backlog (the spool replaying after a control-plane outage) moves the
+//! cutoff back to the oldest event the control plane has not accepted yet
+//! ([`Undelivered`], kept by the usage reporter).
 //!
 //! A scope is ignored once `window_end` has passed (the UTC month ended) until
 //! a newer snapshot arrives.
@@ -102,6 +105,34 @@ use crate::{ratelimit::clock, runtime::Runtime, usage_spool::crc32};
 /// Events completed this long before `as_of` may not be in the control
 /// plane's total yet (1 s report flush, a spooled batch, ingest).
 pub const REPORT_LAG_MS: i64 = 3_000;
+
+/// Completion time of the oldest usage event this process has not yet had
+/// accepted by the control plane (`i64::MAX` when none is pending). The usage
+/// reporter keeps it; [`Guard::bind`] never moves a cutoff past it, so spend
+/// still waiting in the spool (a backlog after a control-plane outage) is
+/// never assumed to be inside a newer snapshot's `remaining`.
+#[derive(Debug)]
+pub struct Undelivered(AtomicI64);
+
+impl Undelivered {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self(AtomicI64::new(i64::MAX)))
+    }
+
+    pub fn set(&self, since_unix_ms: Option<i64>) {
+        self.0
+            .store(since_unix_ms.unwrap_or(i64::MAX), Ordering::Release);
+    }
+
+    /// Lowers the mark to `since_unix_ms` unless an older event is pending.
+    pub fn lower(&self, since_unix_ms: i64) {
+        self.0.fetch_min(since_unix_ms, Ordering::AcqRel);
+    }
+
+    pub fn get(&self) -> i64 {
+        self.0.load(Ordering::Acquire)
+    }
+}
 /// Samples kept per scope in memory.
 const MAX_SAMPLES: usize = 128;
 /// Samples written per scope to the ledger.
@@ -367,6 +398,8 @@ pub struct Guard {
     last_fingerprint: Mutex<u64>,
     /// The field this process publishes under; restored from the ledger.
     lineage: Mutex<Arc<str>>,
+    /// The usage reporter's undelivered mark (control-plane mode only).
+    undelivered: Mutex<Option<Arc<Undelivered>>>,
 }
 
 /// One scope's write and read for a sync.
@@ -411,7 +444,29 @@ impl Guard {
             scopes: Mutex::new(HashMap::new()),
             last_fingerprint: Mutex::new(0),
             lineage: Mutex::new(uuid::Uuid::now_v7().simple().to_string().into()),
+            undelivered: Mutex::new(None),
         }
+    }
+
+    /// Bounds every later cutoff by the reporter's undelivered mark.
+    pub fn track_delivery(&self, undelivered: Arc<Undelivered>) {
+        *self
+            .undelivered
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(undelivered);
+    }
+
+    /// `as_of - REPORT_LAG_MS`, or earlier while this process still has
+    /// undelivered usage completed before that.
+    fn cutoff(&self, as_of_unix_ms: i64) -> i64 {
+        let cutoff = as_of_unix_ms.saturating_sub(REPORT_LAG_MS);
+        let pending = self
+            .undelivered
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .map_or(i64::MAX, |u| u.get());
+        cutoff.min(pending.saturating_sub(1))
     }
 
     /// The field this process publishes its spend under.
@@ -528,7 +583,7 @@ impl Guard {
     /// snapshot that is later refused changes nothing.
     pub fn bind(&self, scope: &BudgetScope, as_of_unix_ms: i64) -> BudgetRef {
         let counter = self.scope(&scope.id, clock::unix_ms());
-        let cutoff = as_of_unix_ms.saturating_sub(REPORT_LAG_MS);
+        let cutoff = self.cutoff(as_of_unix_ms);
         counter
             .window_end
             .fetch_max(scope.window_end_unix_ms, Ordering::Relaxed);
@@ -893,6 +948,44 @@ mod tests {
         // Spend after the swap is counted on top, once.
         charge(std::slice::from_ref(&next), 50);
         assert_eq!(counter.cum() - next.baseline, 250);
+    }
+
+    #[test]
+    fn undelivered_usage_keeps_the_cutoff_before_it() {
+        let guard = Guard::new();
+        let undelivered = Undelivered::new();
+        guard.track_delivery(undelivered.clone());
+        let counter = guard.scope("team:t", now());
+        {
+            let mut samples = counter.samples();
+            *samples = vec![
+                Sample { ts: T0, cum: 0 },
+                Sample {
+                    ts: T0 + 1_000,
+                    cum: 400,
+                },
+                Sample {
+                    ts: T0 + 60_000,
+                    cum: 900,
+                },
+            ];
+        }
+        counter.cum.store(900, Ordering::Relaxed);
+        let as_of = T0 + 120_000;
+        // Everything delivered: only the lag margin is kept.
+        assert_eq!(guard.bind(&scope("team:t", 1_000), as_of).baseline, 900);
+        // An outage backlog from T0+2s is still in the spool: the 500 spent
+        // since then is not inside the snapshot's `remaining` yet.
+        undelivered.set(Some(T0 + 2_000));
+        let backlog = guard.bind(&scope("team:t", 1_000), as_of);
+        assert_eq!(backlog.baseline, 400);
+        // Delivered again: the next snapshot drops it.
+        undelivered.set(None);
+        assert_eq!(guard.bind(&scope("team:t", 1_000), as_of).baseline, 900);
+        // `lower` never raises a mark set by an older pending event.
+        undelivered.set(Some(T0 + 2_000));
+        undelivered.lower(T0 + 50_000);
+        assert_eq!(undelivered.get(), T0 + 2_000);
     }
 
     #[test]

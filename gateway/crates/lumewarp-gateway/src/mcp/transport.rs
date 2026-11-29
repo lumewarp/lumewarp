@@ -257,6 +257,7 @@ where
             let mut body = proxy::IdleBody::new(body, idle_timeout, body_span);
             let mut usage = usage;
             let mut outcome = RequestOutcome::Completed;
+            let mut error_code = "";
             let mut events = super::sse::Events::default();
             let mut total = 0usize;
             loop {
@@ -274,6 +275,7 @@ where
                     Err(error) => {
                         // A broken or idle upstream body is a mid-stream failure.
                         if error.is::<proxy::StreamIdleTimeoutError>() {
+                            error_code = "stream_idle_timeout";
                             let _ = tx
                                 .send(Err(std::io::Error::other("upstream stream idle timeout")))
                                 .await;
@@ -331,7 +333,9 @@ where
                     return;
                 }
             }
-            finish(&mut usage, outcome);
+            if let Some(recorder) = usage.as_mut() {
+                recorder.finish_with_code(outcome, error_code);
+            }
         }
         .instrument(span),
     );

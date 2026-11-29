@@ -69,12 +69,23 @@ pub struct SpoolConfig {
     pub segment_bytes: u64,
 }
 
+/// Smallest segment a small `max_bytes` shrinks segments to.
+const MIN_SEGMENT_BYTES: u64 = 64 * 1024;
+
 impl SpoolConfig {
+    /// A `max_bytes` below four segments shrinks the segments to a quarter of
+    /// it: the writer's current segment is never deleted, so its ACKed bytes
+    /// count against the cap until it rotates.
     pub fn new(dir: impl Into<PathBuf>, max_bytes: u64) -> Self {
+        let segment_bytes = if max_bytes == 0 {
+            SEGMENT_BYTES
+        } else {
+            (max_bytes / 4).clamp(MIN_SEGMENT_BYTES, SEGMENT_BYTES)
+        };
         Self {
             dir: dir.into(),
             max_bytes,
-            segment_bytes: SEGMENT_BYTES,
+            segment_bytes,
         }
     }
 }
@@ -151,6 +162,17 @@ impl SpoolReader {
         (self.fill(&mut one, 1).await > 0)
             .then(|| one.pop())
             .flatten()
+    }
+
+    /// Completion time of the next unread event, without consuming it. A
+    /// corrupt frame in front of it is read (and counted) again later.
+    pub async fn peek_timestamp(&mut self) -> Option<i64> {
+        let (position, pending_end) = (self.position, self.pending_end);
+        let mut one = Vec::with_capacity(1);
+        self.fill(&mut one, 1).await;
+        self.position = position;
+        self.pending_end = pending_end;
+        one.first().map(|event| event.timestamp_unix_ms)
     }
 
     /// End position of the last frame handed out since the last call. The
@@ -404,6 +426,7 @@ impl Spool {
             file,
             seq: opened.writer_seq,
             len: opened.writer_len,
+            broken: false,
             batch: Vec::with_capacity(WRITER_BATCH),
             metrics,
         };
@@ -421,6 +444,9 @@ struct SpoolWriter {
     seq: u64,
     /// Durable (or just appended) bytes in `file`; published after fsync.
     len: u64,
+    /// `file` may hold a partial frame past `len` (a failed write could not be
+    /// truncated): the next frame goes to a new segment.
+    broken: bool,
     batch: Vec<UsageEvent>,
     metrics: Arc<Metrics>,
 }
@@ -497,9 +523,11 @@ impl SpoolWriter {
         let mut events = std::mem::take(&mut self.batch);
         let mut full = 0u64;
         let mut corrupt = 0u64;
-        let mut fatal = false;
+        // A failed rotation or truncate drops the rest of this batch; the next
+        // batch tries again, so a transient ENOSPC/EMFILE never stops the spool.
+        let mut skip_rest = false;
         for event in events.drain(..) {
-            if fatal {
+            if skip_rest {
                 full += 1;
                 continue;
             }
@@ -519,12 +547,12 @@ impl SpoolWriter {
                 full += 1;
                 continue;
             }
-            if self.shared.segment_bytes > 0
-                && self.len > 0
-                && self.len.saturating_add(frame_len) > self.shared.segment_bytes
-                && !self.rotate().await
-            {
-                fatal = true;
+            let needs_rotation = self.broken
+                || (self.shared.segment_bytes > 0
+                    && self.len > 0
+                    && self.len.saturating_add(frame_len) > self.shared.segment_bytes);
+            if needs_rotation && !self.rotate().await {
+                skip_rest = true;
                 full += 1;
                 continue;
             }
@@ -539,8 +567,9 @@ impl SpoolWriter {
                     tracing::error!(%err, "usage spool write failed; dropping the batch tail");
                     full += 1;
                     if self.truncate_after_error().await.is_err() {
-                        fatal = true;
+                        self.broken = true;
                     }
+                    skip_rest = true;
                 }
             }
         }
@@ -550,11 +579,6 @@ impl SpoolWriter {
         }
         if corrupt > 0 {
             self.metrics.usage_spool_dropped_n("corrupt", corrupt);
-        }
-        if fatal {
-            self.shared.closed.store(true, Ordering::Release);
-            self.shared.notify.notify_one();
-            return;
         }
         if let Err(err) = self.file.sync_all().await {
             // The bytes are in the file; publishing lets the reporter send
@@ -568,7 +592,12 @@ impl SpoolWriter {
     async fn rotate(&mut self) -> bool {
         if let Err(err) = self.file.sync_all().await {
             tracing::error!(%err, "usage spool fsync before rotation failed");
-            return false;
+            // A broken segment is abandoned anyway; its frames up to `len`
+            // were fsynced by an earlier batch or are lost like any unsynced
+            // tail.
+            if !self.broken {
+                return false;
+            }
         }
         self.publish();
         let seq = self.seq.saturating_add(1);
@@ -582,6 +611,7 @@ impl SpoolWriter {
                 self.file = file;
                 self.seq = seq;
                 self.len = 0;
+                self.broken = false;
                 self.shared.notify.notify_one();
                 self.metrics
                     .usage_spool_segments(lock(&self.shared.segments).len());
@@ -1235,6 +1265,51 @@ mod tests {
             })
             .sum();
         assert!(bytes <= 200, "spool grew to {bytes} bytes");
+    }
+
+    #[test]
+    fn a_small_cap_shrinks_the_segments() {
+        assert_eq!(SpoolConfig::new("d", 0).segment_bytes, SEGMENT_BYTES);
+        assert_eq!(SpoolConfig::new("d", 1 << 40).segment_bytes, SEGMENT_BYTES);
+        assert_eq!(
+            SpoolConfig::new("d", 10 << 20).segment_bytes,
+            (10 << 20) / 4
+        );
+        assert_eq!(SpoolConfig::new("d", 1000).segment_bytes, MIN_SEGMENT_BYTES);
+    }
+
+    #[tokio::test]
+    async fn acked_events_never_fill_a_cap_below_one_default_segment() {
+        let dir = tempfile::tempdir().unwrap();
+        let metrics = metrics();
+        let (tx, rx) = mpsc::channel(32);
+        let (mut reader, handle) = spawn(
+            SpoolConfig::new(dir.path(), 256 * 1024),
+            rx,
+            metrics.clone(),
+        )
+        .await
+        .unwrap();
+        // 1 MiB of usage through a 256 KiB cap, ACKed batch by batch.
+        for batch in 0..20 {
+            let values: Vec<_> = (0..10)
+                .map(|i| sized_event(&format!("e{batch}-{i}"), 5000))
+                .collect();
+            send(&tx, &values).await;
+            assert_eq!(read(&mut reader, values.len()).await, values);
+            let end = reader.take_end().unwrap();
+            reader.commit(end, 0).await;
+        }
+        drop(tx);
+        handle.task.unwrap().abort();
+        let text = metrics.encode(&InFlightRegistry::default()).unwrap();
+        let full = "lumewarp_usage_spool_dropped_total{reason=\"full\"}";
+        assert!(
+            text.lines()
+                .filter(|line| line.starts_with(full))
+                .all(|line| line.ends_with(" 0")),
+            "{text}"
+        );
     }
 
     #[test]

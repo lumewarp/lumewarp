@@ -1324,13 +1324,17 @@ impl fmt::Display for StreamIdleTimeoutError {
 impl Error for StreamIdleTimeoutError {}
 
 /// Bounds the gap between upstream frames. The timer exists only when enabled
-/// and is reset on every frame; a timeout yields one error frame, then EOF.
+/// and restarts at the first poll after each frame, so time the downstream
+/// spends not polling (a slow client, backpressure) never counts as upstream
+/// silence; a timeout yields one error frame, then EOF.
 pub struct IdleBody<B> {
     inner: B,
     timeout: Duration,
     deadline: Option<Pin<Box<Sleep>>>,
     span: tracing::Span,
     timed_out: bool,
+    /// A frame was handed out: restart the deadline at the next poll.
+    restart: bool,
 }
 
 impl<B> IdleBody<B> {
@@ -1341,6 +1345,7 @@ impl<B> IdleBody<B> {
             deadline: (!timeout.is_zero()).then(|| Box::pin(tokio::time::sleep(timeout))),
             span,
             timed_out: false,
+            restart: true,
         }
     }
 
@@ -1378,6 +1383,9 @@ where
         if self.timed_out {
             return Poll::Ready(None);
         }
+        if std::mem::take(&mut self.restart) {
+            self.reset();
+        }
         match Pin::new(&mut self.inner).poll_frame(cx) {
             Poll::Pending => {
                 if let Some(deadline) = self.deadline.as_mut() {
@@ -1389,7 +1397,7 @@ where
                 Poll::Pending
             }
             Poll::Ready(Some(Ok(frame))) => {
-                self.reset();
+                self.restart = true;
                 Poll::Ready(Some(Ok(frame)))
             }
             Poll::Ready(Some(Err(error))) => Poll::Ready(Some(Err(error.into()))),
@@ -1706,6 +1714,62 @@ mod tests {
             metrics.contains("lumewarp_upstream_errors_total{model=\"d\",kind=\"stream\"} 1"),
             "{metrics}"
         );
+    }
+
+    /// One frame, then a second one 10 ms after it is first asked for.
+    struct SlowSecond {
+        sent: u8,
+        delay: Option<Pin<Box<Sleep>>>,
+    }
+
+    impl Body for SlowSecond {
+        type Data = Bytes;
+        type Error = std::io::Error;
+        fn poll_frame(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+        ) -> Poll<Option<Result<Frame<Bytes>, std::io::Error>>> {
+            match self.sent {
+                0 => {
+                    self.sent = 1;
+                    Poll::Ready(Some(Ok(Frame::data(Bytes::from_static(b"a")))))
+                }
+                1 => {
+                    let delay = self.delay.get_or_insert_with(|| {
+                        Box::pin(tokio::time::sleep(Duration::from_millis(10)))
+                    });
+                    if delay.as_mut().poll(cx).is_pending() {
+                        return Poll::Pending;
+                    }
+                    self.sent = 2;
+                    Poll::Ready(Some(Ok(Frame::data(Bytes::from_static(b"b")))))
+                }
+                _ => Poll::Ready(None),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_slow_reader_is_not_an_idle_upstream() {
+        let mut body = IdleBody::new(
+            SlowSecond {
+                sent: 0,
+                delay: None,
+            },
+            Duration::from_millis(50),
+            tracing::Span::none(),
+        );
+        assert_eq!(
+            body.frame().await.unwrap().unwrap().into_data().unwrap(),
+            Bytes::from_static(b"a")
+        );
+        // The client stops reading for longer than the idle timeout.
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert_eq!(
+            body.frame().await.unwrap().unwrap().into_data().unwrap(),
+            Bytes::from_static(b"b")
+        );
+        assert!(body.frame().await.is_none());
     }
 
     #[test]

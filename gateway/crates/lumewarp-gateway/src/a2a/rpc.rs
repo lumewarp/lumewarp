@@ -1239,6 +1239,7 @@ async fn pump<B>(
     // `None` while the stream is healthy; a mid-stream failure decides the
     // recorded outcome. The upstream ending its stream normally is `Completed`.
     let mut failure: Option<RequestOutcome> = None;
+    let mut error_code = "";
     'outer: loop {
         // A client that goes away is noticed even while the upstream is silent
         // or a hook is running (M5): `tx.closed()` resolves when the response
@@ -1255,6 +1256,7 @@ async fn pump<B>(
             Ok(frame) => frame,
             Err(error) => {
                 if error.is::<crate::proxy::StreamIdleTimeoutError>() {
+                    error_code = "stream_idle_timeout";
                     let _ = tx
                         .send(Err(std::io::Error::other("upstream stream idle timeout")))
                         .await;
@@ -1361,7 +1363,7 @@ async fn pump<B>(
         .metrics
         .a2a_upstream_duration(&state.agent)
         .observe(started.elapsed().as_secs_f64());
-    usage.finish(failure.unwrap_or(RequestOutcome::Completed));
+    usage.finish_with_code(failure.unwrap_or(RequestOutcome::Completed), error_code);
 }
 
 enum EventResult {

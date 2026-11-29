@@ -42,6 +42,17 @@ async def test_ensure_partitions_creates_the_rolling_window(session: AsyncSessio
     )
 
 
+async def test_short_retention_never_creates_partitions_it_drops(session: AsyncSession) -> None:
+    today = date(2031, 3, 15)
+    created = await partitions.ensure_partitions(session, today, retention_days=3)
+    assert min(created) == date(2031, 3, 12)
+    assert max(created) == date(2031, 3, 22)
+    now = datetime(2031, 3, 15, 12, tzinfo=UTC)
+    dropped = await partitions.apply_retention(session, 3, now=now)
+    # The fixture's own partitions (real dates) may go; none just created does.
+    assert not {drop.day for drop in dropped} & set(created)
+
+
 async def test_ensure_partition_for_late_event(session: AsyncSession) -> None:
     metrics = Metrics()
     late_day = date(2030, 1, 9)

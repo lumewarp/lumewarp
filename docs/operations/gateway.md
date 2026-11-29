@@ -311,15 +311,17 @@ enforcement while it is reachable.
 and then goes quiet would hold its `max_parallel` slot and the client connection forever.
 The gateway therefore aborts a response body that sends nothing for
 `server.stream_idle_timeout_ms` (default 300000, `0` disables) or
-`LUMEWARP_STREAM_IDLE_TIMEOUT_MS`, which wins. It restarts at every frame, so it limits the
-gap between frames, not the length of a stream, and applies to LLM response bodies, MCP
-responses and A2A responses. It is local to each gateway; the control plane
+`LUMEWARP_STREAM_IDLE_TIMEOUT_MS`, which wins (an invalid value is logged and ignored). It
+restarts whenever the gateway asks for the next frame, so it limits the upstream's gap
+between frames (time a slow client takes to read does not count), not the length of a
+stream, and applies to LLM response bodies, MCP responses and A2A responses. It is local to each gateway; the control plane
 does not send it.
 
 On expiry the client's response is cut (it sees a truncated chunked response, as for any
 other upstream failure after headers), the slot and guards are released, the usage event
-has outcome `upstream_error` with `error_code` `stream_idle_timeout`, and
-`lumewarp_upstream_errors_total{kind="stream"}` increments. There is no per-upstream
+has outcome `upstream_error` with `error_code` `stream_idle_timeout`, and for an LLM
+response `lumewarp_upstream_errors_total{kind="stream"}` increments (MCP and A2A have no
+upstream error counter). There is no per-upstream
 override yet.
 
 ## Shutdown and current limitations

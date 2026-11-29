@@ -979,6 +979,10 @@ class _ConfigService(config_service_pb2_grpc.ConfigServiceServicer):
             # The ACK names the warnings of the version now served; the previous version's
             # warnings must not outlive it.
             state.config_warnings = _config_warnings(reply.warnings)
+            if "config_warnings" in state.capabilities:
+                # Hello listed the names for the snapshot served at connect time; the
+                # ACKed version may reference others (or Hello had no snapshot at all).
+                state.visible_env = _visible_env(reply.visible_env)
             state.pending = None
             state.last_nack_version = None
             state.last_nack_code = None

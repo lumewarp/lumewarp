@@ -397,6 +397,7 @@ impl Client {
                     .observed
                     .retain_servers(routing_table.targets.servers().map(|s| s.name.as_ref()));
                 let warnings = routing_table.warnings().to_vec();
+                let visible_env = routing_table.visible_env().to_vec();
                 for warning in &warnings {
                     tracing::warn!(
                         version = next.version,
@@ -413,7 +414,11 @@ impl Client {
                 self.digest = digest;
                 self.has_base = true;
                 GatewayMessage {
-                    msg: Some(Msg::Ack(Ack { version, warnings })),
+                    msg: Some(Msg::Ack(Ack {
+                        version,
+                        warnings,
+                        visible_env,
+                    })),
                 }
             }
             Err(err) => {

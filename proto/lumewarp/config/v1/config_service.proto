@@ -246,6 +246,10 @@ message Ack {
   // Problems the gateway accepted with this version (see ConfigWarning);
   // empty when none.
   repeated ConfigWarning warnings = 2;
+  // Same as Hello.visible_env, for the snapshot this Ack accepts: the active
+  // snapshot changes after Hello (and a gateway that booted without a cached
+  // snapshot sends an empty list there).
+  repeated string visible_env = 3;
 }
 
 message Nack {

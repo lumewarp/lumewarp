@@ -284,9 +284,17 @@ impl TrafficRecorder {
     /// Records the stream's outcome and duration. Idempotent: a second call (or
     /// the `Drop` after it) does nothing.
     pub fn finish(&mut self, outcome: RequestOutcome) {
-        let Some(owned) = self.pending.take() else {
+        self.finish_with_code(outcome, "");
+    }
+
+    /// [`Self::finish`] with a usage `error_code` (empty: none).
+    pub fn finish_with_code(&mut self, outcome: RequestOutcome, error_code: &'static str) {
+        let Some(mut owned) = self.pending.take() else {
             return;
         };
+        if !error_code.is_empty() {
+            owned.error_code = error_code;
+        }
         // The LLM path reports a cancelled request with the synthetic 499, not
         // with the 200 the headers already carried.
         let status = if outcome == RequestOutcome::ClientCancelled {
@@ -1094,15 +1102,23 @@ pub fn spawn_reporter(cfg: ReporterConfig, metrics: Arc<Metrics>) -> (UsageSink,
 /// Starts the reporter backed by the durable on-disk spool. The writer drains
 /// the same bounded queue as `spawn_reporter`; the reporter reports what the
 /// writer published, so a crash replays every unACKed event.
+///
+/// `undelivered` (the budget guard's cutoff bound) is kept at the completion
+/// time of the oldest event the control plane has not accepted yet; it is set
+/// from the spool before this returns, so a backlog left by a previous process
+/// bounds the first snapshot compiled.
 pub async fn spawn_reporter_with_spool(
     cfg: ReporterConfig,
     spool: crate::usage_spool::SpoolConfig,
     metrics: Arc<Metrics>,
+    undelivered: Arc<crate::budget::Undelivered>,
 ) -> std::io::Result<(UsageSink, ReporterHandle)> {
     let (tx, rx) = mpsc::channel::<UsageEvent>(cfg.capacity.max(1));
-    let (reader, spool) = crate::usage_spool::spawn(spool, rx, metrics.clone()).await?;
+    let (mut reader, spool) = crate::usage_spool::spawn(spool, rx, metrics.clone()).await?;
+    undelivered.set(reader.peek_timestamp().await);
     let (stop, stopped) = oneshot::channel();
-    let reporter = Reporter::new(&cfg, metrics.clone());
+    let mut reporter = Reporter::new(&cfg, metrics.clone());
+    reporter.undelivered = Some(undelivered);
     let task = tokio::spawn(reporter.run(Source::Spool(reader), stopped));
     Ok((
         UsageSink {
@@ -1203,6 +1219,8 @@ struct Reporter {
     batch_max: usize,
     flush_interval: Duration,
     metrics: Arc<Metrics>,
+    /// Oldest unaccepted completion time, for the budget guard (spool only).
+    undelivered: Option<Arc<crate::budget::Undelivered>>,
 }
 
 fn channel(endpoint: &str) -> Result<Channel, tonic::transport::Error> {
@@ -1251,6 +1269,7 @@ impl Reporter {
             batch_max: cfg.batch_max.max(1),
             flush_interval: cfg.flush_interval,
             metrics,
+            undelivered: None,
         }
     }
 
@@ -1303,6 +1322,11 @@ impl Reporter {
                 self.metrics.usage_queue_depth(depth);
             }
             if !batch.is_empty() {
+                if let Some(undelivered) = &self.undelivered {
+                    if let Some(oldest) = batch.iter().map(|e| e.timestamp_unix_ms).min() {
+                        undelivered.lower(oldest);
+                    }
+                }
                 self.send(&mut batch, &mut source, &mut end, &mut deadline, &mut stop)
                     .await;
             }
@@ -1326,6 +1350,14 @@ impl Reporter {
         }
         if let Some(depth) = source.depth() {
             self.metrics.usage_queue_depth(depth);
+        }
+    }
+
+    /// After a batch is accepted or rejected: the oldest pending event is now
+    /// the next unread one, if any.
+    async fn delivered(&self, source: &mut Source) {
+        if let (Some(undelivered), Source::Spool(reader)) = (&self.undelivered, source) {
+            undelivered.set(reader.peek_timestamp().await);
         }
     }
 
@@ -1369,6 +1401,7 @@ impl Reporter {
                     if let Some(position) = end.take() {
                         source.commit(position, 0).await;
                     }
+                    self.delivered(source).await;
                     return;
                 }
                 Err(ReportError::Rejected) => {
@@ -1377,6 +1410,7 @@ impl Reporter {
                     if let Some(position) = end.take() {
                         source.commit(position, n as usize).await;
                     }
+                    self.delivered(source).await;
                     return;
                 }
                 Err(ReportError::Retry) => self.metrics.usage_batch(0, n),
@@ -1970,6 +2004,13 @@ data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\
             (recorded.status, recorded.outcome),
             (200, RequestOutcome::UpstreamError as i32)
         );
+
+        // An idle upstream cut by the stream idle timeout names it.
+        let mut recorder = TrafficRecorder::new(&runtime, &event(&request, &caller, 200, "idle"));
+        recorder.finish_with_code(RequestOutcome::UpstreamError, "stream_idle_timeout");
+        let recorded = rx.try_recv().expect("one event");
+        assert_eq!(recorded.error_code, "stream_idle_timeout");
+        assert_eq!(recorded.outcome, RequestOutcome::UpstreamError as i32);
 
         // Never finished: the client is gone. That is the LLM path's record for
         // the same case (CLIENT_CANCELLED with the synthetic 499).
@@ -2901,6 +2942,7 @@ data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\
             ),
             crate::usage_spool::SpoolConfig::new(dir.path(), 1 << 20),
             metrics.clone(),
+            crate::budget::Undelivered::new(),
         )
         .await
         .unwrap();
@@ -2930,6 +2972,7 @@ data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\
             ),
             crate::usage_spool::SpoolConfig::new(dir.path(), 1 << 20),
             metrics.clone(),
+            crate::budget::Undelivered::new(),
         )
         .await
         .unwrap();
@@ -2939,6 +2982,77 @@ data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\
                 .is_err(),
             "an acked batch was replayed"
         );
+        handle.shutdown(Duration::from_secs(1)).await;
+        drop(sink);
+    }
+
+    #[tokio::test]
+    async fn spooled_reporter_tracks_the_oldest_undelivered_event() {
+        let timed = |id: &str, ts: i64| UsageEvent {
+            timestamp_unix_ms: ts,
+            ..event(id)
+        };
+        let down = FakeUsage::start(None).await;
+        down.fail_next(u32::MAX);
+        let dir = tempfile::tempdir().unwrap();
+        let metrics = Arc::new(Metrics::new());
+        let undelivered = crate::budget::Undelivered::new();
+        let cfg = |url| {
+            config(
+                url,
+                100,
+                10,
+                Duration::from_millis(10),
+                crate::gateway_id::Identity::new(),
+            )
+        };
+        let (sink, handle) = spawn_reporter_with_spool(
+            cfg(down.url()),
+            crate::usage_spool::SpoolConfig::new(dir.path(), 1 << 20),
+            metrics.clone(),
+            undelivered.clone(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            undelivered.get(),
+            i64::MAX,
+            "an empty spool has nothing pending"
+        );
+        sink.try_record(timed("a", 5_000));
+        sink.try_record(timed("b", 6_000));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while undelivered.get() != 5_000 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the unaccepted batch marks its oldest event");
+        handle.shutdown(Duration::from_millis(200)).await;
+        drop(sink);
+
+        // A restart with the backlog marks it before the first snapshot is
+        // compiled, and clears the mark once the control plane accepts it.
+        let mut up = FakeUsage::start(None).await;
+        up.fail_next(1);
+        let restarted = crate::budget::Undelivered::new();
+        let (sink, handle) = spawn_reporter_with_spool(
+            cfg(up.url()),
+            crate::usage_spool::SpoolConfig::new(dir.path(), 1 << 20),
+            metrics.clone(),
+            restarted.clone(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(restarted.get(), 5_000);
+        assert_eq!(up.next().await.request.events.len(), 2);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while restarted.get() != i64::MAX {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("delivery clears the mark");
         handle.shutdown(Duration::from_secs(1)).await;
         drop(sink);
     }
@@ -2959,6 +3073,7 @@ data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\
             ),
             crate::usage_spool::SpoolConfig::new(dir.path(), 1 << 20),
             metrics.clone(),
+            crate::budget::Undelivered::new(),
         )
         .await
         .unwrap();
@@ -2992,6 +3107,7 @@ data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\
             ),
             crate::usage_spool::SpoolConfig::new(dir.path(), 1 << 20),
             metrics.clone(),
+            crate::budget::Undelivered::new(),
         )
         .await
         .unwrap();
@@ -3032,6 +3148,7 @@ data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\
             reporter_config(crate::gateway_id::Identity::new()),
             crate::usage_spool::SpoolConfig::new(dir.path(), 1 << 20),
             metrics.clone(),
+            crate::budget::Undelivered::new(),
         )
         .await
         .unwrap();
@@ -3052,6 +3169,7 @@ data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\
             reporter_config(crate::gateway_id::Identity::new()),
             crate::usage_spool::SpoolConfig::new(dir.path(), 1 << 20),
             metrics.clone(),
+            crate::budget::Undelivered::new(),
         )
         .await
         .unwrap();

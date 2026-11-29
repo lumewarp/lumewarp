@@ -96,7 +96,7 @@ async def test_hello_warnings_and_visible_env_are_stored(session_factory: Sessio
 
 
 @pytest.mark.asyncio
-async def test_ack_replaces_config_warnings_and_keeps_visible_env(
+async def test_ack_replaces_config_warnings_and_visible_env(
     session_factory: SessionFactory,
 ):
     scope, tokens = await _seed(session_factory, versions=(1,))
@@ -109,6 +109,7 @@ async def test_ack_replaces_config_warnings_and_keeps_visible_env(
             cpb.ConfigWarning(kind=MISSING, name="upstream:old", reason="from the disk snapshot"),
         ),
         visible_env=("PATH",),
+        capabilities=("config_warnings",),
     )
     try:
         assert (await call.read()).WhichOneof("update") == "full"
@@ -123,6 +124,7 @@ async def test_ack_replaces_config_warnings_and_keeps_visible_env(
                     warnings=[
                         cpb.ConfigWarning(kind=MISSING, name="a2a:search", reason="token unset")
                     ],
+                    visible_env=["PATH", "HOME"],
                 )
             )
         )
@@ -132,7 +134,7 @@ async def test_ack_replaces_config_warnings_and_keeps_visible_env(
         assert row.config_warnings == [
             {"kind": MISSING, "name": "a2a:search", "reason": "token unset"}
         ]
-        assert row.visible_env == ["PATH"]
+        assert sorted(row.visible_env) == ["HOME", "PATH"]
 
         await _publish(session_factory, scope, 2)
         registry_for(server).notify_published(scope, 2)
@@ -143,8 +145,9 @@ async def test_ack_replaces_config_warnings_and_keeps_visible_env(
         row = await _wait_for(
             session_factory, scope, call.gateway_id, lambda r: r.acked_version == 2
         )
+        # The Ack names the variables the newly served version references.
         assert row.config_warnings == []
-        assert row.visible_env == ["PATH"]
+        assert row.visible_env == []
     finally:
         call.cancel()
         await channel.close()

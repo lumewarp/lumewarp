@@ -309,6 +309,7 @@ async fn main() -> anyhow::Result<()> {
                 .usage_spool_dir
                 .clone()
                 .unwrap_or_else(|| state_dir.join("usage-spool"));
+            let undelivered = budget::Undelivered::new();
             let (sink, handle) = usage::spawn_reporter_with_spool(
                 usage::ReporterConfig {
                     endpoint: url.clone(),
@@ -321,6 +322,7 @@ async fn main() -> anyhow::Result<()> {
                 },
                 usage_spool::SpoolConfig::new(spool_dir, args.usage_spool_max_bytes),
                 metrics.clone(),
+                undelivered.clone(),
             )
             .await
             .context("opening the usage spool")?;
@@ -336,6 +338,7 @@ async fn main() -> anyhow::Result<()> {
             // the spend a previous process recorded.
             let path = state_dir.join("budget-ledger");
             runtime.budget.load(&path);
+            runtime.budget.track_delivery(undelivered);
             ledger = Some((budget::spawn_ledger(runtime.clone(), path.clone()), path));
 
             // Serve a valid cached snapshot immediately; otherwise stay

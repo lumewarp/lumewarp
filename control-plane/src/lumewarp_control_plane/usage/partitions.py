@@ -244,12 +244,20 @@ async def ensure_partition_day(session: AsyncSession, day: date) -> bool:
     return True
 
 
-async def ensure_partitions(session: AsyncSession, today: date | None = None) -> list[date]:
-    """Create every missing partition in today-**7**..today+7 UTC; return the new days."""
+async def ensure_partitions(
+    session: AsyncSession, today: date | None = None, retention_days: int = 0
+) -> list[date]:
+    """Create every missing partition in today-**7**..today+7 UTC; return the new days.
+
+    A `retention_days` shorter than that window starts it at the oldest day retention
+    keeps, so a pass never creates partitions that `apply_retention` drops at once.
+    """
     today = today or datetime.now(UTC).date()
     existing = await partition_days(session)
     created: list[date] = []
     day = today - timedelta(days=PARTITION_DAYS_BEFORE)
+    if retention_days > 0:
+        day = max(day, today - timedelta(days=retention_days))
     last = today + timedelta(days=PARTITION_DAYS_AFTER)
     while day <= last:
         if day not in existing:
@@ -365,7 +373,7 @@ async def maintain_partitions(
             )
         if not locked:
             return MaintenanceResult(skipped=True)
-        created = await ensure_partitions(session, today)
+        created = await ensure_partitions(session, today, settings.usage_retention_days)
         dropped = await apply_retention(session, settings.usage_retention_days, now=now)
         total = await count_partitions(session)
     count_committed_partition_changes(session, metrics)

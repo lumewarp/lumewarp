@@ -248,8 +248,12 @@ impl Runtime {
 
     /// Applies `server.stream_idle_timeout_ms` from the standalone YAML; the
     /// environment variable wins when it is set.
+    /// The YAML value, unless `LUMEWARP_STREAM_IDLE_TIMEOUT_MS` holds a valid
+    /// one (an invalid variable is ignored, so it does not hide the YAML).
     pub fn apply_stream_idle_timeout_setting(&self, ms: u64) {
-        if std::env::var_os(STREAM_IDLE_TIMEOUT_ENV).is_none() {
+        let env_valid = std::env::var(STREAM_IDLE_TIMEOUT_ENV)
+            .is_ok_and(|raw| parse_stream_idle_timeout(&raw).is_ok());
+        if !env_valid {
             self.stream_idle_timeout_ms.store(ms, Ordering::Relaxed);
         }
     }

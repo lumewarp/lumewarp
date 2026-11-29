@@ -964,6 +964,8 @@ async fn a_missing_credential_acks_with_warnings_and_degrades_only_that_upstream
     assert_eq!(ack.warnings[0].name, "upstream:u");
     assert!(ack.warnings[0].reason.contains(MISSING_ENV));
     assert!(!format!("{:?}", ack.warnings).contains("sk-visible-secret"));
+    // Hello had no snapshot to name; the Ack lists the visible name (never its value).
+    assert_eq!(ack.visible_env, [VISIBLE_ENV]);
     assert_eq!(on_disk_version(&env.state), Some(1));
 
     // The router with a healthy member serves, and only through it.

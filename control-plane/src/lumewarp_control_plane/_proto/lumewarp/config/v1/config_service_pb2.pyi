@@ -217,12 +217,14 @@ class AgentCardReport(_message.Message):
     def __init__(self, agent: _Optional[str] = ..., card_json: _Optional[str] = ..., error: _Optional[str] = ..., fetched_at_unix_ms: _Optional[int] = ..., agent_id: _Optional[str] = ..., config_version: _Optional[int] = ...) -> None: ...
 
 class Ack(_message.Message):
-    __slots__ = ("version", "warnings")
+    __slots__ = ("version", "warnings", "visible_env")
     VERSION_FIELD_NUMBER: _ClassVar[int]
     WARNINGS_FIELD_NUMBER: _ClassVar[int]
+    VISIBLE_ENV_FIELD_NUMBER: _ClassVar[int]
     version: int
     warnings: _containers.RepeatedCompositeFieldContainer[ConfigWarning]
-    def __init__(self, version: _Optional[int] = ..., warnings: _Optional[_Iterable[_Union[ConfigWarning, _Mapping]]] = ...) -> None: ...
+    visible_env: _containers.RepeatedScalarFieldContainer[str]
+    def __init__(self, version: _Optional[int] = ..., warnings: _Optional[_Iterable[_Union[ConfigWarning, _Mapping]]] = ..., visible_env: _Optional[_Iterable[str]] = ...) -> None: ...
 
 class Nack(_message.Message):
     __slots__ = ("version", "reason", "have_version", "code")
