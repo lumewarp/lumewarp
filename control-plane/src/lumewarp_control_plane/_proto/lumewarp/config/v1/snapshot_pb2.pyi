@@ -107,7 +107,7 @@ MCP_DEFINITION_STATE_PENDING: McpDefinitionState
 MCP_DEFINITION_STATE_REJECTED: McpDefinitionState
 
 class Snapshot(_message.Message):
-    __slots__ = ("version", "upstreams", "models", "routers", "api_keys", "teams", "created_at_unix_ms", "required_capabilities", "zone", "aliases", "mcp_servers", "a2a_agents")
+    __slots__ = ("version", "upstreams", "models", "routers", "api_keys", "teams", "created_at_unix_ms", "required_capabilities", "zone", "aliases", "mcp_servers", "a2a_agents", "budget_as_of_unix_ms")
     VERSION_FIELD_NUMBER: _ClassVar[int]
     UPSTREAMS_FIELD_NUMBER: _ClassVar[int]
     MODELS_FIELD_NUMBER: _ClassVar[int]
@@ -120,6 +120,7 @@ class Snapshot(_message.Message):
     ALIASES_FIELD_NUMBER: _ClassVar[int]
     MCP_SERVERS_FIELD_NUMBER: _ClassVar[int]
     A2A_AGENTS_FIELD_NUMBER: _ClassVar[int]
+    BUDGET_AS_OF_UNIX_MS_FIELD_NUMBER: _ClassVar[int]
     version: int
     upstreams: _containers.RepeatedCompositeFieldContainer[Upstream]
     models: _containers.RepeatedCompositeFieldContainer[Model]
@@ -132,7 +133,8 @@ class Snapshot(_message.Message):
     aliases: _containers.RepeatedCompositeFieldContainer[Alias]
     mcp_servers: _containers.RepeatedCompositeFieldContainer[McpServer]
     a2a_agents: _containers.RepeatedCompositeFieldContainer[A2aAgent]
-    def __init__(self, version: _Optional[int] = ..., upstreams: _Optional[_Iterable[_Union[Upstream, _Mapping]]] = ..., models: _Optional[_Iterable[_Union[Model, _Mapping]]] = ..., routers: _Optional[_Iterable[_Union[Router, _Mapping]]] = ..., api_keys: _Optional[_Iterable[_Union[ApiKey, _Mapping]]] = ..., teams: _Optional[_Iterable[_Union[Team, _Mapping]]] = ..., created_at_unix_ms: _Optional[int] = ..., required_capabilities: _Optional[_Iterable[str]] = ..., zone: _Optional[str] = ..., aliases: _Optional[_Iterable[_Union[Alias, _Mapping]]] = ..., mcp_servers: _Optional[_Iterable[_Union[McpServer, _Mapping]]] = ..., a2a_agents: _Optional[_Iterable[_Union[A2aAgent, _Mapping]]] = ...) -> None: ...
+    budget_as_of_unix_ms: int
+    def __init__(self, version: _Optional[int] = ..., upstreams: _Optional[_Iterable[_Union[Upstream, _Mapping]]] = ..., models: _Optional[_Iterable[_Union[Model, _Mapping]]] = ..., routers: _Optional[_Iterable[_Union[Router, _Mapping]]] = ..., api_keys: _Optional[_Iterable[_Union[ApiKey, _Mapping]]] = ..., teams: _Optional[_Iterable[_Union[Team, _Mapping]]] = ..., created_at_unix_ms: _Optional[int] = ..., required_capabilities: _Optional[_Iterable[str]] = ..., zone: _Optional[str] = ..., aliases: _Optional[_Iterable[_Union[Alias, _Mapping]]] = ..., mcp_servers: _Optional[_Iterable[_Union[McpServer, _Mapping]]] = ..., a2a_agents: _Optional[_Iterable[_Union[A2aAgent, _Mapping]]] = ..., budget_as_of_unix_ms: _Optional[int] = ...) -> None: ...
 
 class Upstream(_message.Message):
     __slots__ = ("name", "kind", "base_url", "api_key_ref", "timeout_ms", "stream_usage_mode", "health_check", "circuit_breaker", "metrics_url", "api_key_ciphertext", "auth")
@@ -340,7 +342,7 @@ class ApiKey(_message.Message):
     def __init__(self, key_id: _Optional[str] = ..., key_hash: _Optional[bytes] = ..., team_id: _Optional[str] = ..., status: _Optional[_Union[KeyStatus, str]] = ..., expires_at_unix_ms: _Optional[int] = ..., policy: _Optional[_Union[EffectivePolicy, _Mapping]] = ..., previous_key_hash: _Optional[bytes] = ..., previous_key_expires_at_unix_ms: _Optional[int] = ...) -> None: ...
 
 class EffectivePolicy(_message.Message):
-    __slots__ = ("allow_all_models", "allowed_models", "rate_limit_scopes", "budget_window_end_unix_ms", "allow_all_mcp", "mcp_grants", "allow_all_agents", "allowed_agents")
+    __slots__ = ("allow_all_models", "allowed_models", "rate_limit_scopes", "budget_window_end_unix_ms", "allow_all_mcp", "mcp_grants", "allow_all_agents", "allowed_agents", "budget_scopes")
     ALLOW_ALL_MODELS_FIELD_NUMBER: _ClassVar[int]
     ALLOWED_MODELS_FIELD_NUMBER: _ClassVar[int]
     RATE_LIMIT_SCOPES_FIELD_NUMBER: _ClassVar[int]
@@ -349,6 +351,7 @@ class EffectivePolicy(_message.Message):
     MCP_GRANTS_FIELD_NUMBER: _ClassVar[int]
     ALLOW_ALL_AGENTS_FIELD_NUMBER: _ClassVar[int]
     ALLOWED_AGENTS_FIELD_NUMBER: _ClassVar[int]
+    BUDGET_SCOPES_FIELD_NUMBER: _ClassVar[int]
     allow_all_models: bool
     allowed_models: _containers.RepeatedScalarFieldContainer[str]
     rate_limit_scopes: _containers.RepeatedCompositeFieldContainer[RateLimitScope]
@@ -357,7 +360,8 @@ class EffectivePolicy(_message.Message):
     mcp_grants: _containers.RepeatedCompositeFieldContainer[McpGrant]
     allow_all_agents: bool
     allowed_agents: _containers.RepeatedScalarFieldContainer[str]
-    def __init__(self, allow_all_models: _Optional[bool] = ..., allowed_models: _Optional[_Iterable[str]] = ..., rate_limit_scopes: _Optional[_Iterable[_Union[RateLimitScope, _Mapping]]] = ..., budget_window_end_unix_ms: _Optional[int] = ..., allow_all_mcp: _Optional[bool] = ..., mcp_grants: _Optional[_Iterable[_Union[McpGrant, _Mapping]]] = ..., allow_all_agents: _Optional[bool] = ..., allowed_agents: _Optional[_Iterable[str]] = ...) -> None: ...
+    budget_scopes: _containers.RepeatedCompositeFieldContainer[BudgetScope]
+    def __init__(self, allow_all_models: _Optional[bool] = ..., allowed_models: _Optional[_Iterable[str]] = ..., rate_limit_scopes: _Optional[_Iterable[_Union[RateLimitScope, _Mapping]]] = ..., budget_window_end_unix_ms: _Optional[int] = ..., allow_all_mcp: _Optional[bool] = ..., mcp_grants: _Optional[_Iterable[_Union[McpGrant, _Mapping]]] = ..., allow_all_agents: _Optional[bool] = ..., allowed_agents: _Optional[_Iterable[str]] = ..., budget_scopes: _Optional[_Iterable[_Union[BudgetScope, _Mapping]]] = ...) -> None: ...
 
 class McpGrant(_message.Message):
     __slots__ = ("server", "all_tools", "tools")
@@ -446,6 +450,16 @@ class RateLimitScope(_message.Message):
     id: str
     limit: RateLimit
     def __init__(self, id: _Optional[str] = ..., limit: _Optional[_Union[RateLimit, _Mapping]] = ...) -> None: ...
+
+class BudgetScope(_message.Message):
+    __slots__ = ("id", "remaining_nano_usd", "window_end_unix_ms")
+    ID_FIELD_NUMBER: _ClassVar[int]
+    REMAINING_NANO_USD_FIELD_NUMBER: _ClassVar[int]
+    WINDOW_END_UNIX_MS_FIELD_NUMBER: _ClassVar[int]
+    id: str
+    remaining_nano_usd: int
+    window_end_unix_ms: int
+    def __init__(self, id: _Optional[str] = ..., remaining_nano_usd: _Optional[int] = ..., window_end_unix_ms: _Optional[int] = ...) -> None: ...
 
 class RateLimit(_message.Message):
     __slots__ = ("requests_per_minute", "tokens_per_minute", "max_parallel_requests")

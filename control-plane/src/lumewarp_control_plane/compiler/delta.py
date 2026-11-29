@@ -21,10 +21,10 @@ def diff(old: snapshot_pb2.Snapshot, new: snapshot_pb2.Snapshot) -> config_servi
     """Delta that turns `old` into `new` (base_version=old.version, version=new.version).
 
     Upserts carry whole entities keyed by name / key_id / team id, in `new`'s order;
-    removes list keys that disappeared, sorted; created_at_unix_ms and
-    required_capabilities are copied from `new`. Applying the result to `old` (removes,
-    then upserts by key) yields a snapshot equal to `new` up to entity order, which the
-    compiler keeps sorted.
+    removes list keys that disappeared, sorted; created_at_unix_ms,
+    required_capabilities and budget_as_of_unix_ms are copied from `new`. Applying the
+    result to `old` (removes, then upserts by key) yields a snapshot equal to `new` up
+    to entity order, which the compiler keeps sorted.
     """
     if old.zone != new.zone:
         raise ValueError(f"cannot diff across zones ({old.zone!r} -> {new.zone!r})")
@@ -33,6 +33,7 @@ def diff(old: snapshot_pb2.Snapshot, new: snapshot_pb2.Snapshot) -> config_servi
         version=new.version,
         created_at_unix_ms=new.created_at_unix_ms,
         required_capabilities=list(new.required_capabilities),
+        budget_as_of_unix_ms=new.budget_as_of_unix_ms,
     )
     for field, upsert_field, remove_field, key in ENTITIES:
         before = {getattr(e, key): e for e in getattr(old, field)}

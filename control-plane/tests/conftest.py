@@ -9,6 +9,7 @@ import os
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from sqlalchemy import text
@@ -17,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engin
 
 from lumewarp_control_plane import migrate
 from lumewarp_control_plane.settings import DEV_DATABASE_URL, Settings
+from lumewarp_control_plane.usage import partitions as usage_partitions
 
 # Tests that start background services bind the metrics listener to an ephemeral port
 # instead of the fixed default.
@@ -28,6 +30,41 @@ os.environ.setdefault("LUMEWARP_AUTHZ_TIMEOUT_SECONDS", "30")
 
 TEST_DB_PREFIX = "lumewarp_test_"
 SERVER_URL = os.environ.get("LUMEWARP_TEST_DATABASE_URL", DEV_DATABASE_URL)
+
+# Fixed UTC days whose `usage_events` rows tests insert directly (module-level TS/END
+# constants, and the 5/4/3-day seed-dev histories ending 2026-11-23). The partition
+# maintenance window (today +/- 7) covers relative timestamps; this list covers the fixed
+# ones. Add a day here when a test starts using a new fixed timestamp.
+TEST_USAGE_EVENT_DAYS: tuple[date, ...] = (
+    date(2026, 2, 15),
+    # `CREATED - 25s` in test_resolution_tolerance crosses into the previous day.
+    date(2026, 2, 28),
+    date(2026, 3, 1),
+    date(2026, 3, 2),
+    date(2026, 3, 3),
+    date(2026, 3, 4),
+    date(2026, 3, 5),
+    date(2026, 3, 6),
+    date(2026, 3, 7),
+    date(2026, 3, 10),
+    date(2026, 3, 15),
+    date(2026, 4, 1),
+    date(2026, 10, 22),
+    date(2026, 11, 1),
+    *(date(2026, 11, day) for day in range(19, 24)),
+)
+
+
+async def ensure_test_partitions(engine: AsyncEngine) -> None:
+    """Give a freshly migrated test database every partition its tests can insert into."""
+    today = datetime.now(UTC).date()
+    # The late-event ingest test inserts at the last instant before the current UTC month.
+    first_of_month = today.replace(day=1)
+    extra_days = {first_of_month, first_of_month - timedelta(days=1)}
+    async with AsyncSession(engine) as session, session.begin():
+        await usage_partitions.ensure_partitions(session, today)
+        for day in {*TEST_USAGE_EVENT_DAYS, *extra_days}:
+            await usage_partitions.ensure_partition_day(session, day)
 
 
 async def create_database() -> str:
@@ -56,12 +93,17 @@ async def drop_database(url: str) -> None:
 
 @asynccontextmanager
 async def migrated_database() -> AsyncIterator[str]:
-    """A fresh database at the migration head, dropped on exit even if setup fails."""
+    """A fresh database at the migration head, dropped on exit even if setup fails.
+
+    Every database gets the `usage_events` partitions the suite inserts into, because a
+    partitioned table with no matching partition rejects the row.
+    """
     url = await create_database()
     try:
         engine = create_async_engine(url)
         try:
             await migrate.upgrade(engine)
+            await ensure_test_partitions(engine)
         finally:
             await engine.dispose()
         yield url

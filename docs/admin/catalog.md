@@ -50,6 +50,14 @@ An upstream sends one credential, chosen when you create it:
   `passthrough` are for MCP servers and A2A agents, and a static bearer on an LLM upstream
   is the API key fields. It cannot be combined with an API key.
 
+If a connected gateway of the zone does not have the environment variable `api_key_ref`
+names, or cannot open a sealed key, that gateway ACKs the version and treats this upstream as
+unavailable instead of rejecting the configuration: models on it are skipped by routers,
+fallbacks serve, and a request with no other candidate gets 503 `upstream_credential_missing`.
+The upstream list and the upstream's page show a **Credential missing** badge naming the gateways, and
+the **Variable name** field notes when no connected gateway in the zone sees the variable. Set
+it on every gateway of the zone and the next version clears the badge.
+
 `params` are validated against the schema the gateways report for the plugin and are
 stored in the snapshot and the audit trail: never put a secret there; the plugin reads
 secrets from the gateway's `LUMEWARP_PLUGIN_SECRET_*`. Saving with a connected gateway that

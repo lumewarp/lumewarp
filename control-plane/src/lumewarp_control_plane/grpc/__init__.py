@@ -15,6 +15,7 @@ import contextvars
 import hashlib
 import hmac
 import logging
+import re
 import time
 import uuid
 from collections import Counter, OrderedDict, deque
@@ -221,6 +222,51 @@ _MAX_HEALTH_ENTRIES = 10_000
 _MAX_UPSTREAM_NAME = 200
 _MAX_MODEL_NAME = 400
 
+# ConfigWarning / Hello.visible_env bounds. Gateway data is untrusted: excess entries and
+# malformed names are dropped, never a reason to end the stream. `name` is
+# `<target>:<entity name>` (proto comment), so an upstream, MCP server and A2A agent of
+# the same name stay apart.
+_MAX_CONFIG_WARNINGS = 200
+_MAX_WARNING_NAME = 256
+_MAX_WARNING_REASON = 500
+_MAX_VISIBLE_ENV = 100
+_WARNING_KIND = re.compile(r"[a-z][a-z0-9_]{0,63}")
+_ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,199}")
+
+
+def _config_warnings(warnings) -> list[dict[str, str]]:
+    """At most `_MAX_CONFIG_WARNINGS` well-formed warnings; the rest is dropped."""
+    out: list[dict[str, str]] = []
+    for warning in warnings:
+        if len(out) >= _MAX_CONFIG_WARNINGS:
+            break
+        kind = warning.kind
+        name = warning.name[:_MAX_WARNING_NAME]
+        if not _WARNING_KIND.fullmatch(kind) or not name:
+            continue
+        out.append(
+            {
+                "kind": kind,
+                "name": name,
+                "reason": warning.reason[:_MAX_WARNING_REASON],
+            }
+        )
+    return out
+
+
+def _visible_env(names) -> list[str]:
+    """At most `_MAX_VISIBLE_ENV` distinct env var names, in the gateway's order."""
+    out: list[str] = []
+    seen: set[str] = set()
+    for name in names:
+        if len(out) >= _MAX_VISIBLE_ENV:
+            break
+        if not _ENV_NAME.fullmatch(name) or name in seen:
+            continue
+        seen.add(name)
+        out.append(name)
+    return out
+
 
 @dataclass
 class _StreamState:
@@ -257,6 +303,9 @@ class _StreamState:
     last_nack_reason: str | None = None
     upstream_health: dict[str, bool] = field(default_factory=dict)
     model_health: dict[str, bool] = field(default_factory=dict)
+    # Hello.warnings, then replaced by every ACK with the warnings of the version served.
+    config_warnings: list[dict[str, str]] = field(default_factory=list)
+    visible_env: list[str] = field(default_factory=list)
     # ProbeRequests waiting for this stream; drained by the Stream loop. A deque, not an
     # asyncio queue: both sides run on the same event loop and the stream's wake event is
     # what drives the send.
@@ -543,6 +592,8 @@ class SessionRegistry:
             "last_seen_at": now,
             "upstream_health": state.upstream_health,
             "model_health": state.model_health,
+            "config_warnings": state.config_warnings,
+            "visible_env": state.visible_env,
         }
         stmt = pg_insert(GatewaySession).values(**values)
         updates = {
@@ -655,6 +706,8 @@ class SessionRegistry:
             shared_limits_namespace=hello.shared_limits.namespace[:200],
             acked_version=hello.have_version,
             quarantined_versions=quarantine,
+            config_warnings=_config_warnings(hello.warnings),
+            visible_env=_visible_env(hello.visible_env),
         )
         async with self._lock:
             # A NACK that lands while this Hello is being read (after the row above was
@@ -923,6 +976,13 @@ class _ConfigService(config_service_pb2_grpc.ConfigServiceServicer):
             self.registry.metrics.gateway_acks.labels("ack").inc()
             state.acked_version = pending.version
             state.base = (pending.version, pending.digest)
+            # The ACK names the warnings of the version now served; the previous version's
+            # warnings must not outlive it.
+            state.config_warnings = _config_warnings(reply.warnings)
+            if "config_warnings" in state.capabilities:
+                # Hello listed the names for the snapshot served at connect time; the
+                # ACKed version may reference others (or Hello had no snapshot at all).
+                state.visible_env = _visible_env(reply.visible_env)
             state.pending = None
             state.last_nack_version = None
             state.last_nack_code = None

@@ -148,7 +148,7 @@ async def test_migration_0004_keeps_existing_audit_rows() -> None:
                     " 'budget.monthly_rollover', 'budget', NULL, '{}'::jsonb)"
                 )
             )
-        await migrate.upgrade(engine)
+        await migrate.upgrade(engine, "0004")
         async with engine.connect() as conn:
             assert await migrate.current_revision(conn) == "0004"
             rows = (

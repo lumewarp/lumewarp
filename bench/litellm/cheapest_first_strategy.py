@@ -11,29 +11,39 @@ the lowest input price; unpriced deployments come last; ties go to the smallest
 deployment id (the bench names them `m0..m4` in declaration order, and uses
 distinct prices, so the tie-break never decides a request).
 
-LiteLLM 1.106.2 has no `routing_strategy` value for a custom class (its config
-only accepts the built-in names), so the proxy builds its own `Router` and never
-calls `set_custom_routing_strategy`. Two supported extension points fix that
-without patching LiteLLM itself:
+LiteLLM has no `routing_strategy` value for a custom class (its config only
+accepts the built-in names), so the proxy builds its own `Router` and never
+calls `register_plugin` itself. Two supported extension points fix that without
+patching LiteLLM itself:
 
   * `LITELLM_WORKER_STARTUP_HOOKS=cheapest_first_strategy:install` runs
     `install()` at the start of the proxy lifespan in every worker, and
-  * `install()` wraps `Router.routing_strategy_init`, the single place LiteLLM
-    builds a strategy, so every router (the proxy's own included) gets this
-    strategy right after its built-in setup.
+  * `install()` wraps `Router.__init__` and `Router.from_config`, so every
+    router the proxy builds (the proxy's own included) registers this plugin
+    right after construction. 1.111.0's proxy builds its router with
+    `Router.from_config`, which bypasses `__init__`.
+
+On 1.111.0 the router delegates to a Rust core: `Router.register_plugin(...)`
+registers this plugin with that core, `Router.select(model, request_kwargs)` is
+the pick entry point the proxy uses, and the deprecated
+`async_get_available_deployment` shim deliberately bypasses plugins. The
+selftest therefore checks `select` when present. (1.111.0's
+`routing_strategy_init` runs before the core keeps a custom strategy, so
+registering there is not enough.)
 
 No database, no Redis: `async_get_healthy_deployments` is the router's own
 in-memory healthy set, the same one its built-in strategies use.
 
 Selftest (no proxy, no network):
 
-    uvx --from 'litellm[proxy]==1.106.2' python -I \\
+    uvx --from 'litellm[proxy]==1.111.0' python -I \\
         bench/litellm/cheapest_first_strategy.py --selftest
 """
 
 from __future__ import annotations
 
 import asyncio
+import functools
 import os
 import sys
 from pathlib import Path
@@ -159,19 +169,43 @@ class CheapestFirst(CustomRoutingStrategyBase):
 _installed = False
 
 
+def _register(router: object) -> None:
+    """Register the plugin through the API this LiteLLM version exposes."""
+    plugin = CheapestFirst(router)  # type: ignore[arg-type]
+    register_plugin = getattr(router, "register_plugin", None)
+    if callable(register_plugin):
+        register_plugin(plugin)
+    else:  # LiteLLM before the plugin entry point
+        router.set_custom_routing_strategy(plugin)  # type: ignore[attr-defined]
+
+
 def install() -> None:
     """Give every `Router` LiteLLM builds this strategy (idempotent)."""
     global _installed
     if _installed:
         return
     _installed = True
-    original = Router.routing_strategy_init
+    original_init = Router.__init__
 
-    def routing_strategy_init(self, routing_strategy, routing_strategy_args):
-        original(self, routing_strategy, routing_strategy_args)
-        self.set_custom_routing_strategy(CheapestFirst(self))
+    @functools.wraps(original_init)
+    def __init__(self, *args, **kwargs):
+        original_init(self, *args, **kwargs)
+        _register(self)
 
-    Router.routing_strategy_init = routing_strategy_init
+    Router.__init__ = __init__
+
+    # 1.111.0's proxy builds its router with Router.from_config(build_router_config(...)),
+    # which uses __new__ + _attach and never runs __init__.
+    from_config = Router.__dict__.get("from_config")
+    original_from_config = getattr(from_config, "__func__", None)
+    if original_from_config is not None:
+
+        def _from_config(cls, *args, **kwargs):
+            router = original_from_config(cls, *args, **kwargs)
+            _register(router)
+            return router
+
+        Router.from_config = classmethod(_from_config)
 
 
 # --------------------------------------------------------------------------- #
@@ -249,9 +283,14 @@ def _selftest() -> int:
         ],
         routing_strategy="simple-shuffle",
     )
-    picked = asyncio.run(
-        router.async_get_available_deployment(model="mock", request_kwargs={})
-    )
+    # 1.111.0 routes picks through `select`; its deprecated
+    # `async_get_available_deployment` shim bypasses registered plugins.
+    if hasattr(router, "select"):
+        picked = asyncio.run(router.select("mock", {}, kind="pick"))
+    else:
+        picked = asyncio.run(
+            router.async_get_available_deployment(model="mock", request_kwargs={})
+        )
     check("router picks the cheapest", _deployment_id(picked), "m0")
 
     # The marker is how run.sh proves the strategy served the run.

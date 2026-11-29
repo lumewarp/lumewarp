@@ -272,6 +272,11 @@ def capabilities_used(snap: pb.Snapshot) -> list[str]:
         used.add(f"strategy:{r.strategy}")
     if any(k.previous_key_hash for k in snap.api_keys):
         used.add("rotation_grace")
+    # `EffectivePolicy.budget_scopes` and `Snapshot.budget_as_of_unix_ms` are not listed
+    # on purpose: they are additive (an earlier gateway ignores them and keeps the
+    # control plane's BUDGET_EXCEEDED status), while requiring "budget_guard" here would
+    # make every earlier gateway NACK every version of a zone that has a budget. The
+    # gateway that implements the local guard enforces it from the fields themselves.
     if snap.mcp_servers:
         used.add("mcp")
     for server in snap.mcp_servers:

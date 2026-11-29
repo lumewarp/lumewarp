@@ -45,5 +45,5 @@ def test_sealed_upstream_key_reaches_the_upstream(stack):
     response = call()
     assert response.status_code == 200, response.text
     assert response.json()["headers"]["authorization"] == f"Bearer {UPSTREAM_KEY}"
-    for path in gw.state_dir.iterdir():
+    for path in (p for p in gw.state_dir.rglob("*") if p.is_file()):
         assert UPSTREAM_KEY.encode() not in path.read_bytes(), path

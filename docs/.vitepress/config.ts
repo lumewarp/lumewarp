@@ -61,6 +61,7 @@ const sidebar = [
       { text: "Alerts and incidents", link: "/operations/alerts-and-incidents" },
       { text: "Incident flow, end to end", link: "/operations/incident-flow" },
       { text: "Upgrades and limits", link: "/operations/upgrades" },
+      { text: "Benchmarks", link: "/operations/benchmarks" },
       { text: "Troubleshooting", link: "/operations/troubleshooting" },
     ],
   },

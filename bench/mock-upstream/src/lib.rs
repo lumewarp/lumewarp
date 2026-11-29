@@ -26,16 +26,18 @@ use std::{
         atomic::{AtomicU16, AtomicU64, Ordering},
         Arc,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpSocket};
 
 type Body = UnsyncBoxBody<Bytes, Infallible>;
 
 #[derive(Clone, Debug, Parser)]
 pub struct Options {
-    #[arg(long, default_value = "127.0.0.1:9000")]
-    pub listen: SocketAddr,
+    /// Socket address; repeat the flag or comma-separate addresses to listen on
+    /// several (one accept loop each, all sharing every bit of state).
+    #[arg(long, default_value = "127.0.0.1:9000", value_delimiter = ',')]
+    pub listen: Vec<SocketAddr>,
     #[arg(long, default_value_t = 50)]
     pub latency_ms: u64,
     /// Send SSE headers immediately, then simulate prefill before the first event.
@@ -45,6 +47,11 @@ pub struct Options {
     pub stream_chunks: u32,
     #[arg(long, default_value_t = 10)]
     pub chunk_interval_ms: u64,
+    /// Emit content events until this many milliseconds have elapsed instead of
+    /// exactly `--stream-chunks`; stop, usage and `[DONE]` follow as usual.
+    /// Zero keeps the fixed chunk count.
+    #[arg(long, default_value_t = 0)]
+    pub stream_duration_ms: u64,
     #[arg(long)]
     pub echo: bool,
     #[arg(long, default_value_t = default_workers(), value_parser = parse_workers)]
@@ -69,6 +76,21 @@ pub struct Options {
     /// many bytes, `model` after `data`; zero keeps the small response.
     #[arg(long, default_value_t = 0)]
     pub large_embedding_bytes: usize,
+}
+
+impl Options {
+    /// Pace of content events: the exact `--stream-chunks` count normally, or
+    /// every `--chunk-interval-ms` until `--stream-duration-ms` elapses. A zero
+    /// interval becomes 1 ms in duration mode, so the loop cannot spin.
+    fn content_timing(&self) -> (Duration, Option<Duration>) {
+        let duration =
+            (self.stream_duration_ms > 0).then(|| Duration::from_millis(self.stream_duration_ms));
+        let mut interval = Duration::from_millis(self.chunk_interval_ms);
+        if duration.is_some() && interval.is_zero() {
+            interval = Duration::from_millis(1);
+        }
+        (interval, duration)
+    }
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -503,7 +525,7 @@ impl App {
             return response(StatusCode::OK, "application/json", payload.full.clone());
         }
         let chunks = self.options.stream_chunks;
-        let interval = Duration::from_millis(self.options.chunk_interval_ms);
+        let (interval, duration) = self.options.content_timing();
         let include_usage = fields.stream_options.include_usage;
         let prefill = Duration::from_millis(if headers_first {
             self.options.latency_ms
@@ -521,9 +543,14 @@ impl App {
                 frame.extend_from_slice(b"\n\n");
                 yield Ok::<_, Infallible>(Frame::data(Bytes::from(frame)));
             }
-            for index in 0..chunks {
+            let deadline = duration.map(|duration| Instant::now() + duration);
+            let mut index = 0_u32;
+            loop {
+                if deadline.is_none() && index >= chunks { break; }
                 if index > 0 && !interval.is_zero() { tokio::time::sleep(interval).await; }
+                if deadline.is_some_and(|deadline| Instant::now() >= deadline) { break; }
                 yield Ok(Frame::data(payload.content.clone()));
+                index += 1;
             }
             yield Ok(Frame::data(payload.finish.clone()));
             if include_usage { yield Ok(Frame::data(payload.usage.clone())); }
@@ -549,7 +576,7 @@ impl App {
             return response(StatusCode::OK, "application/json", payload.full.clone());
         }
         let chunks = self.options.stream_chunks;
-        let interval = Duration::from_millis(self.options.chunk_interval_ms);
+        let (interval, duration) = self.options.content_timing();
         let prefill = Duration::from_millis(if headers_first {
             self.options.latency_ms
         } else {
@@ -567,9 +594,14 @@ impl App {
                 yield Ok::<_, Infallible>(Frame::data(Bytes::from(frame)));
             }
             yield Ok(Frame::data(payload.created.clone()));
-            for index in 0..chunks {
+            let deadline = duration.map(|duration| Instant::now() + duration);
+            let mut index = 0_u32;
+            loop {
+                if deadline.is_none() && index >= chunks { break; }
                 if index > 0 && !interval.is_zero() { tokio::time::sleep(interval).await; }
+                if deadline.is_some_and(|deadline| Instant::now() >= deadline) { break; }
                 yield Ok(Frame::data(payload.delta.clone()));
+                index += 1;
             }
             yield Ok(Frame::data(payload.completed.clone()));
         };
@@ -856,6 +888,26 @@ where
         .header("x-accel-buffering", "no")
         .body(StreamBody::new(stream).boxed_unsync())
         .expect("static headers")
+}
+
+/// Bind with an explicit listen backlog. The tokio default (1024) queues too
+/// few SYNs for tens of thousands of concurrent streams; the kernel caps the
+/// value at `net.core.somaxconn`, which is read here at startup.
+pub fn bind(address: SocketAddr) -> std::io::Result<TcpListener> {
+    let socket = match address {
+        SocketAddr::V4(_) => TcpSocket::new_v4()?,
+        SocketAddr::V6(_) => TcpSocket::new_v6()?,
+    };
+    socket.set_reuseaddr(true)?;
+    socket.bind(address)?;
+    socket.listen(listen_backlog())
+}
+
+fn listen_backlog() -> u32 {
+    std::fs::read_to_string("/proc/sys/net/core/somaxconn")
+        .ok()
+        .and_then(|value| value.trim().parse::<u32>().ok())
+        .map_or(1024, |somaxconn| somaxconn.clamp(1024, 65_535))
 }
 
 /// Serve HTTP/1 keep-alive connections. Dropping the enclosing task stops accepting.

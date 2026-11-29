@@ -1,6 +1,6 @@
 use clap::Parser;
 use futures_util::StreamExt;
-use mock_upstream::{serve, App, Options};
+use mock_upstream::{bind, serve, App, Options};
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
 
@@ -174,6 +174,88 @@ async fn stream_is_delivered_incrementally() {
     let start = Instant::now();
     while stream.next().await.is_some() {}
     assert!(start.elapsed() >= Duration::from_millis(50));
+}
+
+#[test]
+fn listen_accepts_repeated_and_comma_separated_addresses() {
+    let options = Options::parse_from([
+        "mock",
+        "--listen",
+        "127.0.0.1:9000",
+        "--listen",
+        "127.0.0.1:9001,127.0.0.1:9002",
+    ]);
+    let addresses: Vec<String> = options.listen.iter().map(ToString::to_string).collect();
+    assert_eq!(
+        addresses,
+        ["127.0.0.1:9000", "127.0.0.1:9001", "127.0.0.1:9002"]
+    );
+    assert_eq!(
+        Options::parse_from(["mock"]).listen,
+        ["127.0.0.1:9000".parse().unwrap()]
+    );
+}
+
+#[tokio::test]
+async fn listeners_share_one_app_state() {
+    let app = App::new(Options::parse_from(["mock", "--latency-ms", "0"]));
+    let first = bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let second = bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let first_url = format!("http://{}", first.local_addr().unwrap());
+    let second_url = format!("http://{}", second.local_addr().unwrap());
+    let first_task = tokio::spawn(serve(first, app.clone()));
+    let second_task = tokio::spawn(serve(second, app));
+    let client = reqwest::Client::new();
+    for url in [&first_url, &second_url] {
+        assert_eq!(
+            client
+                .get(format!("{url}/health"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+    }
+    // Fault injection is state on the shared App, so it shows up on both ports.
+    assert_eq!(
+        client
+            .post(format!("{first_url}/fault?status=503"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    assert_eq!(
+        client
+            .post(format!("{second_url}/v1/chat/completions"))
+            .json(&json!({"model":"mock"}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        503
+    );
+    first_task.abort();
+    second_task.abort();
+}
+
+#[tokio::test]
+async fn stream_duration_outlives_the_chunk_count() {
+    let server = server(&["--chunk-interval-ms", "20", "--stream-duration-ms", "300"]).await;
+    let start = Instant::now();
+    let events = events(
+        &server,
+        "/v1/chat/completions",
+        json!({"model":"mock","stream":true}),
+    )
+    .await;
+    let elapsed = start.elapsed();
+    assert!(elapsed >= Duration::from_millis(250), "took {elapsed:?}");
+    // Two content events would produce four frames; the deadline produces many.
+    assert!(events.len() > 10, "only {} events", events.len());
+    assert_eq!(events.last().unwrap(), "[DONE]");
 }
 
 #[tokio::test]

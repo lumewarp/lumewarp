@@ -29,6 +29,11 @@ message Snapshot {
   repeated McpServer mcp_servers = 11;
   // Upstream A2A agents. Capability "a2a".
   repeated A2aAgent a2a_agents = 12;
+  // When the control plane read the spend behind EffectivePolicy.budget_scopes,
+  // as Unix ms; the gateway charges only usage that completed after it, so no
+  // spend is counted twice. 0 = the snapshot carries no budget scopes.
+  // Capability "budget_guard".
+  int64 budget_as_of_unix_ms = 13;
 }
 
 // An OpenAI-compatible endpoint (vLLM, OpenAI, or anything speaking the API).
@@ -399,6 +404,9 @@ message EffectivePolicy {
   // Names of A2A agents this key may call. Empty with allow_all_agents=false
   // means deny-all.
   repeated string allowed_agents = 8;
+  // Remaining hard budget per level that sets one (org, then team, then the
+  // key's owner), already resolved by the compiler. Capability "budget_guard".
+  repeated BudgetScope budget_scopes = 9;
 }
 
 message McpGrant {
@@ -517,6 +525,20 @@ message RateLimitScope {
   // keyed by this id.
   string id = 1;
   RateLimit limit = 2;
+}
+
+// One level's remaining hard budget for the current UTC month, read by the
+// control plane when it compiled the snapshot. `id` reuses the rate-limit scope
+// id format ("org:<uuid>", "team:<uuid>", "member:<uuid>", "sa:<uuid>",
+// "key:<uuid>"); a budget scope is emitted only for the org, the team or the
+// key's owner. Every key of one member shares one accumulator, and the
+// gateway's local spend ledger survives snapshot swaps keyed by this id.
+message BudgetScope {
+  string id = 1;
+  // Budget minus recorded spend at compile time, in nano-USD; never below 0.
+  int64 remaining_nano_usd = 2;
+  // End of the budget window (the UTC month), as Unix ms.
+  int64 window_end_unix_ms = 3;
 }
 
 // Enforced per gateway unless the gateways share a Redis and namespace

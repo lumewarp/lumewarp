@@ -60,6 +60,8 @@ CATALOG_DISCARD_REASONS = (
 CATALOG_DEFINITION_RESULTS = ("approved", "pending", "known")
 # `session.info` key for key suspensions made in a transaction, counted on commit.
 _SUSPENDED_INFO_KEY = "lumewarp.keys_suspended"
+# Partition operations that can fail; a bounded label set.
+PARTITION_OPERATIONS = ("startup", "maintain", "late_event")
 
 
 class Metrics:
@@ -171,6 +173,32 @@ class Metrics:
             ["reason"],
             registry=r,
         )
+        self.usage_partitions = Gauge(
+            "lumewarp_cp_usage_partitions",
+            "Current number of daily usage_events partitions.",
+            registry=r,
+        )
+        self.usage_partitions_created = Counter(
+            "lumewarp_cp_usage_partitions_created_total",
+            "Daily usage_events partitions created (startup, daily or on demand).",
+            registry=r,
+        )
+        self.usage_partitions_dropped = Counter(
+            "lumewarp_cp_usage_partitions_dropped_total",
+            "Daily usage_events partitions dropped by retention.",
+            registry=r,
+        )
+        self.usage_partition_errors = Counter(
+            "lumewarp_cp_usage_partitions_errors_total",
+            "Partition maintenance failures, by operation.",
+            ["operation"],
+            registry=r,
+        )
+        self.usage_partition_late_events = Counter(
+            "lumewarp_cp_usage_partitions_late_events_dropped_total",
+            "Late usage events older than retention, dropped instead of stored.",
+            registry=r,
+        )
         self.authz_checks = Counter(
             "lumewarp_cp_authz_checks",
             "Authorization backend relation checks by decision.",
@@ -211,6 +239,8 @@ class Metrics:
             self.definition_reviews.labels(action)
         for result in ("ok", "failed"):
             self.mcp_discover.labels(result)
+        for operation in PARTITION_OPERATIONS:
+            self.usage_partition_errors.labels(operation)
 
     def init_authz_backend(self, backend: str) -> None:
         """Export zero series for a backend so rate() works from the first check."""

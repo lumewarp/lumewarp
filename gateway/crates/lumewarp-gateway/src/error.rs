@@ -79,6 +79,7 @@ pub const CODES: &[Code] = &[
     upstream(502, "invalid_agent_card", Scope::A2a, "The agent's card is not a JSON object."),
     code(503, "not_ready", Scope::Any, "The gateway has no config snapshot yet."),
     code(503, "upstream_unavailable", Scope::Llm, "The model's circuit breaker is open and its recovery trial is already in progress."),
+    gateway(503, "upstream_credential_missing", Scope::Any, "Every upstream that could serve the request lacks its credential on this gateway (an unset `api_key_ref` environment variable, a sealed key that does not open, an unresolved MCP or A2A `secret_ref`); the config version was accepted with a warning. Also answered for an MCP server or A2A agent in that state."),
     code(503, "mcp_not_configured", Scope::Mcp, "`LUMEWARP_GATEWAY_ID_KEY` is not set on this gateway."),
     code(503, "a2a_not_configured", Scope::A2a, "`LUMEWARP_GATEWAY_ID_KEY` or `LUMEWARP_GATEWAY_PUBLIC_URL` is not set on this gateway."),
     code(504, "upstream_timeout", Scope::Llm, "The upstream's response headers did not arrive within its `timeout_ms`, or the router's `total_timeout_ms` ran out."),
@@ -118,6 +119,17 @@ const fn source_of(status: u16, code: &str) -> Source {
 const fn upstream(status: u16, code: &'static str, scope: Scope, meaning: &'static str) -> Code {
     Code {
         source: Source::Upstream,
+        status,
+        code,
+        scope,
+        meaning,
+    }
+}
+
+/// A code that is always this gateway's own configuration, whatever its name says.
+const fn gateway(status: u16, code: &'static str, scope: Scope, meaning: &'static str) -> Code {
+    Code {
+        source: Source::Gateway,
         status,
         code,
         scope,
@@ -272,6 +284,7 @@ mod tests {
         assert_eq!(source("upstream_unavailable"), Source::Upstream);
         assert_eq!(source("upstream_auth_failed"), Source::Upstream);
         assert_eq!(source("not_ready"), Source::Gateway);
+        assert_eq!(source("upstream_credential_missing"), Source::Gateway);
         assert_eq!(source("metrics_error"), Source::Gateway);
     }
 

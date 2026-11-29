@@ -2,7 +2,7 @@ import { useNavigate, useParams } from "@tanstack/react-router";
 import { TriangleAlert } from "lucide-react";
 
 import { api, type A2aAgent, type Schemas } from "../api";
-import { Badge } from "../components/Bits";
+import { Badge, CredentialMissingBadge } from "../components/Bits";
 import { EditPage, Section } from "../components/EditPage";
 import { CheckField, Field, NumberField, SelectField, TextField, useForm } from "../components/Form";
 import { NO_PLUGIN, PluginRefFields, targetNameProblem } from "../components/PluginRefFields";
@@ -252,7 +252,14 @@ function A2aAgentForm({ existing, zone, zoneLabel }: { existing?: A2aAgent; zone
       backLabel="A2A agents"
       dirty={dirty}
       submitLabel={existing ? "Save" : "Create"}
-      actions={existing && <CardBadge agent={existing} />}
+      actions={
+        existing && (
+          <>
+            <CardBadge agent={existing} />
+            <CredentialMissingBadge gateways={existing.credential_missing_gateways} />
+          </>
+        )
+      }
       onSubmit={async () => {
         if (!form.validate()) return false;
         const ok = await form.run(() => save.mutateAsync(v), ALIAS);

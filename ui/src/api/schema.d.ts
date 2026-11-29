@@ -179,7 +179,7 @@ export interface paths {
         };
         /**
          * Get Org Usage
-         * @description Spend per team, summed from `usage_events` at query time.
+         * @description Spend per team, summed from the hourly usage rollup at query time.
          *
          *     Archived teams are included (their history stays attributable), and every team of the
          *     org appears even without events. The default range is the current UTC month.
@@ -1405,9 +1405,13 @@ export interface paths {
          *     other caller gets 403 `routing_detail_forbidden` and never receives `served_by`,
          *     `via_aliases`, `via_routers` or `upstream_model(s)`.
          *
-         *     Every row carries fallback/retry counts and p50/p95/p99 durations. The percentiles are
-         *     null on the monthly totals fast path, which stores no durations. `compare=previous`
-         *     adds the equal-length range immediately before `from` as ungrouped totals.
+         *     The data is read from the hourly rollup (UTC hour buckets): an hour belongs to the
+         *     range when `from` <= its start < `to`, so a `to` inside an hour includes that hour.
+         *     Every row carries fallback/retry counts and p50/p95/p99 durations; the percentiles are
+         *     approximate, derived from a fixed log-scale latency histogram and within one bucket of
+         *     the exact value, and null on the monthly totals fast path, which stores no durations.
+         *     `compare=previous` adds the equal-length range immediately before `from` as ungrouped
+         *     totals.
          *
          *     A plain member gets whole-team totals when neither `owner` nor `key` is grouped and no
          *     `user_id`/`service_account_id`/`key_id` filter is set. Grouping or filtering by owner or
@@ -1427,7 +1431,7 @@ export interface paths {
          *     day,requested loads. Empty upstream_model means unavailable; null means mixed.
          *     `kind`, `target`, `method` and `tool` filter the gateway protocol and what an
          *     MCP or A2A request named; the team totals fast path covers LLM requests only,
-         *     so any of them (and every non-LLM kind) reads raw events.
+         *     so any of them (and every non-LLM kind) reads the hourly rollup.
          */
         get: operations["getUsage"];
         put?: never;
@@ -2075,6 +2079,11 @@ export interface components {
             /** Config Problems */
             config_problems: string[];
             /**
+             * Credential Missing Gateways
+             * @description Connected gateways in its zone that report a missing credential for this agent; empty when none.
+             */
+            credential_missing_gateways: string[];
+            /**
              * Created At
              * Format: date-time
              */
@@ -2350,6 +2359,27 @@ export interface components {
              */
             quarantined: boolean;
         };
+        /**
+         * ConfigWarningOut
+         * @description A configuration problem a gateway accepted with a version (proto `ConfigWarning`).
+         */
+        ConfigWarningOut: {
+            /**
+             * Kind
+             * @description Fixed warning class; `credential_missing` is the one the API joins on.
+             */
+            kind: string;
+            /**
+             * Name
+             * @description The entity as `<target>:<name>`, target `upstream`, `mcp` or `a2a`, so one namespace holds all three.
+             */
+            name: string;
+            /**
+             * Reason
+             * @description Short human explanation; never a credential.
+             */
+            reason: string;
+        };
         /** EffectiveModelOut */
         EffectiveModelOut: {
             /** Name */
@@ -2455,6 +2485,16 @@ export interface components {
              * @description `Hello.shared_limits.namespace`; empty while sharing is off.
              */
             shared_limits_namespace: string;
+            /**
+             * Config Warnings
+             * @description Warnings of the version it serves: last from an ACK, before that from its Hello; empty when none.
+             */
+            config_warnings: components["schemas"]["ConfigWarningOut"][];
+            /**
+             * Visible Env
+             * @description Env var names its process can see that the snapshot references; names only, never values.
+             */
+            visible_env: string[];
         };
         /**
          * HealthCheckIn
@@ -3469,6 +3509,11 @@ export interface components {
             /** Config Problems */
             config_problems: string[];
             /**
+             * Credential Missing Gateways
+             * @description Connected gateways in its zone that report a missing credential for this server; empty when none.
+             */
+            credential_missing_gateways: string[];
+            /**
              * Created At
              * Format: date-time
              */
@@ -4418,7 +4463,7 @@ export interface components {
         };
         /**
          * OrgTeamUsageOut
-         * @description One team's usage inside an org, aggregated from `usage_events` at query time.
+         * @description One team's usage inside an org, aggregated from the hourly usage rollup at query time.
          */
         OrgTeamUsageOut: {
             /**
@@ -6107,6 +6152,16 @@ export interface components {
              * @enum {string}
              */
             health: "healthy" | "unhealthy" | "unknown" | "not_probed";
+            /**
+             * Credential Missing Gateways
+             * @description Connected gateways in its zone that report a missing credential for this upstream; empty when none.
+             */
+            credential_missing_gateways?: string[];
+            /**
+             * Credential Env Visible
+             * @description Whether a connected gateway in its zone lists `api_key_ref` in `Hello.visible_env`; null when it has no `api_key_ref`, no gateway in the zone is connected, or none of them advertises `config_warnings` (an older gateway does not report it).
+             */
+            credential_env_visible?: boolean | null;
             /** @description The last Test now of the saved settings from the control plane, if any. */
             probe?: components["schemas"]["ProbeResultOut"] | null;
             /**

@@ -100,6 +100,9 @@ CLASSIFIED: dict[tuple[str, str], ColumnClass] = {
     ("config_versions", "zone"): ColumnClass.PUBLIC,
     ("gateway_sessions", "gateway_id"): ColumnClass.PUBLIC,
     ("gateway_sessions", "gateway_version"): ColumnClass.PUBLIC,
+    # A gateway-reported warning class, entity name and short reason; never a credential
+    # value (proto ConfigWarning).
+    ("gateway_sessions", "config_warnings"): ColumnClass.PROTOCOL,
     # The shared-limits namespace a gateway reports: a label, never a credential.
     ("gateway_sessions", "shared_limits_namespace"): ColumnClass.PUBLIC,
     ("gateway_quarantines", "zone"): ColumnClass.PUBLIC,
@@ -164,6 +167,18 @@ CLASSIFIED: dict[tuple[str, str], ColumnClass] = {
     ("usage_events", "router"): ColumnClass.PUBLIC,
     ("usage_events", "upstream"): ColumnClass.PUBLIC,
     ("usage_events", "upstream_model"): ColumnClass.PUBLIC,
+    # Rollup dimensions are the same public names/labels as `usage_events`.
+    ("usage_rollup", "alias"): ColumnClass.PUBLIC,
+    ("usage_rollup", "endpoint"): ColumnClass.PUBLIC,
+    ("usage_rollup", "method"): ColumnClass.PUBLIC,
+    ("usage_rollup", "model"): ColumnClass.PUBLIC,
+    ("usage_rollup", "requested"): ColumnClass.PUBLIC,
+    ("usage_rollup", "router"): ColumnClass.PUBLIC,
+    ("usage_rollup", "status_class"): ColumnClass.PUBLIC,
+    ("usage_rollup", "target"): ColumnClass.PUBLIC,
+    ("usage_rollup", "tool"): ColumnClass.PUBLIC,
+    ("usage_rollup", "upstream_model"): ColumnClass.PUBLIC,
+    ("usage_rollup", "zone"): ColumnClass.PUBLIC,
     ("usage_totals", "zone"): ColumnClass.PUBLIC,
     ("org_budget_windows", "zone"): ColumnClass.PUBLIC,
     ("zone_limits", "zone"): ColumnClass.PUBLIC,

@@ -5,6 +5,7 @@ import { TYPE_ICON, typeLabel } from "../lib/modelType";
 import { Badge as ShadcnBadge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { HelpTip } from "./ui/help-tip";
+import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
 
 type Tone = "ok" | "warn" | "danger" | "muted" | "info";
 
@@ -17,6 +18,22 @@ export function KeyBadge({ k }: { k: Key }) {
 
 export function Badge({ children, tone = "muted" }: { children: ReactNode; tone?: Tone }) {
   return <ShadcnBadge variant={tone}>{children}</ShadcnBadge>;
+}
+
+/** Shown when connected gateways report this entity's credential as missing; nothing otherwise. */
+export function CredentialMissingBadge({ gateways }: { gateways: string[] | undefined }) {
+  if (!gateways || gateways.length === 0) return null;
+  const text = `${gateways.length} gateway${gateways.length === 1 ? "" : "s"} cannot find its credential: ${gateways.join(", ")}.`;
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <span tabIndex={0} aria-label={`Credential missing. ${text}`} data-testid="credential-missing" className="inline-flex rounded-md focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none">
+          <ShadcnBadge variant="warn">Credential missing</ShadcnBadge>
+        </span>
+      </TooltipTrigger>
+      <TooltipContent>{text}</TooltipContent>
+    </Tooltip>
+  );
 }
 
 /** A model's type; nothing for an entry without one (an empty router). */

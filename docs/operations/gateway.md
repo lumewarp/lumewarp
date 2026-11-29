@@ -66,15 +66,18 @@ upstreams, routers, teams and keys (including `server.api_keys`) are ignored in 
 | `--config`, `-c` | `LUMEWARP_CONFIG` | required for standalone | Standalone YAML. Conflicts with every control-plane flag. |
 | `--control-plane URL` | `LUMEWARP_CONTROL_PLANE` | unset | Control-plane gRPC URL (`http://` or `https://`). Enables control-plane mode and requires the three flags below. |
 | `--gateway-token-env NAME` | none | required in control-plane mode | Name of the environment variable that holds the gateway token. |
-| `--state-dir DIR` | none | required in control-plane mode | Directory for the last good snapshot. It is created `0700` on the first successful persist. |
+| `--state-dir DIR` | none | required in control-plane mode | Directory for the last good snapshot, the usage spool and the budget ledger. It is created `0700` on the first successful persist. Keep it on persistent storage ([Usage spool](#usage-spool)). |
 | `--zone ZONE` | `LUMEWARP_ZONE` | required in control-plane mode | ID of the config zone this gateway serves. Must be the gateway token's zone and match the cached snapshot. |
 | `--local-config FILE` | none | unset | YAML with only `server:` listener/timeout settings. Without it the defaults from the YAML reference apply. |
 | `--shared-limits-redis-url URL` | `LUMEWARP_SHARED_LIMITS_REDIS_URL` | unset | `redis://` or `rediss://` endpoint used to share rate-limit counters between gateways. Empty/unset keeps the limits per gateway. The value is never logged. |
 | `--shared-limits-sync-ms MS` | `LUMEWARP_SHARED_LIMITS_SYNC_MS` | `100` | Background sync interval, 10–1000 ms; it doubles up to 1 s while a sync takes more than half of it. |
 | `--shared-limits-namespace NAME` | `LUMEWARP_SHARED_LIMITS_NAMESPACE` | `--zone` in control-plane mode | Redis key namespace. Required with a URL in standalone mode; gateways share counters only when both the Redis endpoint and the namespace match. |
+| `--usage-spool-dir DIR` | `LUMEWARP_USAGE_SPOOL_DIR` | `<state-dir>/usage-spool` | Directory of the [usage spool](#usage-spool), created `0700`. Control-plane mode only; standalone mode has no usage reporting and ignores it with a warning. |
+| `--usage-spool-max-bytes N` | `LUMEWARP_USAGE_SPOOL_MAX_BYTES` | `1073741824` (1 GiB) | Size at which the spool drops the newest events; `0` is unlimited. |
+| none | `LUMEWARP_STREAM_IDLE_TIMEOUT_MS` | `300000` | Longest gap between two frames of an upstream response body before it is aborted; `0` disables. Overrides `server.stream_idle_timeout_ms` ([Stream idle timeout](#stream-idle-timeout)). |
 | none | `LUMEWARP_SESSION_AFFINITY_MAX_ENTRIES` | `100000` | Upper bound on remembered session-affinity moves per process; the oldest entries are evicted first. A malformed value keeps the default. |
 | none | `LUMEWARP_SESSION_AFFINITY_TTL_SECONDS` | `3600` | Idle time after which a remembered session-affinity move is forgotten. A malformed value keeps the default. |
-| none | `LUMEWARP_ENCRYPTION_KEY` | unset | Opens upstream API keys the control plane stores sealed (`api_key_ciphertext`). Must equal the control plane's value; a snapshot with a sealed key is NACKed without it. Read when a snapshot is applied, never per request. |
+| none | `LUMEWARP_ENCRYPTION_KEY` | unset | Opens upstream API keys the control plane stores sealed (`api_key_ciphertext`). Must equal the control plane's value; a sealed key that does not open is a `credential_missing` warning for that upstream: the version is ACKed and only the upstream is degraded; a standalone YAML gateway still refuses to start. Read when a snapshot is applied, never per request. |
 
 A minimal local config only needs the listeners:
 
@@ -110,6 +113,37 @@ The admin listener stays unauthenticated; keep it private (see the auth section)
   `lumewarp_config_stream_connected`, `lumewarp_config_version` and
   `lumewarp_config_apply_failures_total{code}` expose the stream state.
 
+### A missing credential degrades one upstream
+
+An upstream whose `api_key_ref` names an environment variable this gateway does not have, a
+sealed key that does not open (no or wrong `LUMEWARP_ENCRYPTION_KEY`), or an MCP server or
+A2A agent whose `secret_ref` cannot be resolved does not reject the snapshot. The gateway
+ACKs it, applies everything else and degrades only that upstream or target; the version
+carries a warning in its `Ack` (see [protocol](../config-protocol.md#credential-warnings)).
+A plugin that refuses its `configure`, an invalid URL and every other fault in the snapshot
+are still `INVALID_CONFIG`.
+
+- **LLM upstream.** It is excluded from routing in every pass, health-aware or not, so a router
+  skips its members on it and a fallback serves instead. It is not probed and not scraped
+  for vLLM metrics, and it reports unhealthy. When every candidate of a request is excluded
+  for this reason the answer is 503 `upstream_credential_missing`, not the "recovery trial"
+  503 of an open circuit.
+- **MCP.** A request to `POST /mcp/servers/<name>` is 503 `upstream_credential_missing`. The
+  aggregate `POST /mcp` leaves the server out of `initialize`, `tools/list` and
+  `prompts/list` and answers 503 for a call to one of its tools (a tool the key is not granted
+  is still 403). A session opened before the credential went missing stays valid.
+- **A2A.** A call is 503 with the JSON-RPC reason `CREDENTIAL_MISSING`, after the grant check
+  (an agent the key may not call is still 404 `UNKNOWN_AGENT`). The agent is omitted from
+  `GET /a2a` and its card is 503.
+
+`lumewarp_upstream_credential_missing{upstream}` and
+`lumewarp_target_credential_missing{kind,target}` are `1` while one is degraded; the shipped
+`LumewarpCredentialMissing` alert fires after two minutes. The Gateways page lists each
+gateway's warnings, and the upstream, MCP server and A2A agent pages show a badge when a
+connected gateway reports one. Set the variable on every gateway of the zone, or fix the
+sealed key; the next version, or a restart, clears the warning. A **standalone** YAML
+gateway still refuses to start on the same fault.
+
 ### Usage reporting
 
 Control-plane mode also enables usage reporting to the same URL with the same
@@ -121,13 +155,41 @@ model that served it (`model`), how it got there (`alias`, `router`, `fallback`)
 what the final attempt used (`upstream`, `upstream_model`) and `attempts`; see
 [the table](../config-protocol.md). The control plane's
 [request log](../admin/requests.md) is built from these events and stores the same
-metadata, never a prompt or response. Events
-enter a bounded in-memory queue (100,000) and are reported every 1 s or every
-500 events. Failed batches retry from the queue with backoff; when the queue is
-full new events are dropped and `lumewarp_usage_events_dropped_total`
-increments. There is no disk spool: a gateway crash loses queued events, and a
-long control-plane outage eventually drops them. On shutdown the reporter
-flushes for up to 5 s.
+metadata, never a prompt or response.
+
+Events are delivered at least once. They enter a bounded in-memory queue (100,000), a
+writer appends them to a disk spool, and the reporter sends them from the spool every 1 s
+or every 500 events; a batch counts as delivered only when the control plane accepted it.
+The control plane keeps one row per `request_id`, so a replayed event is stored once. If
+the queue is full when an event is produced, the event is dropped and
+`lumewarp_usage_events_dropped_total` increments.
+
+### Usage spool
+
+The spool (`<state-dir>/usage-spool`, or `--usage-spool-dir`) makes usage survive both a
+gateway restart and a long control-plane outage. Events are written to 64 MiB segment
+files, fsynced about every 100 ms, and a segment is deleted once everything in it has been
+accepted. A restarted gateway first sends what it finds there, in order. Only the events
+produced in the last ~100 ms before a crash or power loss (those not yet fsynced) are lost.
+A graceful stop writes the tail to disk and flushes for up to 5 s.
+
+- **The state directory must be persistent.** On Kubernetes an `emptyDir` survives a
+  container restart but not a rescheduled pod; use `gateway.persistence.enabled` for a claim
+  per pod ([Deploy with Helm](./helm.md#state-volume)). In Docker the `gateway-state` volume
+  is enough. Without persistence the spool still covers a control-plane outage, but not a lost
+  pod.
+- **Size.** The disk must hold `--usage-spool-max-bytes` (1 GiB by default) next to the
+  snapshot and the budget ledger. When the spool reaches the limit, or the disk is full, new
+  events are dropped and counted (`lumewarp_usage_spool_dropped_total{reason="full"}`). A
+  damaged segment is skipped (`corrupt`), and a batch the control plane refuses as invalid is
+  dropped so it cannot block the rest (`rejected`).
+- **Metrics.** `lumewarp_usage_spool_bytes` and `lumewarp_usage_spool_segments` show the
+  backlog, and `lumewarp_usage_queue_depth` the events not yet written. The
+  `LumewarpUsageSpoolGrowing` and `LumewarpUsageSpoolDropped` alerts watch them.
+- **Fatal disk errors.** If the writer cannot rotate or truncate a segment it closes the
+  spool and logs an error; events then pile up in the memory queue and are dropped when it is
+  full. There is no metric for this state yet: watch for the error log and a rising
+  `lumewarp_usage_events_dropped_total`.
 
 For chat/completions streams the gateway injects `stream_options.include_usage: true` when the
 upstream's `stream_usage_mode` is `include_usage` (the default) and the client
@@ -208,6 +270,60 @@ Redis CPU per second per gateway, so four gateways with 1,000 clean keys each us
 about four gateways with that much dirty traffic saturate this host. A dedicated Redis is
 faster; measure the deployment's own limit.
 
+## Local budget guard
+
+A key over its monthly budget is refused with 429 `insufficient_quota`. The control plane
+flips the key's status when its spend crosses the budget, but that takes a usage report and a
+config version. So the snapshot also carries, per budget scope (org, team, member, service
+account), the budget remaining at the time the snapshot was compiled. The gateway adds up
+the cost of the LLM requests it completes after that moment and refuses a key whose scope has
+spent the remainder, after authentication and before routing, without consuming its rate
+limit. That keeps budgets enforced while the control plane is unreachable and tightens
+enforcement while it is reachable.
+
+- Keys of one member, or of one team, share one counter per scope, as they share rate limits.
+- The guard is biased to refuse early: spend is counted from three seconds before the
+  snapshot's reading, so requests that completed just before may be counted twice, and a
+  counter is sampled once a second. A key can therefore be refused slightly before its
+  budget is really spent, never noticeably after it.
+- The running totals are written once a second to `<state-dir>/budget-ledger`, so a restart
+  does not forget spend. Keep the state directory persistent for this too; a missing or
+  corrupt ledger is ignored with a warning.
+- Without a shared-limits Redis each gateway counts only its own requests, so N gateways
+  can together spend up to about N times the remainder before the control plane catches
+  up.
+- With `--shared-limits-redis-url` the gateways of a zone share their spend through the
+  same background sync as the rate limits, at most every 250 ms (or the sync interval, if
+  longer). Each gateway publishes its own running total and counts the others' spend from
+  the snapshot's reading on, so a zone can overshoot by about one sync interval of spend
+  per other gateway. If Redis is unreachable for a second, each gateway counts only its
+  own spend again (N times) until the sync recovers.
+- The ledger also records which counter in Redis is this gateway's, so a restart with the
+  ledger continues it. A gateway that loses its ledger starts a new counter and its
+  earlier spend in the month is counted twice: refusals come earlier, never later.
+- `lumewarp_budget_guard_rejections_total{scope_kind}` counts the refusals and
+  `lumewarp_budget_guard_scopes` the scopes tracked. MCP and A2A requests have no price
+  and are not guarded.
+
+## Stream idle timeout
+
+`timeout_ms` of an upstream stops at the response headers, so an upstream that sends headers
+and then goes quiet would hold its `max_parallel` slot and the client connection forever.
+The gateway therefore aborts a response body that sends nothing for
+`server.stream_idle_timeout_ms` (default 300000, `0` disables) or
+`LUMEWARP_STREAM_IDLE_TIMEOUT_MS`, which wins (an invalid value is logged and ignored). It
+restarts whenever the gateway asks for the next frame, so it limits the upstream's gap
+between frames (time a slow client takes to read does not count), not the length of a
+stream, and applies to LLM response bodies, MCP responses and A2A responses. It is local to each gateway; the control plane
+does not send it.
+
+On expiry the client's response is cut (it sees a truncated chunked response, as for any
+other upstream failure after headers), the slot and guards are released, the usage event
+has outcome `upstream_error` with `error_code` `stream_idle_timeout`, and for an LLM
+response `lumewarp_upstream_errors_total{kind="stream"}` increments (MCP and A2A have no
+upstream error counter). There is no per-upstream
+override yet.
+
 ## Shutdown and current limitations
 
 On SIGTERM (Unix) or Ctrl-C, both listeners stop accepting, active HTTP
@@ -232,13 +348,12 @@ gateway does not yet implement:
 - canary or percentage config rollout; publishing and rollback are whole-zone
   versions driven by the control plane;
 - TPOT metrics; JWT/mTLS client authentication;
-- an idle timeout on upstream response bodies after headers (including
-  non-stream bodies); `timeout_ms` stops at response headers;
+- a per-upstream stream idle timeout (the one below is gateway-wide);
 - client TLS termination (terminate it in front of the gateway).
 
-Budgets are eventual and in-flight streams are not cut; usage events are lost when the
-bounded queue is full or the gateway crashes. Without a shared Redis, rate limits are
-per gateway (see above).
+In-flight streams are never cut by a budget. Usage events are lost only when the bounded
+queue or the spool is full, or in the ~100 ms before a crash. Without a shared Redis, rate
+limits and the local budget guard are per gateway (see above).
 
 MCP and A2A are served on the same listener: `POST /mcp`, `POST /mcp/servers/<name>`,
 `POST /a2a/<agent>`, the agent-card endpoint and `GET /a2a`. They authenticate only

@@ -155,6 +155,22 @@ when it is turned off) and creates the other, so the pods restart once. Claims c
 longer needed. A pod removed from a StatefulSet — scaled down, or in the middle of a rollout that shrinks
 it — leaves its claim behind too.
 
+The state directory holds three things: the last good snapshot, the **usage spool** and the
+budget ledger. The spool keeps usage events across a gateway restart and a control-plane outage
+(at least once; at most the last ~100 ms before a crash is lost, see [Gateway
+settings](./gateway.md#usage-spool)), and it can grow to `gateway.usageSpool.maxBytes` (the gateway's
+default is 1 GiB) when the control plane is unreachable. Size the volume for it:
+
+- With the default `emptyDir` the spool survives a container restart but not a rescheduled
+  pod; set `gateway.persistence.emptyDirSizeLimit` above `maxBytes` to keep a runaway spool from
+  filling the node (a pod that exceeds the limit is evicted, so keep headroom), or leave it empty for no cap.
+- With persistence, `gateway.persistence.size` must hold at least `maxBytes` plus a few hundred
+  MiB; the chart default `2Gi` fits the default spool limit. An existing StatefulSet keeps the
+  claim size it was created with on `helm upgrade` (earlier charts defaulted to `1Gi`, below
+  the spool cap): resize it as described above, or lower `gateway.usageSpool.maxBytes` to fit.
+  When the spool reaches its cap the newest events are dropped and
+  `lumewarp_usage_spool_dropped_total{reason="full"}` counts them.
+
 ### Autoscaling and disruptions
 
 `gateway.autoscaling.enabled` renders an `autoscaling/v2` HorizontalPodAutoscaler and drops
@@ -448,8 +464,12 @@ the gateway take `extraEnv`. `nameOverride` and `fullnameOverride` are top-level
 | `gateway.image.repository` / `.tag` | `ghcr.io/lumewarp/lumewarp-gateway` / `global.imageTag` | Gateway image. |
 | `gateway.controlPlaneUrl` | empty | Defaults to this release's control-plane gRPC Service; required with `controlPlane.enabled=false`. |
 | `gateway.server.shutdownGraceMs` / `.headerReadTimeoutMs` / `.bodyReadTimeoutMs` | `25000` / `30000` / `30000` | Listener timeouts; the listen addresses follow `service.port` and `service.adminPort`. |
+| `gateway.server.streamIdleTimeoutMs` | `300000` | `server.stream_idle_timeout_ms`: longest gap between two frames of an upstream response before the gateway aborts it; `0` disables ([Gateway settings](./gateway.md#stream-idle-timeout)). |
+| `gateway.usageSpool.maxBytes` | `""` | `LUMEWARP_USAGE_SPOOL_MAX_BYTES`: size at which the [usage spool](./gateway.md#usage-spool) drops the newest events; `0` is unlimited; empty = the gateway default, 1 GiB. The spool lives in the state directory. |
+| `controlPlane.usageRetentionDays` | `""` | `LUMEWARP_USAGE_RETENTION_DAYS`: days of per-request usage events kept besides the current UTC day; empty or `0` keeps everything ([Usage retention](./control-plane.md#usage-retention)). |
 | `gateway.persistence.enabled` | `false` | `false` = Deployment with a per-pod `emptyDir`; `true` = StatefulSet with one ReadWriteOnce claim per pod. |
-| `gateway.persistence.size` / `.storageClass` / `.annotations` | `1Gi` / default class / `{}` | The claim of each pod; fixed once the StatefulSet exists. |
+| `gateway.persistence.size` / `.storageClass` / `.annotations` | `2Gi` / default class / `{}` | The claim of each pod; fixed once the StatefulSet exists (an upgrade keeps the existing claim size). It holds the snapshot, the usage spool and the budget ledger, so size it above `gateway.usageSpool.maxBytes`. |
+| `gateway.persistence.emptyDirSizeLimit` | `""` | Cap on the `emptyDir` state directory when persistence is off; exceeding it evicts the pod. Empty = no cap. |
 | `gateway.plugins.volume` | `{}` | Existing volume source mounted at `/etc/lumewarp/plugins`; empty loads no plugins. |
 | `gateway.plugins.memoryLimitBytes` | `""` | `LUMEWARP_PLUGIN_MEMORY_LIMIT_BYTES`; empty = the gateway default, 1 GiB. |
 | `gateway.plugins.secretEnvs` | `[]` | Existing Secrets whose keys become `LUMEWARP_PLUGIN_SECRET_<NAME>` for `secret()`. |

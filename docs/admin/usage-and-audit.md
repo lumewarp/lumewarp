@@ -16,12 +16,13 @@ also a supported `group_by` dimension.
 `GET /api/v1/usage` takes an optional `tz` query parameter, an IANA time zone name such as
 `Asia/Taipei` (default `UTC`; an unknown name is 422). The `day` dimension is the calendar
 day in that zone, and each row's `date` is the corresponding local `YYYY-MM-DD`. The `hour`
-dimension buckets requests by the local clock hour in `tz` and returns the bucket start as
-the row's `hour`, an ISO 8601 datetime with a UTC offset (for example
-`2026-03-10T09:30:00Z`); a half-hour zone therefore starts an hour bucket on a `:30` UTC
-instant, and the two 01:00 hours of a daylight-saving fall-back stay two buckets. A request
-that groups by `hour` may span at most 31 days, otherwise it is 422. `compare=previous` keeps
-working with either dimension. The monthly team-totals fast path is used only for `tz=UTC`.
+dimension returns the start of each hour bucket as the row's `hour`, an ISO 8601 datetime
+with a UTC offset (for example `2026-03-10T09:00:00Z`); the two 01:00 hours of a
+daylight-saving fall-back stay two buckets. Buckets are UTC hours, so in a zone with a
+half-hour or 45-minute offset they start at `:30` or `:15` local time ([how usage is
+stored](#how-usage-is-stored)). A request that groups by `hour` may span at most 31 days,
+otherwise it is 422. `compare=previous` keeps working with either dimension. The monthly
+team-totals fast path is used only for `tz=UTC`.
 
 Only an installation admin sees where a request was served: the `model`, `upstream_model`,
 `alias` and `router` dimensions, their ids and `_missing` filters, and the `served_by`,
@@ -167,19 +168,66 @@ true only for the caller's own owner row, which is always named.
 Org usage can also be filtered by zone (`GET /api/v1/orgs/{id}/usage?zone=...`); without a
 zone it summarizes every zone.
 
+## How usage is stored
+
+Usage reaches the control plane at least once: a gateway spools events to its own disk, and
+resends them after a restart or while the control plane or its database is down (the
+[usage spool](../operations/gateway.md#usage-spool)). The control plane stores each event once, whatever
+the number of deliveries. Only the events of roughly the last 100 ms before a gateway crash can be lost.
+
+Each event goes to two places in one transaction:
+
+- **The per-request log**, `usage_events`, which the [Requests](./requests.md) page and an
+  incident's traffic read. It is split into daily partitions. With
+  `LUMEWARP_USAGE_RETENTION_DAYS=N` (default `0`, keep everything) the control plane keeps the
+  current UTC day and the `N` before it and drops older partitions once a day (each drop is an
+  audit entry, `usage.partition_drop`); an event that arrives late for a day past retention is
+  discarded and counted. Plan disk with this setting: it is what bounds the table.
+- **An hourly rollup**, `usage_rollup`, which the Usage page, the leaderboard and
+  `GET /api/v1/orgs/{id}/usage` read. It keeps every dimension the Usage page can group or
+  filter by, per UTC hour, and survives retention: usage totals stay available after the
+  detail is gone.
+
+Reading the rollup has consequences worth knowing:
+
+- **Range.** An hour belongs to a range when `from` <= the hour's start < `to`. A `from` in the
+  middle of an hour therefore starts at the next hour, and a `to` in the middle of an hour
+  includes that hour (the default `to=now` includes the current hour). Whole-hour bounds are
+  exact, and `compare=previous` ranges never overlap or leave a gap. The Admin UI's
+  date and time pickers work to the minute, but the numbers are hourly.
+- **Time zones.** The hours are UTC hours. In a zone with a whole-hour offset, the `hour` and
+  `day` groupings line up with local time as before. In a zone with a half-hour or 45-minute
+  offset (for example `Asia/Kolkata`), the `hour` buckets are the UTC hours, starting at `:30`
+  local, and a `day` is a group of UTC hours. A `day` is the calendar day in the requested
+  time zone of that UTC hour, so in such a zone the first 30 (or 15) minutes of a local day fall
+  into the previous day.
+- **Percentiles.** `p50`, `p95` and `p99` are approximate. They come from a fixed
+  log-scale latency histogram kept per rollup row (20 buckets from 4 ms to about 17 minutes) and are
+  within one bucket of the exact value; counts, tokens, cost, audio and mean durations are exact.
+  A group with no request has no percentile.
+
 ## Budget enforcement
 
 Rate limits and budgets are per zone, even though the org, team and key-owner hierarchy is
 shared. Usage totals and budget windows are kept separately for each zone. Each newly
 reported LLM event adds cost once to the zone's team total and once to its owner total; org
 spend is derived from that zone's teams. When a budget is exhausted, the affected keys in
-that zone are recompiled to `BUDGET_EXCEEDED`. Enforcement is eventual: in-flight streams
-are not cut, and unreported events can be lost if a gateway's bounded queue fills or it
-crashes. MCP and A2A events are recorded but have no budgets or token/rate limits of their
-own.
+that zone are recompiled to `BUDGET_EXCEEDED`.
 
-Usage is stored in Postgres; ClickHouse is later. While the control plane is down, the
-gateway keeps serving from its snapshot, but queued usage events are in memory only.
+The gateway also enforces the budget itself. Every snapshot carries the remaining budget of
+each org, team, member and service-account scope as the control plane read it, and the
+gateway adds the cost of the requests it completes after that moment, so a key is refused
+with 429 `insufficient_quota` even while the control plane is unreachable or has not yet
+published the flip. It leans early: spend from about three seconds before the reading is
+counted again, so a key may be refused a little before its budget is really spent. The
+gateway keeps its running totals in its state directory and restores them after a restart.
+Each gateway counts what it serves; with shared limits Redis the gateways of a zone share
+their spend, and without it N gateways can together spend about N times the remainder
+before the control plane catches up. See
+[Local budget guard](../operations/gateway.md#local-budget-guard). In-flight streams are never
+cut. MCP and A2A events are recorded but have no budgets or token/rate limits of their own.
+
+Usage is stored in Postgres; ClickHouse is later.
 
 ## Audit
 

@@ -27,9 +27,12 @@ use tokio::sync::{Mutex, Notify};
 
 use crate::gateway_id;
 
+use crate::budget;
+
 use super::{Error, ErrorKind, ScopeCounts, ScopeView, Store, SCOPES_PER_CHUNK};
 
 const SCRIPT: &str = include_str!("sync.lua");
+const BUDGET_SCRIPT: &str = include_str!("budget.lua");
 /// The background connect attempt's own budget.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
 
@@ -38,6 +41,7 @@ pub struct RedisStore {
     namespace: String,
     gateway: String,
     script_sha: String,
+    budget_sha: String,
     /// The live manager and the generation it was created with, once the
     /// background connect succeeds.
     connection: Arc<Mutex<Option<(u64, ConnectionManager)>>>,
@@ -79,6 +83,7 @@ impl RedisStore {
             namespace: namespace.to_owned(),
             gateway: gateway.into(),
             script_sha: Script::new(SCRIPT).get_hash().to_owned(),
+            budget_sha: Script::new(BUDGET_SCRIPT).get_hash().to_owned(),
             connection: Arc::new(Mutex::new(None)),
             connected: Arc::new(AtomicBool::new(false)),
             connecting: Arc::new(AtomicBool::new(false)),
@@ -158,6 +163,89 @@ impl RedisStore {
         Ok(views)
     }
 
+    async fn budget_connected(
+        &self,
+        connection: &mut ConnectionManager,
+        lineage: &str,
+        batch: &[budget::Publish],
+    ) -> Result<Vec<budget::View>, Error> {
+        let replies = match self
+            .budget_pipeline(connection, lineage, batch, false)
+            .await
+        {
+            Ok(replies) => replies,
+            Err(error) if error.kind() == RedisErrorKind::NoScriptError => {
+                let _ = redis::cmd("SCRIPT")
+                    .arg("LOAD")
+                    .arg(BUDGET_SCRIPT)
+                    .query_async::<String>(connection)
+                    .await;
+                self.budget_pipeline(connection, lineage, batch, true)
+                    .await
+                    .map_err(|error| classify(error, "EVAL"))?
+            }
+            Err(error) => return Err(classify(error, "EVALSHA")),
+        };
+        if replies.len() != batch.chunks(SCOPES_PER_CHUNK).count() {
+            return Err(Error::script("Redis returned a different number of chunks"));
+        }
+        let mut views = Vec::with_capacity(batch.len());
+        for (chunk, reply) in batch.chunks(SCOPES_PER_CHUNK).zip(replies) {
+            if reply.len() != chunk.len() {
+                return Err(Error::script("Redis returned a malformed budget view"));
+            }
+            for (item, flat) in chunk.iter().zip(reply) {
+                let mut fields = Vec::with_capacity(flat.len() / 2);
+                for pair in flat.as_chunks::<2>().0 {
+                    fields.push((pair[0].clone(), pair[1].clone()));
+                }
+                views.push(budget::View {
+                    id: item.id.clone(),
+                    fields,
+                });
+            }
+        }
+        Ok(views)
+    }
+
+    async fn budget_pipeline(
+        &self,
+        connection: &mut ConnectionManager,
+        lineage: &str,
+        batch: &[budget::Publish],
+        eval: bool,
+    ) -> Result<Vec<Vec<Vec<String>>>, redis::RedisError> {
+        let mut pipeline = redis::pipe();
+        for chunk in batch.chunks(SCOPES_PER_CHUNK) {
+            let mut command = if eval {
+                redis::cmd("EVAL")
+            } else {
+                redis::cmd("EVALSHA")
+            };
+            if eval {
+                command.arg(BUDGET_SCRIPT);
+            } else {
+                command.arg(&self.budget_sha);
+            }
+            command.arg(chunk.len());
+            for item in chunk {
+                command.arg(format!(
+                    "{{lw:{}}}:b:{}:{}",
+                    self.namespace, item.window_end_ms, item.id
+                ));
+            }
+            command.arg(lineage);
+            command.arg(chunk.len());
+            for item in chunk {
+                command.arg(u8::from(item.write));
+                command.arg(item.ttl_ms.max(1000));
+                command.arg(&item.value);
+            }
+            pipeline.add_command(command);
+        }
+        pipeline.query_async(connection).await
+    }
+
     /// One round trip for all chunks. `eval` selects EVAL over EVALSHA for the
     /// NOSCRIPT fallback.
     async fn run_pipeline(
@@ -233,8 +321,10 @@ impl RedisStore {
     }
 }
 
-impl Store for RedisStore {
-    async fn sync(&self, batch: &[ScopeCounts]) -> Result<Vec<ScopeView>, Error> {
+impl RedisStore {
+    /// The live connection, waiting for an in-flight connect; records the
+    /// generation so a timed-out call can reset exactly that manager.
+    async fn acquire(&self) -> Result<(u64, ConnectionManager), Error> {
         self.sync_generation.store(0, Ordering::Release);
         if !self.connected.load(Ordering::Acquire) {
             // A sync may arrive while the handshake is still in flight (the
@@ -252,12 +342,15 @@ impl Store for RedisStore {
                 notified.await;
             }
         }
-        let Some((generation, mut connection)) = self.connection.lock().await.clone() else {
+        let Some((generation, connection)) = self.connection.lock().await.clone() else {
             self.connected.store(false, Ordering::Release);
             return Err(self.connect_error());
         };
         self.sync_generation.store(generation, Ordering::Release);
-        let result = self.sync_connected(&mut connection, batch).await;
+        Ok((generation, connection))
+    }
+
+    fn finish<T>(&self, generation: u64, result: Result<T, Error>) -> Result<T, Error> {
         if let Err(error) = &result {
             if error.kind != ErrorKind::Script {
                 // A dead or refused connection is rebuilt by the next
@@ -266,6 +359,24 @@ impl Store for RedisStore {
             }
         }
         result
+    }
+}
+
+impl Store for RedisStore {
+    async fn sync(&self, batch: &[ScopeCounts]) -> Result<Vec<ScopeView>, Error> {
+        let (generation, mut connection) = self.acquire().await?;
+        let result = self.sync_connected(&mut connection, batch).await;
+        self.finish(generation, result)
+    }
+
+    async fn budget_sync(
+        &self,
+        lineage: &str,
+        batch: &[budget::Publish],
+    ) -> Result<Vec<budget::View>, Error> {
+        let (generation, mut connection) = self.acquire().await?;
+        let result = self.budget_connected(&mut connection, lineage, batch).await;
+        self.finish(generation, result)
     }
 
     fn prepare(&self) {
@@ -658,6 +769,7 @@ mod tests {
             )],
             team_label: 0,
             grants: crate::grants::Grants::none(),
+            budget: Vec::new(),
         }));
 
         // A admits one and syncs; B admits one, syncs and applies A's count;
@@ -731,6 +843,57 @@ mod tests {
             elapsed.as_secs_f64() * 1000.0 / chunks as f64,
             SCOPES_PER_CHUNK
         );
+        cleanup(&mut connection, &namespace).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn budget_script_publishes_overwrites_and_expires() {
+        let Some(url) = redis_url() else {
+            return;
+        };
+        let namespace = namespace();
+        let mut connection = command(&url).await;
+        let a = RedisStore::with_gateway(&url, &namespace, "a").unwrap();
+        let b = RedisStore::with_gateway(&url, &namespace, "b").unwrap();
+        ready(&a).await;
+        ready(&b).await;
+        let window = clock::unix_ms() + 86_400_000;
+        let publish =
+            |write: bool, value: &str| budget::Publish::for_test("team:t", window, write, value);
+
+        let views = a
+            .budget_sync("lin-a", &[publish(true, "5;1:0,2:5")])
+            .await
+            .unwrap();
+        assert!(views[0].fields.is_empty(), "nobody else yet");
+        let views = b
+            .budget_sync("lin-b", &[publish(true, "9;1:0,2:9")])
+            .await
+            .unwrap();
+        assert_eq!(
+            views[0].fields,
+            vec![("lin-a".to_owned(), "5;1:0,2:5".to_owned())],
+            "the other gateway's field, never its own"
+        );
+        // A resend overwrites; a read-only entry writes nothing.
+        a.budget_sync("lin-a", &[publish(true, "7;1:0,3:7")])
+            .await
+            .unwrap();
+        let views = b.budget_sync("lin-b", &[publish(false, "")]).await.unwrap();
+        assert_eq!(views[0].fields[0].1, "7;1:0,3:7");
+        let key = format!("{{lw:{namespace}}}:b:{window}:team:t");
+        let fields: i64 = redis::cmd("HLEN")
+            .arg(&key)
+            .query_async(&mut connection)
+            .await
+            .unwrap();
+        assert_eq!(fields, 2, "one field per lineage");
+        let ttl: i64 = redis::cmd("PTTL")
+            .arg(&key)
+            .query_async(&mut connection)
+            .await
+            .unwrap();
+        assert!(ttl > 86_400_000, "window end plus grace, got {ttl}");
         cleanup(&mut connection, &namespace).await;
     }
 }

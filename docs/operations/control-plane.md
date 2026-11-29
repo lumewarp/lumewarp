@@ -92,6 +92,7 @@ case-insensitive. `src/lumewarp_control_plane/settings.py` is the source of trut
 | `LUMEWARP_ACK_TIMEOUT_SECONDS` | `30` | Close a config session that has not ACKed/NACKed within this time. |
 | `LUMEWARP_CONFIG_VERSIONS_RETAINED` | `50` | Versions whose payloads compaction keeps (the latest is always kept; session-pinned bases are kept too). |
 | `LUMEWARP_MAX_USAGE_BATCH_EVENTS` | `10000` | Maximum events per `UsageService.Report` (1–10000; keeps asyncpg's parameter count in range). |
+| `LUMEWARP_USAGE_RETENTION_DAYS` | `0` (keep everything) | Days of per-request usage events kept besides the current UTC day. Older daily partitions of `usage_events` are detached and dropped once a day at 00:00 UTC, each drop audited; the hourly rollup behind the Usage page is never dropped. Events for a day older than this are discarded on arrival. See [Usage retention](#usage-retention). |
 | `LUMEWARP_BACKGROUND_ENABLED` | `true` | Start gRPC and the loops in `serve`. Tests set `false`; keep it true in production. |
 
 To rotate a gateway token, set the same new value in the control plane's zone variable and
@@ -100,6 +101,23 @@ no grace period; gateways continue serving their last good snapshot while reconn
 
 Sign-in, session, authorization backend and key reconciler settings are listed in
 [Sign-in and authorization](./identity.md).
+
+## Usage retention
+
+`usage_events` is a table partitioned by UTC day. Before the usage service starts, the control
+plane makes sure the partitions from seven days ago to seven days ahead exist, and a daily
+task at 00:00 UTC keeps that window rolling, takes a lock so only one replica works, and
+applies `LUMEWARP_USAGE_RETENTION_DAYS`: the current day and that many previous days are kept
+and older partitions are dropped whole, which is instant and returns the disk (a plain
+`DETACH` takes a brief exclusive lock on the table). An event for a day with no partition,
+such as a gateway replaying its spool after a long outage, gets that day's partition created on
+demand when the day is still inside retention, and is dropped otherwise.
+
+Retention only bounds the per-request detail. Usage totals, budgets and the
+[Usage](../admin/usage-and-audit.md#how-usage-is-stored) page come from tables it does not touch.
+A failed maintenance pass is retried every few minutes and counted in
+`lumewarp_cp_usage_partitions_errors_total`; the `LumewarpCPUsagePartitionMaintenanceFailing`
+alert watches it. There is no `DEFAULT` partition on purpose.
 
 ## Admin UI
 

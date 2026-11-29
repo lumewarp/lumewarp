@@ -2,10 +2,14 @@
 
 The admin API fixtures insert the scope themselves, so this test uses its own migrated
 database and creates the app directly: only the lifespan may create these rows. A zone is
-never un-archived by an env token, and a restart leaves the rows and revisions alone.
+never un-archived by an env token, and a restart keeps the rows while the startup budget
+rollover moves the revision forward exactly once.
 """
 
 from __future__ import annotations
+
+import asyncio
+import time
 
 from fastapi.testclient import TestClient
 from sqlalchemy import select
@@ -51,6 +55,14 @@ async def _zones(database_url: str) -> dict[str, Zone]:
         await engine.dispose()
 
 
+async def _wait_for_revision(database_url: str, expected: int, timeout: float = 10.0) -> None:
+    """Wait for the startup `rollover_scheduler` recompile; the revision never resets."""
+    deadline = time.monotonic() + timeout
+    while (await _zones(database_url))["default"].source_revision < expected:
+        assert time.monotonic() < deadline, "startup recompile did not bump the revision"
+        await asyncio.sleep(0.05)
+
+
 async def test_startup_creates_env_zones_and_a_restart_keeps_them(
     monkeypatch,
 ) -> None:
@@ -73,7 +85,10 @@ async def test_startup_creates_env_zones_and_a_restart_keeps_them(
 
         revision = (await _zones(database_url))["default"].source_revision
         with TestClient(create_app(_settings(database_url))) as client:
-            assert (await _zones(database_url))["default"].source_revision == revision
+            # `rollover_scheduler` enqueues one recompile at startup, so the restart moves
+            # the revision forward exactly one; it never resets the zone.
+            await _wait_for_revision(database_url, revision + 1)
+            assert (await _zones(database_url))["default"].source_revision == revision + 1
             # The token still exists but the zone is archived: it stays archived.
             archived = client.delete("/api/v1/zones/edge", headers=_sign_in(client))
             assert archived.status_code == 200, archived.text

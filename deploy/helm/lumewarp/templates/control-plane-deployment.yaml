@@ -149,6 +149,14 @@ spec:
             - name: LUMEWARP_PUBLIC_URL
               value: {{ $oidc.publicUrl | quote }}
             {{- end }}
+            {{- $retention := toString .Values.controlPlane.usageRetentionDays }}
+            {{- if ne $retention "" }}
+            {{- if not (regexMatch "^[0-9]+$" $retention) }}
+            {{- fail (printf "controlPlane.usageRetentionDays must be a non-negative integer number of days, got %s" $retention) }}
+            {{- end }}
+            - name: LUMEWARP_USAGE_RETENTION_DAYS
+              value: {{ $retention | quote }}
+            {{- end }}
             {{- include "lumewarp.controlPlane.authzEnv" . | nindent 12 }}
             {{- with .Values.controlPlane.extraEnv }}
             {{- toYaml . | nindent 12 }}

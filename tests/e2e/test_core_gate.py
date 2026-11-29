@@ -206,8 +206,11 @@ def test_budget_exhaustion_blocks_key_within_five_seconds(stack, scope, owner_ki
     seeded = stack.seed(priced=True, owner_kind=owner_kind, **{f"{scope}_budget": 50_000})
     gw = stack.start_gateway()
 
+    # The gateway's local budget guard may refuse once its own spend passes the budget,
+    # before the control plane flips the key: only the 429 reason is checked here.
     for _ in range(6):
-        assert gw.chat(seeded.a.secret).status_code == 200
+        status = gw.chat(seeded.a.secret).status_code
+        assert status in (200, 429), status
     spent = lambda: sum(r["cost_nano_usd"] for r in stack.usage_rows())  # noqa: E731
     wait_for(lambda: spent() > 50_000, 10, "usage over budget ingested")
     owner_scope = (
@@ -256,8 +259,17 @@ def test_org_rate_limit_decrease_blocks_at_the_lower_value(stack):
     # No request runs before the decrease: the org window starts empty, so exactly two
     # of the three requests below fit. (A request under the old limit would count.)
     stack.ok("PUT", "/zones/e2e/limits", json={"org_id": str(org_id), "rpm_limit": 2})
-    version = stack.current_version()
-    wait_for(lambda: stack.current_version() > version, 10, "a new config version")
+    # Publishing is asynchronous and an earlier compile (the 1000 rpm writes, the gateway's
+    # Hello) may still be in flight: a version newer than the one read here is not
+    # necessarily the one carrying 2. Wait until the compiler has drained every request,
+    # then take the version that holds the decrease.
+    wait_for(
+        lambda: not pg(
+            stack.dsn, "SELECT 1 FROM config_outbox WHERE zone = 'e2e' AND status = 'pending'"
+        ),
+        10,
+        "the compiler drained the outbox",
+    )
     target = stack.current_version()
     wait_for(
         lambda: (stack.gateway_status() or {}).get("acked_version") == target,

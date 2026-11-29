@@ -168,6 +168,12 @@ impl Client {
             .max_encoding_message_size(MAX_MESSAGE_BYTES);
         let (tx, rx) = mpsc::channel::<GatewayMessage>(4);
         let have = self.current.version;
+        // What the table already serving (an on-disk one at boot) reports.
+        let (warnings, visible_env) = self
+            .slot
+            .load_full()
+            .map(|table| (table.warnings().to_vec(), table.visible_env().to_vec()))
+            .unwrap_or_default();
         tx.send(GatewayMessage {
             msg: Some(Msg::Hello(Hello {
                 have_version: have,
@@ -190,6 +196,8 @@ impl Client {
                         .clone()
                         .unwrap_or_default(),
                 }),
+                warnings,
+                visible_env,
             })),
         })
         .await?;
@@ -388,6 +396,17 @@ impl Client {
                 self.runtime
                     .observed
                     .retain_servers(routing_table.targets.servers().map(|s| s.name.as_ref()));
+                let warnings = routing_table.warnings().to_vec();
+                let visible_env = routing_table.visible_env().to_vec();
+                for warning in &warnings {
+                    tracing::warn!(
+                        version = next.version,
+                        kind = %warning.kind,
+                        name = %warning.name,
+                        reason = %warning.reason,
+                        "config applied with a warning"
+                    );
+                }
                 self.slot.store(Some(Arc::new(routing_table)));
                 self.runtime.metrics.config_applied(next.version);
                 tracing::info!(version = next.version, "config applied");
@@ -395,7 +414,11 @@ impl Client {
                 self.digest = digest;
                 self.has_base = true;
                 GatewayMessage {
-                    msg: Some(Msg::Ack(Ack { version })),
+                    msg: Some(Msg::Ack(Ack {
+                        version,
+                        warnings,
+                        visible_env,
+                    })),
                 }
             }
             Err(err) => {

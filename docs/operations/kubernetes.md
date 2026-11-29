@@ -170,8 +170,10 @@ See [Upgrades and limits](./upgrades.md).
 - **Shared rate limits.** No Valkey. Run your own Redis or Valkey, put its full URL in a
   Secret and add it to the gateway as `LUMEWARP_SHARED_LIMITS_REDIS_URL`, or
   use the chart's `valkey.enabled`.
-- **Gateway state volume, plugins and autoscaling.** The gateway keeps its snapshot in an
-  `emptyDir`, so a new pod is unready until the control plane sends one. A persistent
+- **Gateway state volume, plugins and autoscaling.** The gateway keeps its snapshot, usage
+  spool and budget ledger in an `emptyDir`, so a new pod is unready until the control plane
+  sends a snapshot, and usage events not yet delivered are lost when the pod is replaced (they
+  survive a container restart; the spool is up to 1 GiB, so cap or size the node accordingly). A persistent
   StatefulSet, plugin volumes, an HPA or a PodDisruptionBudget come from the chart
   ([Gateway replicas](./helm.md#gateway-replicas)).
 - **A production database, ingress and TLS.** The bundled PostgreSQL is one pod without

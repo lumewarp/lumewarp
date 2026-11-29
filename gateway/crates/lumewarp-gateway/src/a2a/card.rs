@@ -286,7 +286,15 @@ pub async fn supervise(runtime: Arc<Runtime>, snapshot: crate::server::Snapshot)
 fn reconcile(runtime: &Arc<Runtime>, snapshot: &crate::server::Snapshot, tasks: &mut Tasks) {
     let table = snapshot.load_full();
     let agents: Vec<Arc<A2aTarget>> = match &table {
-        Some(table) => table.targets.agents().take(MAX_AGENTS).cloned().collect(),
+        // A degraded agent is not fetched: the request would go out without
+        // its credential.
+        Some(table) => table
+            .targets
+            .agents()
+            .filter(|agent| agent.credential_missing.is_none())
+            .take(MAX_AGENTS)
+            .cloned()
+            .collect(),
         None => Vec::new(),
     };
     let mut desired = HashSet::with_capacity(agents.len());
@@ -676,6 +684,7 @@ mod tests {
             middleware: None,
             timeout: targets::DEFAULT_TIMEOUT,
             card_json: None,
+            credential_missing: None,
         }
     }
 
@@ -748,6 +757,7 @@ mod tests {
             middleware: None,
             timeout: targets::DEFAULT_TIMEOUT,
             card_json: None,
+            credential_missing: None,
         }
     }
 

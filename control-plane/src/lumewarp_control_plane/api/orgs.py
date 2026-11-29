@@ -17,7 +17,7 @@ from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Query, Request, Response, status
-from sqlalchemy import and_, case, func, select, union
+from sqlalchemy import and_, func, select, union
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from lumewarp_control_plane import audit
@@ -58,6 +58,7 @@ from lumewarp_control_plane.api.schemas import (
     OrgUsageOut,
     Page,
 )
+from lumewarp_control_plane.api.usage import bucket_range
 from lumewarp_control_plane.api.zone_limits import (
     apply_default_zone_limits,
     limits_by_zone,
@@ -72,7 +73,7 @@ from lumewarp_control_plane.models import (
     Org,
     OrgAdmin,
     Team,
-    UsageEvent,
+    UsageRollup,
     User,
 )
 from lumewarp_control_plane.windows import month_window
@@ -452,7 +453,7 @@ async def get_org_usage(
         str | None, Query(description="Only this zone; omitted sums every zone.")
     ] = None,
 ) -> OrgUsageOut:
-    """Spend per team, summed from `usage_events` at query time.
+    """Spend per team, summed from the hourly usage rollup at query time.
 
     Archived teams are included (their history stays attributable), and every team of the
     org appears even without events. The default range is the current UTC month.
@@ -465,11 +466,12 @@ async def get_org_usage(
         raise validation_error("to", "must be after from")
     ensure_range(start, end)
 
+    # Read from the hourly `usage_rollup`; a UTC hour belongs to the range by its start
+    # instant (see `bucket_range`).
     event_filter = and_(
-        UsageEvent.team_id == Team.id,
-        UsageEvent.ts >= start,
-        UsageEvent.ts < end,
-        *((UsageEvent.zone == zone,) if zone is not None else ()),
+        UsageRollup.team_id == Team.id,
+        *bucket_range(start, end),
+        *((UsageRollup.zone == zone,) if zone is not None else ()),
     )
     rows = (
         await session.execute(
@@ -477,14 +479,14 @@ async def get_org_usage(
                 Team.id,
                 Team.name,
                 Team.deleted_at,
-                func.count(UsageEvent.id),
-                func.coalesce(func.sum(UsageEvent.prompt_tokens), 0),
-                func.coalesce(func.sum(UsageEvent.completion_tokens), 0),
-                func.coalesce(func.sum(UsageEvent.cost_nano_usd), 0),
-                func.coalesce(func.sum(case((UsageEvent.cost_known.is_(False), 1), else_=0)), 0),
+                func.coalesce(func.sum(UsageRollup.request_count), 0),
+                func.coalesce(func.sum(UsageRollup.prompt_tokens), 0),
+                func.coalesce(func.sum(UsageRollup.completion_tokens), 0),
+                func.coalesce(func.sum(UsageRollup.cost_nano_usd), 0),
+                func.coalesce(func.sum(UsageRollup.unknown_cost_count), 0),
             )
             .select_from(Team)
-            .outerjoin(UsageEvent, event_filter)
+            .outerjoin(UsageRollup, event_filter)
             .where(Team.org_id == org.id)
             .group_by(Team.id, Team.name, Team.deleted_at)
             .order_by(Team.name, Team.id)

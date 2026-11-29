@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from collections import Counter
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -671,7 +672,6 @@ def _skip_batch(key: ApiKey) -> list[usage_pb2.UsageEvent]:
 
 @pytest.mark.asyncio
 async def test_ingest_reports_bounded_skip_reasons(session_factory: SessionFactory):
-    from collections import Counter
 
     from lumewarp_control_plane.usage import SKIP_REASONS
 
@@ -835,3 +835,30 @@ async def test_error_code_and_ttft_are_stored_with_empty_as_null(session_factory
     async with session_factory() as session, session.begin():
         # An invalid event is rejected on its own, not stored.
         assert await ingest(session, "gateway-a", [too_long], zone=scope_name) == 0
+
+
+async def test_far_future_event_is_invalid_and_creates_no_partition(
+    session_factory: SessionFactory,
+) -> None:
+    from lumewarp_control_plane.usage.partitions import partition_days
+
+    _, key = await _seed(session_factory)
+    now = datetime.now(UTC)
+    far = now + timedelta(days=400)
+    skipped: Counter[str] = Counter()
+    async with session_factory() as session, session.begin():
+        accepted = await ingest(
+            session,
+            "gateway-a",
+            [
+                _event(key, timestamp=far),
+                _event(key, timestamp=now + timedelta(hours=1)),
+                _event(key, timestamp=now - timedelta(days=3)),
+            ],
+            zone=key.zone,
+            skipped=skipped,
+        )
+    assert accepted == 2
+    assert skipped == {"invalid_event": 1}
+    async with session_factory() as session:
+        assert (far.date()) not in await partition_days(session)

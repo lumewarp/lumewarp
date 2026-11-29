@@ -363,6 +363,12 @@ DETAIL_ALLOWLIST: dict[str, dict[str, DetailSpec]] = {
         "suspended_keys": None,
         "changes": {"email": None, "display_name": None, "is_active": None},
     },
+    "usage.partition_drop": {
+        "partition": None,
+        "range_start": None,
+        "range_end": None,
+        "retention_days": None,
+    },
 }
 
 # Names that match `_SENSITIVE` but hold no secret: an env var name and token counts.

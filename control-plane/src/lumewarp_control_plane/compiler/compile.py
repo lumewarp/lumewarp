@@ -163,6 +163,26 @@ def rate_limit_scope(prefix: str, scope_id: uuid.UUID | str, limits) -> pb.RateL
     )
 
 
+def budget_scope(
+    prefix: str, scope_id: uuid.UUID, limits, used: int, window_end_unix_ms: int
+) -> pb.BudgetScope | None:
+    """One local budget guard for a level whose *own* zone budget is set; NULL adds none.
+
+    `prefix` and `scope_id` reuse the rate-limit scope id, so every key of one owner
+    shares one accumulator and the gateway keeps it across snapshot swaps. `used` is the
+    spend recorded for the level when this compile read it; the remainder never goes
+    below zero (an exhausted budget is exactly zero).
+    """
+    budget = getattr(limits, "budget_nano_usd", None)
+    if budget is None:
+        return None
+    return pb.BudgetScope(
+        id=f"{prefix}:{scope_id}",
+        remaining_nano_usd=max(budget - used, 0),
+        window_end_unix_ms=window_end_unix_ms,
+    )
+
+
 def _owner_scope_limits(
     owner, member_defaults, team_eff, *, service_account: bool
 ) -> tuple[int | None, int | None, int | None]:
@@ -322,9 +342,17 @@ async def compile_zone(
       only), or is deactivated; external owners and inherited admins without a local
       policy row inherit the team policy. Else BUDGET_EXCEEDED if the org (its
       spend derived from its teams), the team or the owner has a budget and the matching
-      spend for the UTC month of `now` is >= it; else ACTIVE. Revoked keys are left out
-      (the gateway answers 401 for them either way), so revocation is a key removal in
-      deltas. Expiry is passed through as
+      spend for the UTC month of `now` is >= it; else ACTIVE. Budget guard: a key whose
+      org, team or owner sets a budget in this zone also carries one `BudgetScope` per
+      such level (same ids as the rate-limit scopes, remaining clamped at 0, month end),
+      and the snapshot carries `budget_as_of_unix_ms` = this compile's `now`, taken
+      before the spend read, so a gateway charges only later-completing usage itself.
+      Both stay empty/0 when the zone sets no budget. The field is additive, so it is
+      not listed in `required_capabilities`: an older gateway ignores it and keeps the
+      control plane's BUDGET_EXCEEDED status, whereas requiring the capability would
+      make every earlier gateway NACK every version in the zone. Revoked keys are left
+      out (the gateway answers 401 for them either way), so revocation is a key removal
+      in deltas. Expiry is passed through as
       `expires_at_unix_ms` and enforced by the gateway.
     - MCP servers and A2A agents are emitted as source state (archived ones left out),
       with every reviewed definition state; a key's effective `mcp_grants` and
@@ -816,7 +844,11 @@ async def compile_zone(
             select(ZoneMemberDefaults).where(ZoneMemberDefaults.zone == zone)
         )
     }
+    # A zone without any hard budget emits no budget scope for any key; skip the per-key
+    # work entirely (the common case, and the request-path bench's 10k-key fixture).
+    has_zone_budget = any(row.budget_nano_usd is not None for row in zone_limit_rows)
     window_start, window_end = month_window(now)
+    window_end_ms = _ms(window_end)
     spent = {
         (row.scope_type, row.scope_id): row.cost_nano_usd
         for row in await session.execute(
@@ -846,6 +878,8 @@ async def compile_zone(
 
     for t in sorted(teams.values(), key=lambda t: str(t.id)):
         snap.teams.append(pb.Team(id=str(t.id), name=t.name))
+
+    budget_scopes_emitted = False
 
     team_effective_policies = {
         team_id: team_effective(
@@ -963,6 +997,47 @@ async def compile_zone(
             scopes.append(rl)
         key_policy.rate_limit_scopes.extend(scopes)
 
+        # One local guard per level that sets a budget. Only a stored owner level can set
+        # one (the member defaults carry limits, never a budget).
+        budget_scopes: list[pb.BudgetScope] = []
+        if has_zone_budget:
+            if (
+                scope := budget_scope(
+                    "org", org.id, org_limits.get(org.id), org_spent.get(org.id, 0), window_end_ms
+                )
+            ) is not None:
+                budget_scopes.append(scope)
+            if (
+                scope := budget_scope(
+                    "team",
+                    team.id,
+                    team_limits.get(team.id),
+                    spent.get((ScopeType.TEAM, team.id), 0),
+                    window_end_ms,
+                )
+            ) is not None:
+                budget_scopes.append(scope)
+            if owner_policy is not None:
+                level, owner_id = k.owner_scope
+                owner_limits = (
+                    account_limits.get(k.service_account_id)
+                    if k.owner_kind is KeyOwnerKind.SERVICE_ACCOUNT
+                    else member_limits.get((k.team_id, k.user_id))
+                )
+                if (
+                    scope := budget_scope(
+                        "member" if level is ScopeType.MEMBER else "sa",
+                        owner_id,
+                        owner_limits,
+                        spent.get((level, owner_id), 0),
+                        window_end_ms,
+                    )
+                ) is not None:
+                    budget_scopes.append(scope)
+        key_policy.budget_scopes.extend(budget_scopes)
+        if budget_scopes:
+            budget_scopes_emitted = True
+
         if k.lifecycle is KeyLifecycle.SUSPENDED or owner_gone:
             status = pb.KEY_STATUS_SUSPENDED
         elif (
@@ -979,7 +1054,7 @@ async def compile_zone(
             )
         ):
             status = pb.KEY_STATUS_BUDGET_EXCEEDED
-            key_policy.budget_window_end_unix_ms = _ms(window_end)
+            key_policy.budget_window_end_unix_ms = window_end_ms
         else:
             status = pb.KEY_STATUS_ACTIVE
 
@@ -1002,6 +1077,11 @@ async def compile_zone(
                 api_key.previous_key_hash = k.previous_key_hash
                 api_key.previous_key_expires_at_unix_ms = previous_expires
         snap.api_keys.append(api_key)
+
+    # 0 is the sentinel for "this snapshot carries no budget scopes": without them the
+    # gateway charges nothing locally, exactly as before the field existed.
+    if budget_scopes_emitted:
+        snap.budget_as_of_unix_ms = _ms(now)
 
     snap.required_capabilities.extend(capabilities_used(snap))
 

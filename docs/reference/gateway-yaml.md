@@ -32,6 +32,7 @@ YAML strings is not implemented. Every model must explicitly declare its `type`.
 | `server.shutdown_grace_ms` | `25000` | Maximum connection drain time after shutdown begins; must be greater than zero. |
 | `server.header_read_timeout_ms` | `30000` | HTTP request-header read timeout on both listeners; must be greater than zero. |
 | `server.body_read_timeout_ms` | `30000` | Total time allowed to collect the whole proxied upload, including multipart transcription uploads, not an idle timeout; must be greater than zero. Slow uploads may require increasing this value. |
+| `server.stream_idle_timeout_ms` | `300000` | Longest gap between two frames of an upstream response body (LLM, MCP and A2A) before the gateway aborts the response and frees its slot; `0` disables it. `LUMEWARP_STREAM_IDLE_TIMEOUT_MS` overrides it. Gateway-local: the control plane never sends it. See [Stream idle timeout](../operations/gateway.md#stream-idle-timeout). |
 | `server.retry_budget_percent` | `20` | Process-wide retry allowance, `0..=20`; `0` disables retries. Each client request on a router **with a `retry` policy** funds this percentage of one retry, so retries stay at about this share of the traffic that may retry; routers without a retry policy neither fund nor touch the budget (no shared atomic on their request path). The token bucket holds about three retries (the cap is approximate under concurrent deposits) and restores that minimum after ten idle seconds. |
 
 **Auth mode.** If neither `server.api_keys` nor `keys` configures any key, the
@@ -85,7 +86,7 @@ the gateway.
 | `upstreams[].base_url` | Required | Absolute HTTP/HTTPS base URI, with an authority and without userinfo or a query. Include `/v1` when that is the upstream API prefix. |
 | `upstreams[].api_key_env` | Absent | Name of the environment variable containing the raw upstream bearer token, **not** the token or a client-key hash. Mutually exclusive with `auth`. |
 | `upstreams[].auth` | Absent | WASM `upstream-auth` plugin: `{plugin, params, timeout_ms}`. Only a WASM plugin; the built-ins (`none`, `static_bearer`, `passthrough`) and `secret_env` are MCP/A2A-only, and a static bearer is `api_key_env`. Mutually exclusive with `api_key_env`. `params` are at most 16 KiB and never a secret; the plugin reads `LUMEWARP_PLUGIN_SECRET_*`. Used for every attempt, health checks, vLLM metric scrapes and probes; `timeout_ms` bounds one plugin call (`0` = 60 s). Requires capability `auth:<plugin>` and a component loaded from `LUMEWARP_AUTH_PLUGIN_DIR`. |
-| `upstreams[].timeout_ms` | `600000` | Unsigned 32-bit millisecond timeout from issuing the upstream request through receipt of response headers, including connection establishment. Does not limit response-body or stream lifetime. (A snapshot value of 0 also means the default.) |
+| `upstreams[].timeout_ms` | `600000` | Unsigned 32-bit millisecond timeout from issuing the upstream request through receipt of response headers, including connection establishment. Does not limit response-body or stream lifetime; `server.stream_idle_timeout_ms` limits the silence between frames. (A snapshot value of 0 also means the default.) |
 | `upstreams[].stream_usage_mode` | `include_usage` | `include_usage` (the gateway may force `stream_options.include_usage` upstream for metering and strips the extra chunk if the client did not ask) or `passthrough` (upstream does not support it; no injection). |
 | `upstreams[].health_check` | Absent | Active GET probe: `{url, interval_ms, timeout_ms, unhealthy_threshold, healthy_threshold}`. `url` is an absolute http(s) URL without userinfo; empty means `base_url` without a trailing `/v1` plus `/health`, for every kind. The upstream bearer token is sent only when the URL has the same scheme, host and port as `base_url`. Interval must be at least 1000 ms; timeout must be positive and less than interval. Thresholds of zero mean 3 failures / 1 success. Uses the existing upstream client. In control-plane mode, state changes are reported to the control plane (`HealthReport`) for display. |
 | `upstreams[].circuit_breaker` | Absent | Per-model `{failure_threshold, open_ms}`; zero values mean 5 consecutive retryable failures and 30000 ms open. One half-open trial is allowed after the open interval. Only that trial's result closes or re-opens a half-open breaker; late results of requests admitted while closed never move an open/half-open breaker or extend its deadline. Removing `circuit_breaker` from an upstream resets its models' breakers to closed (gauge 0) when the snapshot is activated. |
@@ -93,7 +94,9 @@ the gateway.
 
 All upstreams are compiled at startup. A configured `api_key_env` must exist,
 contain a valid Unicode value, and produce a valid Authorization header;
-otherwise startup fails, even for an unused upstream. Tokens are read once, not
+otherwise startup fails, even for an unused upstream (a gateway that follows a control plane
+instead degrades that upstream and keeps serving the rest; see
+[Gateway settings](../operations/gateway.md#a-missing-credential-degrades-one-upstream)). Tokens are read once, not
 per request. If this field is absent, client Authorization is still removed and
 no upstream Authorization is sent.
 

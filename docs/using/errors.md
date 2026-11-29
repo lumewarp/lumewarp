@@ -31,6 +31,7 @@ Every response, of either kind, carries `x-lumewarp-request-id`.
 | 502 `upstream_auth_failed` | The upstream's outbound auth plugin failed, timed out or returned a header the gateway refuses, on the last attempt left after retries and fallbacks. | Not a client error; retrying usually does not help. Give the operator the `x-lumewarp-request-id`. |
 | 502, 504 | The upstream failed or timed out after the gateway's own retries. | Retry with backoff. |
 | 503 | The gateway has no configuration yet, or the model is recovering from failures. | Retry with backoff. |
+| 503 `upstream_credential_missing` | Every upstream that could serve the call is missing its credential on this gateway (or the MCP server or A2A agent you called is). | Not a client error; retrying does not help until an operator fixes it. Give the operator the `x-lumewarp-request-id`. |
 
 ## Limits
 
@@ -45,6 +46,8 @@ shared Redis, the total you can reach is higher than the configured number.
 ## Budgets
 
 A budget is an amount per UTC calendar month, checked at the org, the team and the key's
-owner within the key's zone. Budgets in other zones are separate. Spend is added up from usage reports a few seconds after each request, so the cut-off
-is not exact to the request: a key can overshoot slightly, and a request already streaming
-is never cut.
+owner within the key's zone. Budgets in other zones are separate. Spend is added up from usage reports a few seconds after each request, and the gateway
+also counts the requests it completes itself, so the cut-off is close but not exact to the
+request: a key can be refused slightly early or overshoot slightly, and a request already
+streaming is never cut. The gateway keeps enforcing the budget while the control plane is
+unreachable.

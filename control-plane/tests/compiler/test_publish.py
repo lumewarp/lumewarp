@@ -304,6 +304,7 @@ def test_diff_unit_roundtrip() -> None:
         version=7,
         zone="s",
         created_at_unix_ms=123,
+        budget_as_of_unix_ms=456,
         upstreams=[pb.Upstream(name="u2", base_url="changed")],
         models=[
             pb.Model(name="d1", upstream="u2", type=pb.MODEL_TYPE_LLM),
@@ -320,6 +321,7 @@ def test_diff_unit_roundtrip() -> None:
     assert [a.name for a in d.upsert_aliases] == ["a1", "a3"]
     assert list(d.remove_aliases) == ["a2"]
     assert list(d.required_capabilities) == []
+    assert d.budget_as_of_unix_ms == 456
     assert apply_delta(old, d) == new
     with pytest.raises(ValueError):
         diff(old, pb.Snapshot(zone="other"))

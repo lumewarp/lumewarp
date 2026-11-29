@@ -88,8 +88,18 @@ class TargetHealth(_message.Message):
     healthy: bool
     def __init__(self, name: _Optional[str] = ..., healthy: _Optional[bool] = ...) -> None: ...
 
+class ConfigWarning(_message.Message):
+    __slots__ = ("kind", "name", "reason")
+    KIND_FIELD_NUMBER: _ClassVar[int]
+    NAME_FIELD_NUMBER: _ClassVar[int]
+    REASON_FIELD_NUMBER: _ClassVar[int]
+    kind: str
+    name: str
+    reason: str
+    def __init__(self, kind: _Optional[str] = ..., name: _Optional[str] = ..., reason: _Optional[str] = ...) -> None: ...
+
 class Hello(_message.Message):
-    __slots__ = ("have_version", "gateway_version", "supported_capabilities", "zone", "have_digest", "plugins", "plugin_abi", "shared_limits", "hostname")
+    __slots__ = ("have_version", "gateway_version", "supported_capabilities", "zone", "have_digest", "plugins", "plugin_abi", "shared_limits", "hostname", "warnings", "visible_env")
     HAVE_VERSION_FIELD_NUMBER: _ClassVar[int]
     GATEWAY_VERSION_FIELD_NUMBER: _ClassVar[int]
     SUPPORTED_CAPABILITIES_FIELD_NUMBER: _ClassVar[int]
@@ -99,6 +109,8 @@ class Hello(_message.Message):
     PLUGIN_ABI_FIELD_NUMBER: _ClassVar[int]
     SHARED_LIMITS_FIELD_NUMBER: _ClassVar[int]
     HOSTNAME_FIELD_NUMBER: _ClassVar[int]
+    WARNINGS_FIELD_NUMBER: _ClassVar[int]
+    VISIBLE_ENV_FIELD_NUMBER: _ClassVar[int]
     have_version: int
     gateway_version: str
     supported_capabilities: _containers.RepeatedScalarFieldContainer[str]
@@ -108,7 +120,9 @@ class Hello(_message.Message):
     plugin_abi: int
     shared_limits: SharedLimits
     hostname: str
-    def __init__(self, have_version: _Optional[int] = ..., gateway_version: _Optional[str] = ..., supported_capabilities: _Optional[_Iterable[str]] = ..., zone: _Optional[str] = ..., have_digest: _Optional[bytes] = ..., plugins: _Optional[_Iterable[_Union[PluginDescriptor, _Mapping]]] = ..., plugin_abi: _Optional[int] = ..., shared_limits: _Optional[_Union[SharedLimits, _Mapping]] = ..., hostname: _Optional[str] = ...) -> None: ...
+    warnings: _containers.RepeatedCompositeFieldContainer[ConfigWarning]
+    visible_env: _containers.RepeatedScalarFieldContainer[str]
+    def __init__(self, have_version: _Optional[int] = ..., gateway_version: _Optional[str] = ..., supported_capabilities: _Optional[_Iterable[str]] = ..., zone: _Optional[str] = ..., have_digest: _Optional[bytes] = ..., plugins: _Optional[_Iterable[_Union[PluginDescriptor, _Mapping]]] = ..., plugin_abi: _Optional[int] = ..., shared_limits: _Optional[_Union[SharedLimits, _Mapping]] = ..., hostname: _Optional[str] = ..., warnings: _Optional[_Iterable[_Union[ConfigWarning, _Mapping]]] = ..., visible_env: _Optional[_Iterable[str]] = ...) -> None: ...
 
 class Welcome(_message.Message):
     __slots__ = ("gateway_id",)
@@ -203,10 +217,14 @@ class AgentCardReport(_message.Message):
     def __init__(self, agent: _Optional[str] = ..., card_json: _Optional[str] = ..., error: _Optional[str] = ..., fetched_at_unix_ms: _Optional[int] = ..., agent_id: _Optional[str] = ..., config_version: _Optional[int] = ...) -> None: ...
 
 class Ack(_message.Message):
-    __slots__ = ("version",)
+    __slots__ = ("version", "warnings", "visible_env")
     VERSION_FIELD_NUMBER: _ClassVar[int]
+    WARNINGS_FIELD_NUMBER: _ClassVar[int]
+    VISIBLE_ENV_FIELD_NUMBER: _ClassVar[int]
     version: int
-    def __init__(self, version: _Optional[int] = ...) -> None: ...
+    warnings: _containers.RepeatedCompositeFieldContainer[ConfigWarning]
+    visible_env: _containers.RepeatedScalarFieldContainer[str]
+    def __init__(self, version: _Optional[int] = ..., warnings: _Optional[_Iterable[_Union[ConfigWarning, _Mapping]]] = ..., visible_env: _Optional[_Iterable[str]] = ...) -> None: ...
 
 class Nack(_message.Message):
     __slots__ = ("version", "reason", "have_version", "code")
@@ -235,7 +253,7 @@ class ConfigUpdate(_message.Message):
     def __init__(self, full: _Optional[_Union[_snapshot_pb2.Snapshot, _Mapping]] = ..., delta: _Optional[_Union[Delta, _Mapping]] = ..., probe: _Optional[_Union[ProbeRequest, _Mapping]] = ..., welcome: _Optional[_Union[Welcome, _Mapping]] = ..., target_digest: _Optional[bytes] = ...) -> None: ...
 
 class Delta(_message.Message):
-    __slots__ = ("base_version", "version", "upsert_upstreams", "remove_upstreams", "upsert_models", "remove_models", "upsert_routers", "remove_routers", "upsert_api_keys", "remove_api_keys", "upsert_teams", "remove_teams", "created_at_unix_ms", "required_capabilities", "upsert_aliases", "remove_aliases", "upsert_mcp_servers", "remove_mcp_servers", "upsert_a2a_agents", "remove_a2a_agents")
+    __slots__ = ("base_version", "version", "upsert_upstreams", "remove_upstreams", "upsert_models", "remove_models", "upsert_routers", "remove_routers", "upsert_api_keys", "remove_api_keys", "upsert_teams", "remove_teams", "created_at_unix_ms", "required_capabilities", "upsert_aliases", "remove_aliases", "upsert_mcp_servers", "remove_mcp_servers", "upsert_a2a_agents", "remove_a2a_agents", "budget_as_of_unix_ms")
     BASE_VERSION_FIELD_NUMBER: _ClassVar[int]
     VERSION_FIELD_NUMBER: _ClassVar[int]
     UPSERT_UPSTREAMS_FIELD_NUMBER: _ClassVar[int]
@@ -256,6 +274,7 @@ class Delta(_message.Message):
     REMOVE_MCP_SERVERS_FIELD_NUMBER: _ClassVar[int]
     UPSERT_A2A_AGENTS_FIELD_NUMBER: _ClassVar[int]
     REMOVE_A2A_AGENTS_FIELD_NUMBER: _ClassVar[int]
+    BUDGET_AS_OF_UNIX_MS_FIELD_NUMBER: _ClassVar[int]
     base_version: int
     version: int
     upsert_upstreams: _containers.RepeatedCompositeFieldContainer[_snapshot_pb2.Upstream]
@@ -276,4 +295,5 @@ class Delta(_message.Message):
     remove_mcp_servers: _containers.RepeatedScalarFieldContainer[str]
     upsert_a2a_agents: _containers.RepeatedCompositeFieldContainer[_snapshot_pb2.A2aAgent]
     remove_a2a_agents: _containers.RepeatedScalarFieldContainer[str]
-    def __init__(self, base_version: _Optional[int] = ..., version: _Optional[int] = ..., upsert_upstreams: _Optional[_Iterable[_Union[_snapshot_pb2.Upstream, _Mapping]]] = ..., remove_upstreams: _Optional[_Iterable[str]] = ..., upsert_models: _Optional[_Iterable[_Union[_snapshot_pb2.Model, _Mapping]]] = ..., remove_models: _Optional[_Iterable[str]] = ..., upsert_routers: _Optional[_Iterable[_Union[_snapshot_pb2.Router, _Mapping]]] = ..., remove_routers: _Optional[_Iterable[str]] = ..., upsert_api_keys: _Optional[_Iterable[_Union[_snapshot_pb2.ApiKey, _Mapping]]] = ..., remove_api_keys: _Optional[_Iterable[str]] = ..., upsert_teams: _Optional[_Iterable[_Union[_snapshot_pb2.Team, _Mapping]]] = ..., remove_teams: _Optional[_Iterable[str]] = ..., created_at_unix_ms: _Optional[int] = ..., required_capabilities: _Optional[_Iterable[str]] = ..., upsert_aliases: _Optional[_Iterable[_Union[_snapshot_pb2.Alias, _Mapping]]] = ..., remove_aliases: _Optional[_Iterable[str]] = ..., upsert_mcp_servers: _Optional[_Iterable[_Union[_snapshot_pb2.McpServer, _Mapping]]] = ..., remove_mcp_servers: _Optional[_Iterable[str]] = ..., upsert_a2a_agents: _Optional[_Iterable[_Union[_snapshot_pb2.A2aAgent, _Mapping]]] = ..., remove_a2a_agents: _Optional[_Iterable[str]] = ...) -> None: ...
+    budget_as_of_unix_ms: int
+    def __init__(self, base_version: _Optional[int] = ..., version: _Optional[int] = ..., upsert_upstreams: _Optional[_Iterable[_Union[_snapshot_pb2.Upstream, _Mapping]]] = ..., remove_upstreams: _Optional[_Iterable[str]] = ..., upsert_models: _Optional[_Iterable[_Union[_snapshot_pb2.Model, _Mapping]]] = ..., remove_models: _Optional[_Iterable[str]] = ..., upsert_routers: _Optional[_Iterable[_Union[_snapshot_pb2.Router, _Mapping]]] = ..., remove_routers: _Optional[_Iterable[str]] = ..., upsert_api_keys: _Optional[_Iterable[_Union[_snapshot_pb2.ApiKey, _Mapping]]] = ..., remove_api_keys: _Optional[_Iterable[str]] = ..., upsert_teams: _Optional[_Iterable[_Union[_snapshot_pb2.Team, _Mapping]]] = ..., remove_teams: _Optional[_Iterable[str]] = ..., created_at_unix_ms: _Optional[int] = ..., required_capabilities: _Optional[_Iterable[str]] = ..., upsert_aliases: _Optional[_Iterable[_Union[_snapshot_pb2.Alias, _Mapping]]] = ..., remove_aliases: _Optional[_Iterable[str]] = ..., upsert_mcp_servers: _Optional[_Iterable[_Union[_snapshot_pb2.McpServer, _Mapping]]] = ..., remove_mcp_servers: _Optional[_Iterable[str]] = ..., upsert_a2a_agents: _Optional[_Iterable[_Union[_snapshot_pb2.A2aAgent, _Mapping]]] = ..., remove_a2a_agents: _Optional[_Iterable[str]] = ..., budget_as_of_unix_ms: _Optional[int] = ...) -> None: ...

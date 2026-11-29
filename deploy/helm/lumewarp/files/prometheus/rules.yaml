@@ -164,6 +164,30 @@ groups:
           summary: "Usage queue is near capacity"
           description: "Gateway {{ $labels.instance }} usage queue exceeds 80,000 events for 5 minutes."
           runbook: "Check CP ingestion throughput and connectivity; recover before the 100,000-event queue drops new events."
+      # The spool holds events the control plane has not accepted yet. A fully acknowledged
+      # segment is only deleted once the writer moves on, so up to one 64 MiB segment is normal;
+      # more than two segments for ten minutes is a real backlog (control plane or database
+      # unreachable, or ingestion too slow). The default cap is 1 GiB.
+      - alert: LumewarpUsageSpoolGrowing
+        expr: "lumewarp_usage_spool_bytes > 134217728"
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Usage spool is growing"
+          description: "Gateway {{ $labels.instance }} holds more than 128 MiB of unreported usage events for 10 minutes."
+          runbook: "Restore the control plane and its database; the spool is replayed in order once reporting works. Past LUMEWARP_USAGE_SPOOL_MAX_BYTES the newest events are dropped."
+      # Dropped spool events are lost billing data: `full` is the size cap or a full disk,
+      # `corrupt` a damaged segment, `rejected` a batch the control plane refused as invalid.
+      - alert: LumewarpUsageSpoolDropped
+        expr: "sum by (namespace, instance, reason) (increase(lumewarp_usage_spool_dropped_total[5m])) > 0"
+        for: 0m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Usage spool is dropping events"
+          description: "Gateway {{ $labels.instance }} dropped usage events from its spool (reason {{ $labels.reason }}) in the last 5 minutes."
+          runbook: "For full, restore reporting or raise LUMEWARP_USAGE_SPOOL_MAX_BYTES and the state volume; for corrupt, check the state volume's disk; for rejected, check the control-plane log for the invalid events."
       # Shared limits are per-process while Redis is unreachable; two minutes
       # tolerates a Redis restart or a short network blip.
       - alert: LumewarpSharedLimitsFallback
@@ -175,6 +199,19 @@ groups:
           summary: "Gateway lost shared rate limits"
           description: "Gateway {{ $labels.instance }} has counted rate limits per process for 2 minutes."
           runbook: "Check Redis reachability, credentials and the shared-limits namespace; limits are per gateway until a successful sync resumes."
+      # A missing credential degrades only that upstream or MCP/A2A target; the gateway keeps
+      # serving the rest, so two minutes of a set series is a configuration fault to fix.
+      - alert: LumewarpCredentialMissing
+        expr: "(((lumewarp_upstream_credential_missing == 1) or (lumewarp_target_credential_missing == 1)) * on (namespace, instance) group_left(zone) max by (namespace, instance, zone) (lumewarp_gateway_info))"
+        for: 2m
+        labels:
+          severity: warning
+          lumewarp_status: down
+        annotations:
+          summary: "A credential is missing on a gateway"
+          description: "{{ if $labels.upstream }}Upstream {{ $labels.upstream }}{{ else }}{{ $labels.kind }} target {{ $labels.target }}{{ end }} has had no credential on gateway {{ $labels.instance }} for 2 minutes."
+          lumewarp_summary: "{{ if $labels.upstream }}A backend serving some models{{ else }}An MCP server or A2A agent{{ end }} is unavailable on a gateway; requests to it are refused."
+          runbook: "Set the environment variable named by the upstream's api_key_ref or the target's secret_ref on every gateway of the zone, or fix the sealed key and LUMEWARP_ENCRYPTION_KEY; the Gateways page lists each gateway's warnings."
       # Any compile failure over two minutes blocks configuration changes.
       - alert: LumewarpCPCompileFailures
         expr: "increase(lumewarp_cp_compile_failures_total[5m]) > 0"
@@ -195,6 +232,17 @@ groups:
           summary: "Control-plane outbox is backed up"
           description: "Control plane {{ $labels.instance }} has more than 100 pending outbox entries for 10 minutes."
           runbook: "Check the compiler loop, database locks and gateway ACK rate; restore draining before adding load."
+      # The daily partition pass retries after a failure, so any error in a quarter of an hour
+      # means usage events may soon have no partition to land in (or retention is not running).
+      - alert: LumewarpCPUsagePartitionMaintenanceFailing
+        expr: "sum by (namespace, operation) (increase(lumewarp_cp_usage_partitions_errors_total[15m])) > 0"
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Usage partition maintenance is failing"
+          description: "Control plane {{ $labels.namespace }} failed usage partition maintenance (operation {{ $labels.operation }}) in the last 15 minutes."
+          runbook: "Read the control-plane log for the failing statement (permissions, locks, disk); until it succeeds, events for a day without a partition are created on demand and may be rejected."
       # Exclude deny decisions from errors; require six checks/minute to reduce low-traffic noise.
       - alert: LumewarpCPAuthzErrorRatioHigh
         expr: "sum by (namespace, backend) (rate(lumewarp_cp_authz_checks_total{decision=\"error\"}[5m])) / sum by (namespace, backend) (rate(lumewarp_cp_authz_checks_total[5m])) > 0.05 and on (namespace, backend) sum by (namespace, backend) (rate(lumewarp_cp_authz_checks_total[5m])) >= 0.1"

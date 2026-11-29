@@ -52,4 +52,9 @@ endpoint forwards the upstream's stream.
 - A response over 16 MiB, or a single stream event over 1 MiB, fails with 502.
 - Protocol errors are JSON-RPC errors in a 200 response. Transport errors (a missing
   header, an unknown server, an expired session) use HTTP statuses with the code `mcp_error`.
+- A server whose credential is missing on the gateway answers 503 `upstream_credential_missing`
+  (the aggregate endpoint leaves it out of the lists). Ask an operator; the other servers
+  keep working.
+- A server that stays silent for longer than the gateway's stream idle timeout (5 minutes by
+  default) has its response cut.
 - Not supported: resources and subscriptions, and MCP tasks.

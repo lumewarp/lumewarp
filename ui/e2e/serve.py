@@ -33,6 +33,8 @@ from lumewarp_control_plane.models import (
     UserSession,
 )
 from lumewarp_control_plane.security import hash_secret
+from lumewarp_control_plane.usage.partitions import ensure_partition_day
+from lumewarp_control_plane.usage.rollup import rebuild_rollup
 from lumewarp_control_plane.settings import DEV_DATABASE_URL
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
@@ -576,6 +578,8 @@ async def seed_usage(url: str) -> None:
     engine = create_async_engine(url)
     try:
         async with AsyncSession(engine) as session, session.begin():
+            for back in range(-1, 91):
+                await ensure_partition_day(session, datetime.now(UTC).date() - timedelta(days=back))
 
             def add(
                 ts: datetime,
@@ -649,6 +653,19 @@ async def seed_usage(url: str) -> None:
                     known,
                     cost,
                 )
+    finally:
+        await engine.dispose()
+
+
+async def rollup_seeded_usage(url: str) -> None:
+    """The seeds write detail rows directly; the usage reads come from the hourly rollup."""
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    engine = create_async_engine(url)
+    try:
+        async with AsyncSession(engine) as session, session.begin():
+            now = datetime.now(UTC)
+            await rebuild_rollup(session, now - timedelta(days=90), now + timedelta(days=2))
     finally:
         await engine.dispose()
 
@@ -816,6 +833,8 @@ async def seed_docs(url: str) -> None:
     engine = create_async_engine(url)
     try:
         async with AsyncSession(engine) as session, session.begin():
+            for back in range(-1, 91):
+                await ensure_partition_day(session, datetime.now(UTC).date() - timedelta(days=back))
             from lumewarp_control_plane.models import InstallationAdmin, InstallationRole
 
             # Real-looking names in the header, and the shots user as the installation's
@@ -971,6 +990,7 @@ def main() -> None:
             # than the sessions' initial ACK; the rows stay usable and no warning depends on it.
             asyncio.run(seed_gateways(url))
             asyncio.run(seed_usage(url))
+        asyncio.run(rollup_seeded_usage(url))
         signal.signal(signal.SIGTERM, lambda *_: server and server.terminate())
         signal.signal(signal.SIGINT, lambda *_: server and server.terminate())
         server.wait()

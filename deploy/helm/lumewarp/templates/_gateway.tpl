@@ -2,7 +2,8 @@
 The gateway workload, rendered once for both kinds so a change cannot land in one and be
 missed in the other:
 
-- gateway-deployment.yaml   the state directory is an emptyDir, one per pod (the default)
+- gateway-deployment.yaml   the state directory is an emptyDir, one per pod (the default); it holds
+                            the snapshot, the usage spool and the budget ledger
 - gateway-statefulset.yaml  gateway.persistence.enabled: one ReadWriteOnce claim
                             per pod from a volumeClaimTemplate, so a restarted pod keeps
                             its cached snapshot
@@ -64,6 +65,10 @@ Usage: include "lumewarp.gateway.workload" (dict "root" $ "kind" "Deployment")
 {{- end }}
 {{- if not (and (ge (float64 $samplingRatio) 0.0) (le (float64 $samplingRatio) 1.0)) }}
 {{- fail (printf "gateway.otel.samplingRatio must be a number from 0 to 1, got %s" $samplingRatio) }}
+{{- end }}
+{{- $spoolMax := toString $values.usageSpool.maxBytes }}
+{{- if and (ne $spoolMax "") (not (regexMatch "^[0-9]+$" $spoolMax)) }}
+{{- fail (printf "gateway.usageSpool.maxBytes must be a non-negative integer number of bytes, got %s" $spoolMax) }}
 {{- end }}
 {{- $syncMs := toString $sharedLimits.syncMs }}
 {{- if ne $syncMs "" }}
@@ -197,6 +202,10 @@ spec:
                   name: {{ $sharedLimits.redis.existingSecret }}
                   key: {{ default "url" $sharedLimits.redis.existingSecretKey }}
             {{- end }}
+            {{- if ne $spoolMax "" }}
+            - name: LUMEWARP_USAGE_SPOOL_MAX_BYTES
+              value: {{ $spoolMax | quote }}
+            {{- end }}
             {{- if ne $syncMs "" }}
             - name: LUMEWARP_SHARED_LIMITS_SYNC_MS
               value: {{ $syncMs | quote }}
@@ -261,7 +270,12 @@ spec:
             name: {{ include "lumewarp.gateway.name" $root }}-config
         {{- if not $stateful }}
         - name: state
+          {{- with $persistence.emptyDirSizeLimit }}
+          emptyDir:
+            sizeLimit: {{ . | quote }}
+          {{- else }}
           emptyDir: {}
+          {{- end }}
         {{- end }}
         {{- with $plugins.volume }}
         - name: plugins
@@ -280,6 +294,17 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
   {{- if $stateful }}
+  {{- /* A claim template is immutable: an existing StatefulSet keeps the size it was created
+  with (`lookup`), so raising the chart default does not break `helm upgrade`. To resize,
+  delete the StatefulSet with --cascade=orphan (docs/operations/helm.md); a fresh render or
+  `helm template` uses `gateway.persistence.size`. */}}
+  {{- $size := $persistence.size }}
+  {{- $existing := lookup "apps/v1" "StatefulSet" $root.Release.Namespace (include "lumewarp.gateway.name" $root) }}
+  {{- range (dig "spec" "volumeClaimTemplates" list $existing) }}
+  {{- if eq (dig "metadata" "name" "" .) "state" }}
+  {{- $size = dig "spec" "resources" "requests" "storage" $size . }}
+  {{- end }}
+  {{- end }}
   # One ReadWriteOnce claim per pod: the state directory is a cache, so the volume holds a
   # snapshot, not shared state. Only stable labels here: a StatefulSet rejects most template
   # edits, and helm.sh/chart or app.kubernetes.io/version would change on every upgrade.
@@ -300,6 +325,6 @@ spec:
         {{- end }}
         resources:
           requests:
-            storage: {{ $persistence.size }}
+            storage: {{ $size }}
   {{- end }}
 {{- end }}

@@ -27,7 +27,8 @@ use std::{
 use anyhow::{bail, Context};
 
 use crate::{
-    ratelimit::{ScopeCounts, ScopeView},
+    budget,
+    ratelimit::{clock, ScopeCounts, ScopeView},
     runtime::Runtime,
 };
 
@@ -176,6 +177,14 @@ pub trait Store: Send + Sync + 'static {
         batch: &[ScopeCounts],
     ) -> impl Future<Output = Result<Vec<ScopeView>, Error>> + Send;
 
+    /// Publishes this gateway's budget spend and reads the other gateways'
+    /// (`budget::Guard::pending_sync`). `lineage` is this gateway's field.
+    fn budget_sync(
+        &self,
+        lineage: &str,
+        batch: &[budget::Publish],
+    ) -> impl Future<Output = Result<Vec<budget::View>, Error>> + Send;
+
     /// Starts (or keeps waiting for) the connection in the background. The
     /// per-sync timeout must not cover the handshake: a slow TLS connection
     /// has to survive across ticks, and a timed-out connect is a `connect`
@@ -245,6 +254,9 @@ struct SyncTask<S> {
     started: Instant,
     last_success: Option<Instant>,
     fallback: bool,
+    last_budget_sync: Option<Instant>,
+    /// Since when budget syncs have been failing.
+    budget_failing_since: Option<Instant>,
 }
 
 impl<S: Store> SyncTask<S> {
@@ -269,6 +281,8 @@ impl<S: Store> SyncTask<S> {
             started: Instant::now(),
             last_success: None,
             fallback: true,
+            last_budget_sync: None,
+            budget_failing_since: None,
         }
     }
 
@@ -289,6 +303,7 @@ impl<S: Store> SyncTask<S> {
                 self.runtime.limiters.mark_synced(&batch);
                 self.success(batch.len(), elapsed);
                 self.adjust_after_success(elapsed);
+                self.sync_budgets().await;
             }
             Ok(Err(error)) => {
                 self.failure(error.kind, &error.message, batch.len(), elapsed);
@@ -304,6 +319,60 @@ impl<S: Store> SyncTask<S> {
                     elapsed,
                 );
                 self.adjust_after_failure(ErrorKind::Timeout, elapsed);
+            }
+        }
+    }
+
+    /// Shares budget spend, at most every [`budget::SYNC_MIN_MS`]. Its own
+    /// failures follow the same rule as the limits: after the fallback delay
+    /// without a success every gateway counts for itself again.
+    async fn sync_budgets(&mut self) {
+        let every = self
+            .configured_interval
+            .max(Duration::from_millis(budget::SYNC_MIN_MS));
+        if self.last_budget_sync.is_some_and(|at| at.elapsed() < every) {
+            return;
+        }
+        self.last_budget_sync = Some(Instant::now());
+        let guard = &self.runtime.budget;
+        let now = clock::unix_ms();
+        let batch = guard.pending_sync(now);
+        self.runtime
+            .metrics
+            .shared_limits_budget_scopes(batch.len());
+        if batch.is_empty() {
+            self.budget_failing_since = None;
+            return;
+        }
+        let lineage = guard.lineage();
+        let result = tokio::time::timeout(
+            self.timeout()
+                .max(Duration::from_millis(budget::SYNC_MIN_MS)),
+            self.store.budget_sync(&lineage, &batch),
+        )
+        .await;
+        match result {
+            Ok(Ok(views)) => {
+                guard.apply_views(&views);
+                guard.mark_published(&batch, now);
+                self.budget_failing_since = None;
+            }
+            other => {
+                let kind = match other {
+                    Ok(Err(error)) => {
+                        tracing::debug!(error = %error, "budget sync failed");
+                        error.kind
+                    }
+                    _ => {
+                        self.store.reset_connection();
+                        ErrorKind::Timeout
+                    }
+                };
+                self.runtime.metrics.shared_limits_sync_error(kind.label());
+                let since = *self.budget_failing_since.get_or_insert_with(Instant::now);
+                if since.elapsed() >= self.fallback_after {
+                    guard.clear_remote();
+                }
             }
         }
     }
@@ -371,6 +440,7 @@ impl<S: Store> SyncTask<S> {
         if entering {
             self.fallback = true;
             self.runtime.limiters.enter_fallback();
+            self.runtime.budget.clear_remote();
             self.runtime.metrics.shared_limits_fallback(true);
             tracing::warn!(
                 namespace = %self.namespace,

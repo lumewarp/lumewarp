@@ -81,6 +81,18 @@ message TargetHealth {
   bool healthy = 2;
 }
 
+// A configuration problem the gateway accepts instead of NACKing the version:
+// only the named upstream, MCP server or A2A agent is degraded. `name` is
+// "<target>:<entity name>" with target "upstream", "mcp" or "a2a" (e.g.
+// "upstream:vllm-a"), so one namespace holds all three; `kind` a fixed class
+// (e.g. "credential_missing") and `reason` a short human string; a reason never
+// contains a secret value.
+message ConfigWarning {
+  string kind = 1;
+  string name = 2;
+  string reason = 3;
+}
+
 message Hello {
   // The gateway id is assigned by the control plane (Welcome.gateway_id).
   reserved 1;
@@ -115,6 +127,15 @@ message Hello {
   // [A-Za-z0-9._-] and cut to 60 characters, as the prefix of the gateway id it
   // assigns. Empty becomes "local".
   string hostname = 12;
+  // Warnings for the snapshot this gateway is currently serving (an on-disk
+  // one at boot), so the control plane can show a degraded entity before the
+  // next update.
+  repeated ConfigWarning warnings = 13;
+  // Names of the environment variables this gateway can see (set in its own
+  // environment) that the active snapshot references (Upstream.api_key_ref,
+  // UpstreamAuth.secret_ref). Names only, never values; display only, for the
+  // control plane's editor notes.
+  repeated string visible_env = 14;
 }
 
 // First message of every stream, sent once the Hello is accepted and before
@@ -222,6 +243,13 @@ message AgentCardReport {
 
 message Ack {
   uint64 version = 1;
+  // Problems the gateway accepted with this version (see ConfigWarning);
+  // empty when none.
+  repeated ConfigWarning warnings = 2;
+  // Same as Hello.visible_env, for the snapshot this Ack accepts: the active
+  // snapshot changes after Hello (and a gateway that booted without a cached
+  // snapshot sends an empty list there).
+  repeated string visible_env = 3;
 }
 
 message Nack {
@@ -291,4 +319,6 @@ message Delta {
   repeated string remove_mcp_servers = 18;
   repeated A2aAgent upsert_a2a_agents = 19;
   repeated string remove_a2a_agents = 20;
+  // Snapshot.budget_as_of_unix_ms, replaced wholesale like created_at_unix_ms.
+  int64 budget_as_of_unix_ms = 21;
 }

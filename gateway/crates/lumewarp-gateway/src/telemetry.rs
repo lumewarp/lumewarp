@@ -120,6 +120,7 @@ pub fn request_span(enabled: bool, headers: &HeaderMap, endpoint: &'static str) 
         config_version = empty,
         status = empty,
         stream = empty,
+        "lumewarp.budget_scope_kind" = empty,
         "lumewarp.affinity" = empty
     );
     let context = TraceContextPropagator::new().extract(&Headers(headers));

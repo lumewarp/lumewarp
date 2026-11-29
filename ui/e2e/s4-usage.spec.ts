@@ -15,8 +15,12 @@ test.beforeEach(async ({ page, request }) => {
   const response = await request.post("/api/v1/session/break-glass", { data: { password: BREAK_GLASS } });
   expect(response.status()).toBe(204);
   await page.context().addCookies((await request.storageState()).cookies);
+  // serve.py seeds usage and rebuilds the rollup after the server is up: the first spec of a run can get here
+  // before that finishes.
   await expect
-    .poll(async () => ((await (await request.get("/api/v1/usage?group_by=model")).json()).items as unknown[]).length)
+    .poll(async () => ((await (await request.get("/api/v1/usage?group_by=model")).json()).items as unknown[]).length, {
+      timeout: 30_000,
+    })
     .toBeGreaterThan(0);
   await page.goto("/usage");
   await expect(page.getByRole("heading", { name: "Usage" })).toBeVisible();
@@ -225,6 +229,8 @@ for (const [role, token] of [["member", MEMBER], ["team admin", TEAM_ADMIN]] as 
       await expect(page.getByRole("combobox", { name: "Resolved", exact: true })).toHaveCount(0);
       await moreFilters(page);
       for (const routing of ["Alias", "Router"]) await expect(page.getByRole("combobox", { name: routing, exact: true })).toHaveCount(0);
+      // The heading renders before the list request answers.
+      await expect.poll(() => seen.some((call) => call.path === "/api/v1/requests")).toBe(true);
       expectNoRouting(seen);
     } finally {
       await context.close();

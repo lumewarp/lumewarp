@@ -791,9 +791,11 @@ async def test_percentiles_fallback_and_retry_amounts(client, committed) -> None
     assert row["total_duration_ms"] == 200
     assert row["fallback_count"] == 1
     assert row["retried_count"] == 1
-    assert row["p50_duration_ms"] == pytest.approx(30)
-    assert row["p95_duration_ms"] == pytest.approx(88)
-    assert row["p99_duration_ms"] == pytest.approx(97.6)
+    # Percentiles come from the latency histogram: within the bucket of the exact value
+    # (30, 88 and 97.6 ms), here (16, 32] and (64, 128].
+    assert 16 < row["p50_duration_ms"] <= 32
+    assert 64 < row["p95_duration_ms"] <= 128
+    assert 64 < row["p99_duration_ms"] <= 128
 
 
 async def test_new_dimension_cursors(client, committed) -> None:
@@ -853,7 +855,8 @@ async def test_compare_previous_returns_the_prior_range_totals(client, committed
     assert previous["cost_nano_usd"] == 700
     assert previous["fallback_count"] == 0
     assert previous["retried_count"] == 0
-    assert previous["p50_duration_ms"] == pytest.approx(40)
+    # The histogram bucket (32, 64] holds the exact 40 ms.
+    assert 32 < previous["p50_duration_ms"] <= 64
     assert query(client, group_by="requested", team_id=str(team.id)).json()["previous"] is None
 
 
@@ -897,15 +900,12 @@ async def test_hour_bucket_is_aware_and_merges_the_same_hour(client, committed) 
     assert all(hour.tzinfo is not None and hour.minute == 0 and hour.second == 0 for hour in hours)
     assert hours == [datetime(2026, 3, 10, 10, tzinfo=UTC), datetime(2026, 3, 10, 11, tzinfo=UTC)]
 
-    # A half-hour zone starts its local hour on a :30 UTC instant.
+    # The rollup is hour-grained in UTC, so a half-hour zone sees the same UTC hours.
     kolkata = query(client, group_by="hour", tz="Asia/Kolkata", team_id=str(team.id)).json()[
         "items"
     ]
-    assert [row["requests"] for row in kolkata] == [1, 2]
-    assert [datetime.fromisoformat(row["hour"]) for row in kolkata] == [
-        datetime(2026, 3, 10, 9, 30, tzinfo=UTC),
-        datetime(2026, 3, 10, 10, 30, tzinfo=UTC),
-    ]
+    assert [row["requests"] for row in kolkata] == [2, 1]
+    assert [datetime.fromisoformat(row["hour"]) for row in kolkata] == hours
 
 
 async def test_hour_bucket_keeps_both_fall_back_hours(client, committed) -> None:

@@ -6,6 +6,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from lumewarp_control_plane import migrate
+from lumewarp_control_plane.migrations.autogenerate import include_object
 from lumewarp_control_plane.models import Base
 from tests import conftest as fixtures
 from tests.conftest import SERVER_URL, create_database, drop_database, migrated_database
@@ -15,7 +16,9 @@ async def test_models_match_migrations(engine) -> None:
     """The migrated schema has no drift from models.py (what autogenerate would emit)."""
 
     def _diff(sync_conn):
-        ctx = MigrationContext.configure(sync_conn, opts={"compare_type": True})
+        ctx = MigrationContext.configure(
+            sync_conn, opts={"compare_type": True, "include_object": include_object}
+        )
         return compare_metadata(ctx, Base.metadata)
 
     async with engine.connect() as conn:

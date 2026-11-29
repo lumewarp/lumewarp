@@ -21,7 +21,7 @@ from lumewarp_control_plane.api.common import (
     mutation,
     validation_error,
 )
-from lumewarp_control_plane.api.schemas import GatewayOut, Page
+from lumewarp_control_plane.api.schemas import ConfigWarningOut, GatewayOut, Page
 from lumewarp_control_plane.authz import Action, Authz
 from lumewarp_control_plane.errors import not_found
 from lumewarp_control_plane.models import GatewaySession
@@ -95,6 +95,16 @@ async def list_gateways(
             last_seen_at=row.last_seen_at,
             shared_limits_enabled=row.shared_limits_enabled,
             shared_limits_namespace=row.shared_limits_namespace,
+            config_warnings=[
+                ConfigWarningOut(
+                    kind=warning.get("kind", ""),
+                    name=warning.get("name", ""),
+                    reason=warning.get("reason", ""),
+                )
+                for warning in row.config_warnings
+                if isinstance(warning, dict)
+            ],
+            visible_env=list(row.visible_env),
         )
         for row in page
     ]

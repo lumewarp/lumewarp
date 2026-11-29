@@ -201,6 +201,14 @@ async def _publish_locked(
                 old = pb.Snapshot.FromString(previous.payload)
                 compiled.snapshot.version = old.version
                 compiled.snapshot.created_at_unix_ms = old.created_at_unix_ms
+                # `budget_as_of_unix_ms` is freshness, not configuration: it moves on
+                # every compile that read spend. Comparing without it keeps an unchanged
+                # snapshot from being republished merely because the read happened later;
+                # the budget remainders and their window end are part of the content and
+                # do change whenever spend (or the month) changed. Restore the compiled
+                # value below: a published version must carry its own read time.
+                compiled_as_of = compiled.snapshot.budget_as_of_unix_ms
+                compiled.snapshot.budget_as_of_unix_ms = old.budget_as_of_unix_ms
                 payload = compiled.snapshot.SerializeToString(deterministic=True)
                 if (
                     hashlib.sha256(payload).digest() == previous.digest
@@ -209,6 +217,7 @@ async def _publish_locked(
                     outcome.duration = time.perf_counter() - started
                     await _mark(session, zone, revision, OutboxStatus.DONE, version=latest[0])
                     return None
+                compiled.snapshot.budget_as_of_unix_ms = compiled_as_of
         await store_version(
             session,
             zone,

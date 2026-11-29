@@ -1,0 +1,38 @@
+# LiteLLM proxy config for `BENCH_LITELLM_MODE=quickstart` (the default).
+#
+# This is the docker quickstart setup (docs.litellm.ai/docs/proxy/docker_quick_start):
+# a throwaway postgres:16, LITELLM_MASTER_KEY and LITELLM_SALT_KEY from the
+# environment, STORE_MODEL_IN_DB=True, a virtual key created with
+# `POST /key/generate`, and spend logs ON. run.sh templates the mock port and
+# mounts this file read-only at /app/config.yaml.
+#
+# Unlike config.yaml (the no-database, quiet comparison), nothing here disables
+# spend logging: one LiteLLM_SpendLogs row per request is the point of this mode.
+#
+# Pinned version: docker.litellm.ai/berriai/litellm:v1.111.0 (LITELLM_VERSION
+# in bench/scripts/run.sh; update both together).
+model_list:
+  - model_name: mock
+    litellm_params:
+      model: openai/mock
+      api_base: http://127.0.0.1:9000/v1
+      api_key: sk-mock
+  - model_name: mock-embedding
+    litellm_params:
+      model: openai/mock-embedding
+      api_base: http://127.0.0.1:9000/v1
+      api_key: sk-mock
+
+litellm_settings:
+  num_retries: 0
+  request_timeout: 600
+  # Prompts must never be logged. Spend logs are deliberately left enabled.
+  turn_off_message_logging: true
+
+general_settings:
+  # Spend logs stay on (not disabled here); error logs stay off to keep the
+  # comparison quiet. The master key and DATABASE_URL come from the environment.
+  disable_error_logs: true
+  store_model_in_db: true
+  background_health_checks: false
+  health_check_interval: 0

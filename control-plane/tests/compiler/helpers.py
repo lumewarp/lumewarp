@@ -94,6 +94,7 @@ def apply_delta(
     out.CopyFrom(base)
     out.version = delta.version
     out.created_at_unix_ms = delta.created_at_unix_ms
+    out.budget_as_of_unix_ms = delta.budget_as_of_unix_ms
     del out.required_capabilities[:]
     out.required_capabilities.extend(delta.required_capabilities)
     for field, upsert_field, remove_field, key in ENTITIES:

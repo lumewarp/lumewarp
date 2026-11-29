@@ -73,6 +73,7 @@ NACKing gateway's row and does not withhold the version from other gateways in t
 | State | Connected or Disconnected; disconnected rows are dimmed. |
 | Version | The build version the gateway reported in its latest `Hello`. |
 | Config | The ACKed version plus at most one badge: quarantined > NACK > pending > behind. A fresh gateway with no verified snapshot reads "—". |
+| Warnings | A count badge when the gateway accepted the version it serves with warnings, such as an upstream or MCP/A2A target whose credential it lacks; the tooltip lists each as kind, name and reason. A warning does not stop the version from being applied ([behaviour](../operations/gateway.md#a-missing-credential-degrades-one-upstream)). |
 | Rate limits | "Per gateway", or "Shared (namespace)" when it shares counters through Redis ("Shared" alone when it reports no namespace). |
 | Last seen | Its latest status write. |
 | Peer | The network peer of its config stream. |

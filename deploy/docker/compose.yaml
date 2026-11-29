@@ -68,10 +68,13 @@ services:
       LUMEWARP_GATEWAY_PUBLIC_URL: ${LUMEWARP_GATEWAY_PUBLIC_URL:-}
       # Only useful with a Redis and more than one gateway; see env.example.
       LUMEWARP_SHARED_LIMITS_REDIS_URL: ${LUMEWARP_SHARED_LIMITS_REDIS_URL:-}
+      # Usage spool (under the state volume) and the gap between upstream stream frames; see env.example.
+      LUMEWARP_USAGE_SPOOL_MAX_BYTES: ${LUMEWARP_USAGE_SPOOL_MAX_BYTES:-1073741824}
+      LUMEWARP_STREAM_IDLE_TIMEOUT_MS: ${LUMEWARP_STREAM_IDLE_TIMEOUT_MS:-300000}
     volumes:
       - ./gateway.yaml:/etc/lumewarp/local.yaml:ro
-      # The last good snapshot: the gateway boots and serves from it while the
-      # control plane is down.
+      # The last good snapshot, the usage spool and the budget ledger: the gateway boots
+      # and serves from it while the control plane is down.
       - gateway-state:/var/lib/lumewarp
     ports:
       - "4000:4000"             # the API clients call

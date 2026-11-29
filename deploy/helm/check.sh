@@ -133,6 +133,12 @@ refute "persistence: no state volume in the pod spec" '^        - name: state$' 
 claims="$(sed -n '/^  volumeClaimTemplates:$/,/^---$/p' "$file")"
 refute "persistence: claim template has no chart-version label" 'helm.sh/chart' "$claims"
 refute "persistence: claim template has no app version label" 'app.kubernetes.io/version' "$claims"
+
+# --- persistence default size: above the gateway's 1 GiB spool cap ------------------------
+# (`helm template` has no cluster, so `lookup` finds no StatefulSet and the value applies.)
+render persistence-default-size --set gateway.persistence.enabled=true
+workload="$(doc gateway-statefulset.yaml)"
+expect "persistence default: size 2Gi" '^            storage: 2Gi$' "$workload"
 expect "persistence: claim template keeps the selector labels" '^          app.kubernetes.io/component: gateway$' "$claims"
 
 # --- persistence plus the ServiceMonitor: one scrape target per pod, not two --------------
@@ -215,6 +221,23 @@ expect "external redis: named key" '^                  key: redis-url$' "$worklo
 refute "external redis: no Valkey image" 'valkey/valkey' "$whole"
 refute "external redis: no chart-created valkey Secret" '^  password: "' "$whole"
 refute "external redis: no requirepass anywhere" 'requirepass' "$whole"
+
+# --- usage spool, retention and idle timeout --------------------------------------------
+render defaults-spool
+refute "defaults: no spool limit variable" 'LUMEWARP_USAGE_SPOOL_MAX_BYTES' "$(cat "$file")"
+refute "defaults: no retention variable" 'LUMEWARP_USAGE_RETENTION_DAYS' "$(cat "$file")"
+expect "defaults: stream idle timeout in the gateway config" 'stream_idle_timeout_ms: 300000' "$(doc gateway-configmap.yaml)"
+
+render spool --set gateway.usageSpool.maxBytes=2147483648 \
+  --set gateway.persistence.emptyDirSizeLimit=3Gi --set controlPlane.usageRetentionDays=90 \
+  --set gateway.server.streamIdleTimeoutMs=0
+expect "spool: max bytes on the gateway" '^              value: "2147483648"$' "$(doc gateway-deployment.yaml)"
+expect "spool: emptyDir size limit" '^            sizeLimit: "3Gi"$' "$(doc gateway-deployment.yaml)"
+expect "retention: days on the control plane" '^              value: "90"$' "$(doc control-plane-deployment.yaml)"
+expect "idle timeout: disabled in the gateway config" 'stream_idle_timeout_ms: 0' "$(doc gateway-configmap.yaml)"
+
+reject spool-max-bytes-type 'usageSpool.maxBytes must be a non-negative integer' --set gateway.usageSpool.maxBytes=lots
+reject retention-type 'usageRetentionDays must be a non-negative integer' --set controlPlane.usageRetentionDays=-1
 
 # --- disruption budget -------------------------------------------------------------------
 render pdb --set gateway.replicaCount=3 --set gateway.podDisruptionBudget.enabled=true
