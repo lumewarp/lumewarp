@@ -1,10 +1,9 @@
 """Shared rate limits with the real control plane, Redis and three gateways.
 
 docs/operations/gateway.md, "Shared rate limits": a background sync pushes each
-gateway's per-minute counts and in-flight gauge to one Redis namespace, so rpm,
-tpm and max_parallel hold across every gateway instead of once per process. When
-Redis is unreachable a gateway counts locally (N x), and a killed gateway's
-parallel slots free after the 3 s staleness window.
+gateway's per-minute counts to one Redis namespace, so rpm and tpm hold across
+every gateway instead of once per process. When Redis is unreachable a gateway
+counts locally (N x).
 
 These tests need a Redis. `scripts/e2e-core.sh` starts a throwaway
 `redis:7-alpine` with docker when `E2E_REDIS_URL` is unset and docker is
@@ -17,7 +16,6 @@ import socket
 import threading
 import time
 import uuid
-from concurrent.futures import ThreadPoolExecutor
 from typing import BinaryIO
 from urllib.parse import urlsplit
 
@@ -44,11 +42,10 @@ pytestmark = pytest.mark.skipif(
 
 
 class RedisClient:
-    """A tiny RESP client: PING and HGETALL are all these tests need.
+    """A tiny RESP client: PING is all these tests need.
 
-    It is deliberately independent of the gateway: the tests read the in-flight
-    hash the design's sync script writes (and verify the gateway is alive) and
-    never touch Redis from the request path.
+    It is deliberately independent of the gateway: it only proves the shared
+    Redis is reachable; the limiter's request path never touches Redis.
     """
 
     def __init__(self, url: str) -> None:
@@ -307,16 +304,6 @@ def _series(gateway, name: str) -> dict[str, float]:
     return out
 
 
-def _inflight(client: RedisClient, namespace: str, scope: str) -> dict[str, int]:
-    base = f"{{lw:{namespace}}}:{scope}:p"
-    flat = client.command("HGETALL", base)
-    values = {}
-    for field, value in zip(flat[::2], flat[1::2], strict=False):
-        count, _, _stamp = value.partition(":")
-        values[field] = int(count)
-    return values
-
-
 def _retry_after(response) -> int:
     value = response.headers.get("retry-after")
     assert value is not None, (response.status_code, response.text)
@@ -372,128 +359,6 @@ def test_rpm_limit_holds_across_three_gateways(stack, redis):
         _retry_after(response)
 
 
-def test_max_parallel_holds_across_three_gateways(stack, redis):
-    """Concurrent requests over three gateways never exceed limit + n in flight."""
-    namespace = _namespace("parallel")
-    seeded = stack.seed()
-    slow_port = stack.start_mock("slow-parallel", latency_ms=1500)
-    upstream = stack.ok(
-        "POST",
-        "/upstreams",
-        json={
-            "name": "slow",
-            "kind": "openai_compatible",
-            "base_url": f"http://127.0.0.1:{slow_port}/v1",
-        },
-    )
-    model = stack.create_model(
-        {
-            "name": "slow-a",
-            "upstream_id": upstream["id"],
-            "upstream_model": "mock",
-            "model_type": "llm",
-        },
-    )
-    stack.ok(
-        "POST",
-        "/routers",
-        json={"name": "slow", "members": [{"model_id": model["id"]}]},
-    )
-    version = _publish_key_limits(stack, seeded.a, max_parallel=3)
-    gateways = _start_gateways(stack, REDIS_URL, namespace, "parallel")
-    _wait_gateways(stack, namespace)
-    _wait_acked(stack, version)
-    _wait_fallback(gateways, 0, 10, "shared mode on every gateway")
-
-    # One request per gateway teaches all three the scope (every gateway then
-    # writes its in-flight entry on each sync), so the shares are divided by 3
-    # before the measured burst.
-    with ThreadPoolExecutor(max_workers=GATEWAYS) as pool:
-        warm = [pool.submit(gateway.chat, seeded.a.secret, model="slow") for gateway in gateways]
-        assert [future.result(timeout=10).status_code for future in warm] == [200] * GATEWAYS
-
-    # The warm-up requests held every slot, so each gateway's last sync divided
-    # a full gauge: wait until they are all released and the next syncs have
-    # redivided the headroom before measuring.
-    scope = f"key:{seeded.a.id}"
-    wait_for(
-        lambda: (
-            len(_inflight(redis, namespace, scope)) == GATEWAYS
-            and all(count == 0 for count in _inflight(redis, namespace, scope).values())
-        ),
-        5,
-        "the warm-up slots are released",
-        interval=0.02,
-    )
-    time.sleep(3 * SYNC_MS / 1000)
-
-    burst = 12
-
-    def burst_once() -> list[tuple[float, float, object]]:
-        barrier = threading.Barrier(burst)
-        results: list[tuple[float, float, object]] = []
-        lock = threading.Lock()
-
-        def call(index: int) -> None:
-            gateway = gateways[index % GATEWAYS]
-            barrier.wait()
-            started = time.monotonic()
-            response = gateway.chat(seeded.a.secret, model="slow")
-            finished = time.monotonic()
-            with lock:
-                results.append((started, finished, response))
-
-        with ThreadPoolExecutor(max_workers=burst) as pool:
-            list(pool.map(call, range(burst)))
-        return results
-
-    # A share is redivided at a sync, so on a stalled tick every request can be
-    # refused before any slot is taken; that is a transient, not the limit, so
-    # retry once the sync task has had a few intervals.
-    for _ in range(3):
-        results = burst_once()
-        admitted = [result for result in results if result[2].status_code == 200]
-        if admitted:
-            break
-        time.sleep(3 * SYNC_MS / 1000)
-
-    limited = [result for result in results if result[2].status_code == 429]
-    assert admitted, [result[2].status_code for result in results]
-    assert len(admitted) <= 3 + OVER_LIMIT, [result[2].status_code for result in results]
-    assert limited, "12 concurrent requests with max_parallel 3 must be limited"
-    assert len(admitted) + len(limited) == burst, [result[2].status_code for result in results]
-    for response in (result[2] for result in limited):
-        assert response.json()["error"]["code"] == "rate_limit_exceeded"
-        _retry_after(response)
-    # Every admitted request really ran against the slow upstream, so its
-    # client-side interval is (a lower bound of) the slot it held.
-    for started, finished, _response in admitted:
-        assert finished - started > 1.0, finished - started
-
-    # The peak number of admitted requests in flight together. Intervals are
-    # sorted with the end before the start at equal timestamps, which can only
-    # over-count overlaps, never hide one.
-    events = sorted(
-        [(started, 1) for started, _finished, _response in admitted]
-        + [(finished, -1) for _started, finished, _response in admitted],
-        key=lambda event: (event[0], event[1]),
-    )
-    peak = current = 0
-    for _at, delta in events:
-        current += delta
-        peak = max(peak, current)
-    print(f"max_parallel 3: {len(admitted)} admitted of {burst}, peak {peak} in flight")
-    assert peak <= 3 + OVER_LIMIT, peak
-    assert peak >= 2, "the burst did not overlap; the test proves nothing"
-
-    # Once the burst's slots are released, the key is admitted again. A sync
-    # redivides the share after the release, so retry instead of assuming it.
-    def admitted_again() -> bool:
-        return gateways[0].chat(seeded.a.secret, model="slow").status_code == 200
-
-    wait_for(admitted_again, 5, "a slot after the burst was released")
-
-
 def test_redis_outage_falls_back_to_per_gateway_limits_and_recovers(stack, redis):
     """Redis down: fallback metric, N x limits; Redis back: sharing resumes."""
     namespace = _namespace("fallback")
@@ -544,173 +409,3 @@ def test_redis_outage_falls_back_to_per_gateway_limits_and_recovers(stack, redis
         _retry_after(gateways[0].chat(seeded.a.secret))
     finally:
         proxy.close()
-
-
-def test_killed_gateway_frees_its_parallel_slots(stack, redis, request):
-    """SIGKILL with slots held: the others admit again after the 3 s stale window."""
-    namespace = _namespace("kill")
-    seeded = stack.seed()
-    slow_port = stack.start_mock("slow-kill", latency_ms=5000)
-    upstream = stack.ok(
-        "POST",
-        "/upstreams",
-        json={
-            "name": "slow",
-            "kind": "openai_compatible",
-            "base_url": f"http://127.0.0.1:{slow_port}/v1",
-        },
-    )
-    model = stack.create_model(
-        {
-            "name": "slow-a",
-            "upstream_id": upstream["id"],
-            "upstream_model": "mock",
-            "model_type": "llm",
-        },
-    )
-    stack.ok(
-        "POST",
-        "/routers",
-        json={"name": "slow", "members": [{"model_id": model["id"]}]},
-    )
-    version = _publish_key_limits(stack, seeded.a, max_parallel=3)
-    gateways = _start_gateways(stack, REDIS_URL, namespace, "kill")
-    victim, survivor = gateways[0], gateways[1]
-    rows = _wait_gateways(stack, namespace)
-    _wait_acked(stack, version)
-    _wait_fallback(gateways, 0, 10, "shared mode on every gateway")
-    # Redis fields are each process's internal instance key (`<HOSTNAME>-<8 hex>`), not
-    # the control-plane-assigned gateway id; the rows only prove all three connected.
-    assert len(rows) == GATEWAYS, rows
-
-    # One slow request per gateway: every gateway's 20 ms sync catches the
-    # in-flight slot, so all three learn the scope and keep publishing their
-    # entry (including zero) from then on. A fast warm-up can miss every sync
-    # window and leave a gateway outside the shared gauge.
-    with ThreadPoolExecutor(max_workers=GATEWAYS) as pool:
-        warm = [pool.submit(gateway.chat, seeded.a.secret, model="slow") for gateway in gateways]
-        assert [future.result(timeout=15).status_code for future in warm] == [200] * GATEWAYS
-    scope = f"key:{seeded.a.id}"
-
-    def _keys_by_prefix() -> dict[str, str]:
-        fields = _inflight(redis, namespace, scope)
-        return {
-            prefix: field
-            for prefix in ("gw-kill-1-", "gw-kill-2-", "gw-kill-3-")
-            for field in fields
-            if field.startswith(prefix)
-        }
-
-    wait_for(
-        lambda: (
-            len(_keys_by_prefix()) == GATEWAYS
-            and len(_inflight(redis, namespace, scope)) == GATEWAYS
-        ),
-        5,
-        "every gateway publishes its in-flight entry",
-        interval=0.02,
-    )
-    keys = _keys_by_prefix()
-    victim_id, survivor_id = keys["gw-kill-1-"], keys["gw-kill-2-"]
-    # The warm-up held every slot, so the last sync divided zero headroom: give
-    # the sync task a few intervals to divide it again before taking the slots.
-    time.sleep(3 * SYNC_MS / 1000)
-
-    # Take the slots one at a time: one gateway may take one slot per sync
-    # (its share is the headroom divided by three), so three requests fired at
-    # once would leave two rejected. Each admitted request holds for 5 s.
-    held = ThreadPoolExecutor(max_workers=3)
-    hold_stop = threading.Event()
-    futures = []
-
-    def hold_one():
-        while not hold_stop.is_set():
-            response = victim.chat(seeded.a.secret, model="slow")
-            if response.status_code == 200:
-                return response
-            assert response.status_code == 429, response.text
-            time.sleep(SYNC_MS / 1000)
-
-    # A failing assertion above the probe block must not leave a retry loop
-    # running into the interpreter's exit join.
-    def stop_holding() -> None:
-        hold_stop.set()
-        held.shutdown(wait=False)
-
-    request.addfinalizer(stop_holding)
-
-    for count in (1, 2, 3):
-        futures.append(held.submit(hold_one))
-        wait_for(
-            lambda count=count: _inflight(redis, namespace, scope).get(victim_id) == count,
-            5,
-            f"the victim holds {count} slots",
-            interval=0.02,
-        )
-    # Give the survivors a few sync intervals to see the three slots before the
-    # kill; the victim keeps holding them (5 s upstream latency) meanwhile.
-    time.sleep(0.1)
-    # All three must still be held at the kill (the slow mock answers after 5 s).
-    assert _inflight(redis, namespace, scope).get(victim_id) == 3
-
-    victim.proc.kill()
-    killed_at = time.monotonic()
-    # The killed process never released them, so the survivors still count the
-    # slots from Redis until they are stale.
-    blocked = survivor.chat(seeded.a.secret, model="slow")
-    assert blocked.status_code == 429, blocked.text
-    _retry_after(blocked)
-
-    # Probe the survivor until it admits; the Redis in-flight entry of the
-    # survivor appears within one sync of the admission, which gives the
-    # admission time without waiting for the slow response.
-    admitted_at: list[float] = []
-    probe_statuses: list[int] = []
-    probe_stop = threading.Event()
-
-    def probe() -> None:
-        while not probe_stop.is_set():
-            response = survivor.chat(seeded.a.secret, model="slow")
-            probe_statuses.append(response.status_code)
-            if response.status_code == 200:
-                return
-            time.sleep(0.05)
-
-    prober = threading.Thread(target=probe, daemon=True)
-    prober.start()
-    try:
-        wait_for(
-            lambda: _inflight(redis, namespace, scope).get(survivor_id, 0) > 0,
-            8,
-            "the survivor admits again",
-            interval=0.02,
-        )
-        admitted_at.append(time.monotonic() - killed_at)
-    finally:
-        probe_stop.set()
-        prober.join(timeout=15)
-
-    assert admitted_at, "the survivor never admitted"
-    assert probe_statuses[-1:] == [200], probe_statuses
-    assert set(probe_statuses[:-1]) <= {429}, probe_statuses
-    freed = admitted_at[0]
-    print(f"parallel slots freed {freed:.2f}s after SIGKILL")
-    # The script ignores (and deletes) in-flight fields older than 3 s; one
-    # sync interval of slack plus scheduling keeps this under 4 s.
-    assert 2.5 <= freed <= 4.0, freed
-
-    # Whatever the held requests did, they cannot have completed: the process
-    # they were sent to was killed mid-call.
-    for future in futures:
-        try:
-            future.result(timeout=5)
-        except Exception:  # noqa: BLE001, S110 - the point is that it did not answer
-            pass
-        else:
-            raise AssertionError("a request to the killed gateway completed")
-
-    wait_for(
-        lambda: len(_connected(stack)) == 2,
-        15,
-        "the control plane dropped the killed gateway",
-    )

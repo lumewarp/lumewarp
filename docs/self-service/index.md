@@ -12,7 +12,7 @@ to one zone; use the header switcher to choose the zone before creating one. See
 **My keys** is your home page. In the selected zone, for each of your teams it shows:
 
 - the names you may call, with their model type;
-- your effective limits: requests per minute, tokens per minute and concurrent requests;
+- your effective limits: requests per minute and tokens per minute;
 - what is left of this month's budget;
 - how many keys you may have, and how long a key may live;
 - the keys you own, each as a pill (hover or focus it for its org, team, owner (or

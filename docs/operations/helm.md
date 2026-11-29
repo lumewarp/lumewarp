@@ -109,8 +109,8 @@ contract and handshake.
 
 Three consequences:
 
-- **Rate limits count per gateway by default.** Without a shared Redis a key's rpm, tpm and
-  max_parallel apply to each pod, so three gateways admit up to three times the limit.
+- **Rate limits count per gateway by default.** Without a shared Redis a key's rpm and tpm
+  apply to each pod, so three gateways admit up to three times the limit.
   Configure [shared rate limits](#shared-rate-limits) to count them once.
 - **A fresh pod may be unready.** With the default state directory a new pod has no cached
   snapshot and `/readyz` answers 503 until the control plane sends one, while the other
@@ -186,7 +186,7 @@ drains.
 ## Shared rate limits
 
 The gateway decides admission locally and never calls Redis on the request path: it syncs its
-counts with the other gateways in the background. rpm, tpm and max_parallel are counted per
+counts with the other gateways in the background. rpm and tpm are counted per
 gateway unless the gateways share a Redis, so several gateway pods need one to honour a
 key's limit once. A gateway keeps serving when Redis is unreachable; it falls back to
 counting for itself, which makes the limits per gateway again until the sync recovers. The

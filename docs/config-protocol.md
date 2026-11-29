@@ -458,7 +458,7 @@ swaps; scrapers, like probes, are diffed only after a snapshot is accepted.
   tool and prompt calls, `status` and the final outcome and duration. They carry
   no model, tokens, cost or `requested`, and the control plane records them
   without adding them to zone/team/owner usage totals. MCP `tools/call` still consumes the
-  key's RPM limit; neither protocol consumes token limits, parallel slots or budgets, and
+  key's RPM limit; neither protocol consumes token limits or budgets, and
   A2A has no rate limit. A streaming request's event is emitted when the stream ends, with the
   final outcome (`COMPLETED`, `UPSTREAM_ERROR`, or `CLIENT_CANCELLED`/499 when
   the client disappears).

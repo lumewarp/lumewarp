@@ -29,7 +29,7 @@ A gateway can also run alone, from one YAML file, with no control plane and no d
 - **Zones** separate gateways, upstreams, model deployments, keys, limits, budgets and usage;
   orgs, teams, users and permissions remain shared across zones. See [Zones](../admin/zones.md).
 - **Limits and budgets** along org → team → owner → key are configured per zone: requests and
-  tokens per minute, concurrency, and a monthly budget.
+  tokens per minute, and a monthly budget.
 - **MCP servers and A2A agents** proxied on the same gateway, granted per key.
 - **Observability**: Prometheus metrics, OpenTelemetry traces, alert rules and dashboards.
 - **Extension points**: WASM plugins in the gateway, Python plugins in the control plane.

@@ -26,7 +26,7 @@ Every response, of either kind, carries `x-lumewarp-request-id`.
 | 401 `invalid_api_key` | The key is missing, unknown, expired, suspended or revoked. | Check the key under **My keys**. Do not retry. |
 | 403 `model_not_allowed` | The name exists but your key is not granted it. | Ask a team admin. `GET /v1/models` lists what you may call. |
 | 404 `model_not_found` | Nothing has that name. | Check the spelling against `GET /v1/models`. |
-| 429 `rate_limit_exceeded` | A requests-per-minute, tokens-per-minute or concurrency limit is used up. | Wait `Retry-After` seconds, then retry. |
+| 429 `rate_limit_exceeded` | A requests-per-minute or tokens-per-minute limit is used up. | Wait `Retry-After` seconds, then retry. |
 | 429 `insufficient_quota` | The month's budget is spent. | Do not retry; ask for a higher budget. |
 | 502 `upstream_auth_failed` | The upstream's outbound auth plugin failed, timed out or returned a header the gateway refuses, on the last attempt left after retries and fallbacks. | Not a client error; retrying usually does not help. Give the operator the `x-lumewarp-request-id`. |
 | 502, 504 | The upstream failed or timed out after the gateway's own retries. | Retry with backoff. |
@@ -35,7 +35,7 @@ Every response, of either kind, carries `x-lumewarp-request-id`.
 
 ## Limits
 
-A key can be limited in requests per minute, tokens per minute and concurrent requests, at
+A key can be limited in requests per minute and tokens per minute, at
 four levels: its org, its team, its owner and the key itself. The lowest value applies in
 the key's zone; the same org or team can have different limits in another zone. The Admin
 UI's **My keys** page shows your effective limits for the selected zone.

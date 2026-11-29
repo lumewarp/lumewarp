@@ -104,7 +104,7 @@ Label semantics:
   series. Join it onto other gateway series on `namespace` and `instance` with
   `group_left(zone)`, as the shipped [alert rules](../operations/alerts-and-incidents.md#rules-that-ship-with-lumewarp) do.
 - `lumewarp_rate_limited_total` counts the gateway's own 429 (an LLM request over its
-  rpm, tpm or concurrency limit, or an MCP `tools/call` over the key's rpm), by the scope
+  rpm or tpm limit, or an MCP `tools/call` over the key's rpm), by the scope
   whose limit was hit. A 429 that an upstream answered is `upstream_429` in
   `lumewarp_requests_total`, never here.
 - `lumewarp_request_attempts` is observed once per request that reached an upstream

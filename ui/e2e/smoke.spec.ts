@@ -166,7 +166,6 @@ test("cookie session: CSRF on writes, inline member errors, key owner state, log
         a2a_agents: [],
         rpm_limit: null,
         tpm_limit: null,
-        max_parallel: null,
         budget_nano_usd: null,
         max_keys_per_member: null,
         max_member_key_lifetime_seconds: null,
@@ -207,7 +206,6 @@ test("cookie session: CSRF on writes, inline member errors, key owner state, log
     a2a_agents: [],
     rpm_limit: null,
     tpm_limit: null,
-    max_parallel: null,
     budget_nano_usd: null,
   };
   const memberPosts: { csrf?: string; authorization?: string }[] = [];

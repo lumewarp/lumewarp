@@ -32,8 +32,8 @@ authenticate these endpoints.
 - An administrator can require tool and prompt definitions to be reviewed. A definition
   that is new or has changed may be withheld until it is approved, so a tool can disappear
   from the list when its upstream changes its description or schema.
-- `tools/call` counts as one request against your key's requests-per-minute limit. Tokens,
-  concurrency and budgets are not charged, and a key whose budget is exhausted still works
+- `tools/call` counts as one request against your key's requests-per-minute limit. Tokens
+  and budgets are not charged, and a key whose budget is exhausted still works
   here.
 
 ## Sessions

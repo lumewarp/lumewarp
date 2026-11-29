@@ -74,7 +74,7 @@ installation
 Each level can narrow what the level above allows:
 
 - **Models**: the names a key may call are the intersection down the chain.
-- **Limits**: requests per minute, tokens per minute and concurrent requests; the lowest
+- **Limits**: requests per minute and tokens per minute; the lowest
   value along the chain wins.
 - **Budget**: nano-USD per UTC calendar month, checked at the org, the team and the owner.
 

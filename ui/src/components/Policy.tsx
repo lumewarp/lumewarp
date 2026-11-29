@@ -17,7 +17,6 @@ export interface PolicyValues {
   a2a_agents: string[];
   rpm_limit: number | null;
   tpm_limit: number | null;
-  max_parallel: number | null;
   budget_usd: number | null;
 }
 
@@ -31,7 +30,6 @@ export const blankPolicy = (isTeam = false): PolicyValues => ({
   a2a_agents: [],
   rpm_limit: null,
   tpm_limit: null,
-  max_parallel: null,
   budget_usd: null,
 });
 
@@ -56,7 +54,6 @@ export const policyFrom = (p: PolicyOut & { limits_by_zone?: Record<string, Zone
   a2a_agents: [...(p.a2a_agents ?? [])],
   rpm_limit: zoneLimits(p, zone).rpm_limit ?? null,
   tpm_limit: zoneLimits(p, zone).tpm_limit ?? null,
-  max_parallel: zoneLimits(p, zone).max_parallel ?? null,
   budget_usd: nanoToUsd(zoneLimits(p, zone).budget_nano_usd ?? null),
 });
 
@@ -69,7 +66,6 @@ export const saveZoneLimits = (zone: string, owner: LimitOwner, v: PolicyValues)
     ...owner,
     rpm_limit: v.rpm_limit,
     tpm_limit: v.tpm_limit,
-    max_parallel: v.max_parallel,
     budget_nano_usd: usdToNano(v.budget_usd),
   });
 
@@ -134,7 +130,6 @@ export function PolicyFields({ values, errors, set, isTeam, isOrg, team, parent 
       </div>
       <NumberField label="Requests per minute" value={values.rpm_limit} onChange={(v) => set("rpm_limit", v)} error={errors.rpm_limit} hint="Shared across gateways that use the same Redis namespace; otherwise counted per gateway." />
       <NumberField label="Tokens per minute" value={values.tpm_limit} onChange={(v) => set("tpm_limit", v)} error={errors.tpm_limit} hint="Shared across gateways that use the same Redis namespace; otherwise counted per gateway." />
-      <NumberField label="Max parallel requests" value={values.max_parallel} onChange={(v) => set("max_parallel", v)} error={errors.max_parallel} hint="Shared across gateways that use the same Redis namespace; otherwise counted per gateway." />
       <NumberField label="Monthly budget (USD)" value={values.budget_usd} onChange={(v) => set("budget_usd", v)} error={errors.budget_usd} step="any" hint="Requests are blocked once spend reaches the budget." />
     </>
   );
@@ -167,7 +162,6 @@ export function PolicySummary({ p, isOrg = false }: { p: PolicyOut & { limits_by
     targets(p.a2a_access ?? "inherit", p.a2a_agents?.length ?? 0, "agent", isOrg),
     limits.rpm_limit != null && `${limits.rpm_limit} rpm`,
     limits.tpm_limit != null && `${limits.tpm_limit} tpm`,
-    limits.max_parallel != null && `${limits.max_parallel} parallel`,
   ].filter(Boolean);
   return <span className="text-muted-foreground">{parts.join(" · ")}</span>;
 }
@@ -179,4 +173,4 @@ export function Budget({ p }: { p: { limits_by_zone?: Record<string, ZoneLimitsO
 
 /** Whether the limit and budget fields differ, so a save writes them only when they were edited. */
 export const limitsChanged = (a: PolicyValues, b: PolicyValues) =>
-  a.rpm_limit !== b.rpm_limit || a.tpm_limit !== b.tpm_limit || a.max_parallel !== b.max_parallel || a.budget_usd !== b.budget_usd;
+  a.rpm_limit !== b.rpm_limit || a.tpm_limit !== b.tpm_limit || a.budget_usd !== b.budget_usd;

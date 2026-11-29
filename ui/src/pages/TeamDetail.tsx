@@ -497,11 +497,10 @@ const blankKey: KeyValues = { name: "", service_account_id: "", expires: "", mod
 const minLimit = (own: number | null, parent: number | null | undefined) =>
   own === null ? (parent ?? null) : parent === null || parent === undefined ? own : Math.min(own, parent);
 
-/** A stored policy or member default, as the three limit fields. */
-const policyLimits = (p: { rpm_limit?: number | null; tpm_limit?: number | null; max_parallel?: number | null }): KeyLimitValues => ({
+/** A stored policy or member default, as the two limit fields. */
+const policyLimits = (p: { rpm_limit?: number | null; tpm_limit?: number | null }): KeyLimitValues => ({
   rpm_limit: p.rpm_limit ?? null,
   tpm_limit: p.tpm_limit ?? null,
-  max_parallel: p.max_parallel ?? null,
 });
 
 /** The shorter of two optional lifetimes; null means none. */
@@ -510,7 +509,6 @@ const lifetimeOf = (a: number | null, b: number | null) => (a === null ? b : b =
 const clampLimits = (own: KeyLimitValues, parent: KeyLimitValues): KeyLimitValues => ({
   rpm_limit: minLimit(own.rpm_limit, parent.rpm_limit),
   tpm_limit: minLimit(own.tpm_limit, parent.tpm_limit),
-  max_parallel: minLimit(own.max_parallel, parent.max_parallel),
 });
 
 function KeysPanel({ team }: { team: TeamAny }) {
@@ -584,13 +582,11 @@ function KeysPanel({ team }: { team: TeamAny }) {
     const defaults: KeyLimitValues = {
       rpm_limit: full.member_defaults_by_zone?.[zone.id]?.rpm_limit ?? null,
       tpm_limit: full.member_defaults_by_zone?.[zone.id]?.tpm_limit ?? null,
-      max_parallel: full.member_defaults_by_zone?.[zone.id]?.max_parallel ?? null,
     };
     const mine = zoneLimits(member, zone.id);
     const own = member ? {
       rpm_limit: mine.rpm_limit ?? defaults.rpm_limit,
       tpm_limit: mine.tpm_limit ?? defaults.tpm_limit,
-      max_parallel: mine.max_parallel ?? defaults.max_parallel,
     } : defaults;
     return clampLimits(own, teamLimits);
   };
@@ -837,7 +833,6 @@ type TeamSettingsValues = PolicyValues & {
   max_member_key_lifetime_seconds: number | null;
   member_rpm_default: number | null;
   member_tpm_default: number | null;
-  member_max_parallel_default: number | null;
 };
 
 const teamSettingsFrom = (team: TeamAny, withPolicy: boolean, zone: string): TeamSettingsValues => {
@@ -850,7 +845,6 @@ const teamSettingsFrom = (team: TeamAny, withPolicy: boolean, zone: string): Tea
     max_member_key_lifetime_seconds: team.max_member_key_lifetime_seconds ?? null,
     member_rpm_default: defaults.rpm_limit ?? null,
     member_tpm_default: defaults.tpm_limit ?? null,
-    member_max_parallel_default: defaults.max_parallel ?? null,
   };
 };
 
@@ -859,7 +853,6 @@ const memberDefaultsText = (team: Team, zone: string) => {
   const parts = [
     defaults.rpm_limit != null ? `${defaults.rpm_limit.toLocaleString()} requests/min` : null,
     defaults.tpm_limit != null ? `${defaults.tpm_limit.toLocaleString()} tokens/min` : null,
-    defaults.max_parallel != null ? `${defaults.max_parallel.toLocaleString()} in parallel` : null,
   ].filter(Boolean);
   return parts.length ? parts.join(" · ") : "No default limits";
 };
@@ -897,14 +890,12 @@ function TeamSettings({ team }: { team: TeamAny }) {
       if (canSetQuota && limitsChanged(before, values)) await saveZoneLimits(zone, { team_id: team.id }, values);
       if (
         before.member_rpm_default !== values.member_rpm_default ||
-        before.member_tpm_default !== values.member_tpm_default ||
-        before.member_max_parallel_default !== values.member_max_parallel_default
+        before.member_tpm_default !== values.member_tpm_default
       ) {
         await api.putZoneMemberDefaults(zone, {
           team_id: team.id,
           rpm_limit: values.member_rpm_default,
           tpm_limit: values.member_tpm_default,
-          max_parallel: values.member_max_parallel_default,
         });
       }
       return saved;
@@ -1008,14 +999,6 @@ function TeamSettings({ team }: { team: TeamAny }) {
           onChange={(value) => form.set("member_tpm_default", value)}
           error={form.errors.member_tpm_default}
           hint="A changed value may not exceed the team's effective value and is shared across gateways that use the same Redis namespace, otherwise counted per gateway."
-        />
-        <NumberField
-          label="Member default max parallel requests"
-          min={1}
-          value={form.values.member_max_parallel_default}
-          onChange={(value) => form.set("member_max_parallel_default", value)}
-          error={form.errors.member_max_parallel_default}
-          hint="Blank removes the member default; the team's limit still applies, shared across gateways that use the same Redis namespace or else per gateway."
         />
         <NumberField
           label="Max keys per member"

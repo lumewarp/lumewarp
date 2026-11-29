@@ -32,7 +32,7 @@ MCP and A2A accept exactly one `X-Lumewarp-Key`; zero or several is 401. These e
 
 A2A task and context ids belong to the key that minted them, not to the member: another key of the same user cannot use them. The gateway hands out opaque `lwt.` ids that bind the upstream id to the agent and to the key. `ListTasks` is forwarded only for an agent whose outbound auth is `passthrough` (the upstream then isolates by the user's own token), and the task ids it returns are wrapped for the caller's key; for any other auth the gateway answers `UnsupportedOperationError` (`-32004`).
 
-MCP `tools/call` is charged as one request against the key's existing `requests_per_minute` scopes; tokens, concurrency and budgets are not charged, and A2A is not rate limited.
+MCP `tools/call` is charged as one request against the key's existing `requests_per_minute` scopes; tokens and budgets are not charged, and A2A is not rate limited.
 
 Bodies are bounded: an MCP or A2A request body over 4 MiB is refused with 413; a non-streaming response over 16 MiB, or one SSE event over 1 MiB, fails with 502. Both are counted in `lumewarp_mcp_requests_total` or `lumewarp_a2a_requests_total` with that status.
 

@@ -2,7 +2,7 @@
 
 - **API key**: belongs to one team, one owner and exactly one zone. The zone is chosen when
   the key is created and cannot be changed by rotation. A key carries only its own
-  `rpm_limit`, `tpm_limit` and `max_parallel` (NULL = no key level). The compiler resolves
+  `rpm_limit` and `tpm_limit` (NULL = no key level). The compiler resolves
   the selected zone's limits and the key's global grants into its effective policy. The
   snapshot carries only the key id and hash, team id, status, expiry and effective policy;
   owner identity stays in the control plane.
@@ -111,8 +111,7 @@ allow up to N times the configured limit. `requests_per_minute` and
 `tokens_per_minute` use a sliding window on wall-clock minutes: the current and the
 previous minute count, with the previous one fading out as the minute elapses, so a
 burst is not followed by a second full burst at the next minute boundary.
-`max_parallel_requests` counts requests in flight and releases the slot when the response
-body ends, errors or is dropped. `tokens_per_minute` is charged after usage is known, so it
+`tokens_per_minute` is charged after usage is known, so it
 blocks later requests instead of rejecting the one that produced the tokens. A
 rejection is 429 `rate_limit_exceeded` with `Retry-After`.
 
