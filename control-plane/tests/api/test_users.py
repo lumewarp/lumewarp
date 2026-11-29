@@ -75,7 +75,7 @@ async def test_current_user_and_pats(client, committed) -> None:
     assert teams[str(team.id)]["team_name"] == team.name
     for row in teams.values():
         assert row["all_models"] is True
-        assert row["limits"] == {"rpm_limit": None, "tpm_limit": None, "max_parallel": None}
+        assert row["limits"] == {"rpm_limit": None, "tpm_limit": None}
         assert row["budget"]["remaining_nano_usd"] is None
         if row["role"] == "admin":
             assert row["budget"]["team_budget_nano_usd"] is None

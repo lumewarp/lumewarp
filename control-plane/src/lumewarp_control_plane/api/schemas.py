@@ -247,7 +247,6 @@ class PolicyOut(ReadModel):
     # `limits_by_zone`.
     rpm_limit: int | None = None
     tpm_limit: int | None = None
-    max_parallel: int | None = None
     budget_nano_usd: int | None = None
     limits_by_zone: dict[str, ZoneLimitsOut] = Field(
         default_factory=dict,
@@ -277,7 +276,6 @@ class TeamMemberDefaults(ApiModel):
 
     member_rpm_default: int | None = Field(default=None, gt=0)
     member_tpm_default: int | None = Field(default=None, gt=0)
-    member_max_parallel_default: int | None = Field(default=None, gt=0)
 
 
 class ZoneLimitsOut(ReadModel):
@@ -285,7 +283,6 @@ class ZoneLimitsOut(ReadModel):
 
     rpm_limit: int | None = None
     tpm_limit: int | None = None
-    max_parallel: int | None = None
     budget_nano_usd: int | None = None
 
 
@@ -294,15 +291,14 @@ class ZoneMemberDefaultsOut(ReadModel):
 
     rpm_limit: int | None = None
     tpm_limit: int | None = None
-    max_parallel: int | None = None
 
 
 class ZoneLimitSet(ApiModel):
     """`PUT /zones/{zone}/limits`: the owner and its limits in that zone.
 
     Exactly one owner shape: `org_id` alone, `team_id` alone, `team_id` + `user_id`, or
-    `team_id` + `service_account_id`. Every limit is optional; null (or omitting all four)
-    means no limit at this level in the zone.
+    `team_id` + `service_account_id`. Every limit is optional; null (or omitting every
+    limit) means no limit at this level in the zone.
     """
 
     org_id: uuid.UUID | None = None
@@ -311,7 +307,9 @@ class ZoneLimitSet(ApiModel):
     service_account_id: uuid.UUID | None = None
     rpm_limit: int | None = Field(default=None, gt=0)
     tpm_limit: int | None = Field(default=None, gt=0)
-    max_parallel: int | None = Field(default=None, gt=0)
+    max_parallel: int | None = Field(
+        default=None, deprecated=True, description="Ignored; accepted for compatibility."
+    )
     budget_nano_usd: int | None = Field(default=None, ge=0)
 
     @model_validator(mode="after")
@@ -338,7 +336,9 @@ class ZoneMemberDefaultsSet(ApiModel):
     team_id: uuid.UUID
     rpm_limit: int | None = Field(default=None, gt=0)
     tpm_limit: int | None = Field(default=None, gt=0)
-    max_parallel: int | None = Field(default=None, gt=0)
+    max_parallel: int | None = Field(
+        default=None, deprecated=True, description="Ignored; accepted for compatibility."
+    )
 
 
 class OrgCreate(PolicyFields):
@@ -548,7 +548,9 @@ class KeyCreate(ApiModel):
     # effective value is capped at the owner's (422 above it); this is enforced by keys.py.
     rpm_limit: int | None = Field(default=None, gt=0)
     tpm_limit: int | None = Field(default=None, gt=0)
-    max_parallel: int | None = Field(default=None, gt=0)
+    max_parallel: int | None = Field(
+        default=None, deprecated=True, description="Ignored; accepted for compatibility."
+    )
     model_access: KeyModelAccess | None = None
     allowed_models: list[str] | None = None
     allowed_groups: list[Name] | None = None
@@ -576,7 +578,9 @@ class KeyUpdate(ApiModel):
     lifecycle: KeyLifecycle | None = None
     rpm_limit: int | None = Field(default=None, gt=0)
     tpm_limit: int | None = Field(default=None, gt=0)
-    max_parallel: int | None = Field(default=None, gt=0)
+    max_parallel: int | None = Field(
+        default=None, deprecated=True, description="Ignored; accepted for compatibility."
+    )
     model_access: KeyModelAccess | None = None
     allowed_models: list[str] | None = None
     allowed_groups: list[Name] | None = None
@@ -644,7 +648,6 @@ class KeyOut(ReadModel):
     rule_violations: list[str] = Field(default_factory=list)
     rpm_limit: int | None
     tpm_limit: int | None
-    max_parallel: int | None
     owner_kind: KeyOwnerKind
     user_id: uuid.UUID | None
     service_account_id: uuid.UUID | None
@@ -1685,7 +1688,6 @@ class MeLimitsOut(ApiModel):
 
     rpm_limit: int | None
     tpm_limit: int | None
-    max_parallel: int | None
 
 
 class MeKeyLimitsOut(ApiModel):

@@ -546,9 +546,11 @@ message BudgetScope {
 // over-admit by about the number of active gateways plus up to five sync
 // intervals of traffic when a gateway first joins the zone. Zero = unlimited
 // for that dimension. tokens_per_minute is retrospective: it rejects later
-// requests once usage has been charged.
+// requests once usage has been charged. There is no in-flight concurrency
+// limit here; the router's model guard is a separate mechanism.
 message RateLimit {
   uint32 requests_per_minute = 1;
   uint64 tokens_per_minute = 2;
-  uint32 max_parallel_requests = 3;
+  reserved 3;
+  reserved "max_parallel_requests";
 }

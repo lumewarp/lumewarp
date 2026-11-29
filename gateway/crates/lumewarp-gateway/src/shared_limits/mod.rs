@@ -2,13 +2,13 @@
 //!
 //! The request path stays local: the limiter never touches Redis. A background
 //! task pushes this process's dirty absolute counts every sync interval and
-//! pulls the other gateways' counts back, so rpm, tpm and max_parallel hold
-//! across the gateways that share one Redis and namespace. Without the URL
-//! this module does nothing and the limiter behaves exactly as before.
+//! pulls the other gateways' counts back, so rpm and tpm hold across the
+//! gateways that share one Redis and namespace. Without the URL this module
+//! does nothing and the limiter behaves exactly as before.
 //!
 //! The store is deliberately tiny: one batch operation per sync. Its layout
-//! (per-scope, per-dimension, per-minute hashes and one in-flight hash) is in
-//! `sync.lua`; a namespace is a prefix, so two installations can share a Redis.
+//! (per-scope, per-dimension, per-minute hashes) is in `sync.lua`; a namespace
+//! is a prefix, so two installations can share a Redis.
 //!
 //! Redis being unreachable never stops the gateway: after one second without
 //! a successful sync the task drops the shared half

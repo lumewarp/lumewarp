@@ -465,7 +465,6 @@ def _zone_limit_owner_args() -> tuple:
         CheckConstraint(_ZONE_LIMIT_OWNER_SHAPE, name="owner_shape"),
         CheckConstraint("rpm_limit IS NULL OR rpm_limit > 0", name="rpm_positive"),
         CheckConstraint("tpm_limit IS NULL OR tpm_limit > 0", name="tpm_positive"),
-        CheckConstraint("max_parallel IS NULL OR max_parallel > 0", name="parallel_positive"),
         CheckConstraint("budget_nano_usd IS NULL OR budget_nano_usd >= 0", name="budget_nonneg"),
         Index(
             "uq_zone_limits_org",
@@ -524,7 +523,6 @@ class ZoneLimit(TimestampMixin, Base):
     service_account_id: Mapped[uuid.UUID | None] = mapped_column()
     rpm_limit: Mapped[int | None] = mapped_column(Integer)
     tpm_limit: Mapped[int | None] = mapped_column(BigInteger)
-    max_parallel: Mapped[int | None] = mapped_column(Integer)
     budget_nano_usd: Mapped[int | None] = mapped_column(BigInteger)
 
 
@@ -541,7 +539,6 @@ class ZoneMemberDefaults(Base):
         PrimaryKeyConstraint("zone", "team_id"),
         CheckConstraint("rpm_limit IS NULL OR rpm_limit > 0", name="rpm_positive"),
         CheckConstraint("tpm_limit IS NULL OR tpm_limit > 0", name="tpm_positive"),
-        CheckConstraint("max_parallel IS NULL OR max_parallel > 0", name="parallel_positive"),
     )
 
     zone: Mapped[str] = mapped_column(ForeignKey("zones.id", ondelete="CASCADE"), nullable=False)
@@ -550,7 +547,6 @@ class ZoneMemberDefaults(Base):
     )
     rpm_limit: Mapped[int | None] = mapped_column(Integer)
     tpm_limit: Mapped[int | None] = mapped_column(BigInteger)
-    max_parallel: Mapped[int | None] = mapped_column(Integer)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )
@@ -899,7 +895,6 @@ class ApiKey(TimestampMixin, Base):
         ),
         CheckConstraint("rpm_limit IS NULL OR rpm_limit > 0", name="rpm_positive"),
         CheckConstraint("tpm_limit IS NULL OR tpm_limit > 0", name="tpm_positive"),
-        CheckConstraint("max_parallel IS NULL OR max_parallel > 0", name="parallel_positive"),
         # A key narrows its owner or inherits it; it can never widen to every model.
         CheckConstraint("model_access <> 'all'", name="no_all_models"),
     )
@@ -941,7 +936,6 @@ class ApiKey(TimestampMixin, Base):
     # nothing at request time. A key may not exceed its owner's effective limits (API).
     rpm_limit: Mapped[int | None] = mapped_column(Integer)
     tpm_limit: Mapped[int | None] = mapped_column(BigInteger)
-    max_parallel: Mapped[int | None] = mapped_column(Integer)
     # The key level of the model list: INHERIT takes the owner's effective set unchanged,
     # LIST narrows it to the key's own `policy_grants` and `policy_group_grants` rows
     # (`key_id`). ALL is refused by a CHECK: a key never widens its owner.

@@ -159,7 +159,7 @@ async def test_budget_and_limit_checks(session: AsyncSession) -> None:
     await _fails(session, ZoneLimit(zone="default", org_id=org.id, budget_nano_usd=-1))
     await _fails(
         session,
-        ZoneMemberDefaults(zone="default", team_id=uuid.uuid4(), max_parallel=0),
+        ZoneMemberDefaults(zone="default", team_id=uuid.uuid4(), rpm_limit=0),
     )
 
 

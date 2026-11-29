@@ -37,7 +37,6 @@ use crate::{
     health::Breaker,
     metrics::{Observation, RequestMetrics, UpstreamError, ATTEMPT_OUTCOMES},
     ratelimit::clock,
-    ratelimit::Permit,
     rewrite::{strip_representation_fields, ModelRewriter, RewriteBody},
     router::{InFlight, Model, RoutingTable, Skipped},
     telemetry,
@@ -517,26 +516,23 @@ pub async fn forward(
             return err.into();
         }
     }
-    let permit = match routing_table.runtime.limiters.admit(&caller) {
-        Ok(permit) => permit,
-        Err(limited) => {
-            let handles = routing_table.rejected_model(&caller, &model, endpoint);
-            observation.routed(handles.clone(), stream);
-            report_rejection(
-                routing_table,
-                &caller,
-                request,
-                handles,
-                &model,
-                endpoint,
-                stream,
-                StatusCode::TOO_MANY_REQUESTS,
-                "rate_limit_exceeded",
-            );
-            routing_table.runtime.metrics.rate_limited(limited.scope);
-            return error::rate_limited(limited.retry_after_secs);
-        }
-    };
+    if let Err(limited) = routing_table.runtime.limiters.admit(&caller) {
+        let handles = routing_table.rejected_model(&caller, &model, endpoint);
+        observation.routed(handles.clone(), stream);
+        report_rejection(
+            routing_table,
+            &caller,
+            request,
+            handles,
+            &model,
+            endpoint,
+            stream,
+            StatusCode::TOO_MANY_REQUESTS,
+            "rate_limit_exceeded",
+        );
+        routing_table.runtime.metrics.rate_limited(limited.scope);
+        return error::rate_limited(limited.retry_after_secs);
+    }
     // Only requests that may retry fund the global retry budget; routers
     // without a retry policy never touch its shared state.
     if router.retry.is_some() {
@@ -1023,7 +1019,6 @@ pub async fn forward(
             attempt_span,
         ),
         guard: Some(guard),
-        permit: Some(permit),
         meter,
         capture: Some(capture),
         end: None,
@@ -1414,9 +1409,9 @@ where
     }
 }
 
-/// Upstream response body: meters usage while forwarding, holds the
-/// model reservation and rate-limit permit until EOF / error / drop,
-/// and finalizes the usage capture exactly once when dropped.
+/// Upstream response body: meters usage while forwarding, holds the model
+/// reservation until EOF / error / drop, and finalizes the usage capture
+/// exactly once when dropped.
 struct MeteredBody<B>
 where
     B: Body<Data = Bytes> + Unpin,
@@ -1424,7 +1419,6 @@ where
 {
     body: IdleBody<B>,
     guard: Option<InFlight>,
-    permit: Option<Permit>,
     meter: Meter,
     capture: Option<UsageCapture>,
     /// Set when the upstream body ended (EOF or error).
@@ -1442,7 +1436,6 @@ where
     B::Error: Into<BoxError>,
 {
     fn release(&mut self) -> Option<InFlight> {
-        self.permit.take();
         self.guard.take()
     }
 
@@ -1689,7 +1682,6 @@ mod tests {
                 tracing::Span::none(),
             ),
             guard: None,
-            permit: None,
             meter: Meter::Off,
             capture: Some(capture),
             end: None,

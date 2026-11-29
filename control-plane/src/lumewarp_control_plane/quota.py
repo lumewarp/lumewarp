@@ -73,7 +73,6 @@ class Policy:
     allowed_models: tuple[str, ...]
     rpm_limit: int | None = None
     tpm_limit: int | None = None
-    max_parallel: int | None = None
     budget_nano_usd: int | None = None
     mcp_access: ModelAccess = ModelAccess.INHERIT
     mcp_grants: tuple[McpGrant, ...] = ()
@@ -104,14 +103,13 @@ class Effective:
     models: frozenset[str] | None
     rpm_limit: int | None = None
     tpm_limit: int | None = None
-    max_parallel: int | None = None
     budget_nano_usd: int | None = None
     mcp: McpSet = None
     agents: frozenset[str] | None = None
 
 
 PolicyRow = Org | Team | MemberPolicy | ServiceAccount
-# A zone limit row, or a team's member defaults: both carry the three limiter values.
+# A zone limit row, or a team's member defaults: both carry the two limiter values.
 LimitRow = ZoneLimit | ZoneMemberDefaults | None
 
 
@@ -129,7 +127,6 @@ def policy_of(row: PolicyRow, limits: LimitRow = None) -> Policy:
         group_models=tuple(row.granted_models or ()),
         rpm_limit=getattr(limits, "rpm_limit", None),
         tpm_limit=getattr(limits, "tpm_limit", None),
-        max_parallel=getattr(limits, "max_parallel", None),
         budget_nano_usd=getattr(limits, "budget_nano_usd", None),
         mcp_access=row.mcp_access,
         mcp_grants=tuple(
@@ -234,7 +231,6 @@ def effective(parent: Effective | None, policy: Policy) -> Effective:
             models=models,
             rpm_limit=policy.rpm_limit,
             tpm_limit=policy.tpm_limit,
-            max_parallel=policy.max_parallel,
             budget_nano_usd=policy.budget_nano_usd,
             mcp=mcp,
             agents=agents,
@@ -243,7 +239,6 @@ def effective(parent: Effective | None, policy: Policy) -> Effective:
         models=models,
         rpm_limit=_limit(parent.rpm_limit, policy.rpm_limit),
         tpm_limit=_limit(parent.tpm_limit, policy.tpm_limit),
-        max_parallel=_limit(parent.max_parallel, policy.max_parallel),
         budget_nano_usd=_limit(parent.budget_nano_usd, policy.budget_nano_usd),
         mcp=mcp,
         agents=agents,
@@ -268,7 +263,6 @@ def member_defaults(defaults: ZoneMemberDefaults | None) -> Policy:
         allowed_models=(),
         rpm_limit=getattr(defaults, "rpm_limit", None),
         tpm_limit=getattr(defaults, "tpm_limit", None),
-        max_parallel=getattr(defaults, "max_parallel", None),
     )
 
 
@@ -300,10 +294,6 @@ def owner_effective(
             team_effective_policy.tpm_limit,
             resolved.tpm_limit if own.tpm_limit is not None else default.tpm_limit,
         ),
-        max_parallel=_limit(
-            team_effective_policy.max_parallel,
-            resolved.max_parallel if own.max_parallel is not None else default.max_parallel,
-        ),
         budget_nano_usd=resolved.budget_nano_usd,
         # The member defaults carry no MCP or A2A policy: those come from the level only.
         mcp=resolved.mcp,
@@ -333,7 +323,6 @@ def key_effective(
         models=key_models(owner_effective_policy.models, key, granted),
         rpm_limit=_limit(owner_effective_policy.rpm_limit, key.rpm_limit),
         tpm_limit=_limit(owner_effective_policy.tpm_limit, key.tpm_limit),
-        max_parallel=_limit(owner_effective_policy.max_parallel, key.max_parallel),
         budget_nano_usd=owner_effective_policy.budget_nano_usd,
         mcp=owner_effective_policy.mcp,
         agents=owner_effective_policy.agents,

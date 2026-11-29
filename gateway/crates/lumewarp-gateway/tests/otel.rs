@@ -668,7 +668,6 @@ fn catalog(good: SocketAddr, held: SocketAddr, dead: SocketAddr) -> Snapshot {
                     limit: Some(RateLimit {
                         requests_per_minute: 1,
                         tokens_per_minute: 0,
-                        max_parallel_requests: 0,
                     }),
                 }],
             ),

@@ -150,15 +150,13 @@ def rate_limit_scope(prefix: str, scope_id: uuid.UUID | str, limits) -> pb.RateL
     """One limiter scope for a level whose *own* zone limits are set; NULL adds none."""
     rpm = getattr(limits, "rpm_limit", None)
     tpm = getattr(limits, "tpm_limit", None)
-    parallel = getattr(limits, "max_parallel", None)
-    if rpm is None and tpm is None and parallel is None:
+    if rpm is None and tpm is None:
         return None
     return pb.RateLimitScope(
         id=f"{prefix}:{scope_id}",
         limit=pb.RateLimit(
             requests_per_minute=rpm or 0,
             tokens_per_minute=tpm or 0,
-            max_parallel_requests=parallel or 0,
         ),
     )
 
@@ -185,7 +183,7 @@ def budget_scope(
 
 def _owner_scope_limits(
     owner, member_defaults, team_eff, *, service_account: bool
-) -> tuple[int | None, int | None, int | None]:
+) -> tuple[int | None, int | None]:
     """The owner level's limiter values, clamped by the team, one bucket per set value.
 
     A member exception wins over the team's `member_*_default`; a service account has no
@@ -194,20 +192,19 @@ def _owner_scope_limits(
     per-owner bucket for an inherited value would multiply the team's limit per owner).
     """
     if owner is not None:
-        raw = (owner.rpm_limit, owner.tpm_limit, owner.max_parallel)
+        raw = (owner.rpm_limit, owner.tpm_limit)
     else:
-        raw = (None, None, None)
+        raw = (None, None)
     if not service_account:
         eff_defaults = (
             getattr(member_defaults, "rpm_limit", None),
             getattr(member_defaults, "tpm_limit", None),
-            getattr(member_defaults, "max_parallel", None),
         )
         raw = tuple(
             value if value is not None else default
             for value, default in zip(raw, eff_defaults, strict=True)
         )
-    parents = (team_eff.rpm_limit, team_eff.tpm_limit, team_eff.max_parallel)
+    parents = (team_eff.rpm_limit, team_eff.tpm_limit)
     return tuple(
         None if value is None else (value if parent is None else min(value, parent))
         for value, parent in zip(raw, parents, strict=True)
@@ -969,7 +966,6 @@ async def compile_zone(
                         limit=pb.RateLimit(
                             requests_per_minute=limits[0] or 0,
                             tokens_per_minute=limits[1] or 0,
-                            max_parallel_requests=limits[2] or 0,
                         ),
                     )
                 )
@@ -989,7 +985,6 @@ async def compile_zone(
                         limit=pb.RateLimit(
                             requests_per_minute=limits[0] or 0,
                             tokens_per_minute=limits[1] or 0,
-                            max_parallel_requests=limits[2] or 0,
                         ),
                     )
                 )

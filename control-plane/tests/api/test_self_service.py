@@ -67,7 +67,6 @@ async def test_me_reports_effective_models_limits_and_budget(client, committed) 
         committed,
         allowed_models=[names[2]],
         model_access=ModelAccess.LIST,
-        max_parallel=4,
     )
     # A universal team narrowed by the member proves /me never widens the member view.
     universal = await make_team(committed)
@@ -110,7 +109,7 @@ async def test_me_reports_effective_models_limits_and_budget(client, committed) 
     narrow = teams[str(team.id)]
     assert narrow["models"] == [names[0]]
     assert narrow["all_models"] is False
-    assert narrow["limits"] == {"rpm_limit": 10, "tpm_limit": 5000, "max_parallel": None}
+    assert narrow["limits"] == {"rpm_limit": 10, "tpm_limit": 5000}
     assert narrow["key_limits"] == {
         "max_keys_per_member": None,
         "max_member_key_lifetime_seconds": None,
@@ -130,7 +129,7 @@ async def test_me_reports_effective_models_limits_and_budget(client, committed) 
 
     sibling = teams[str(other.id)]
     assert sibling["models"] == [names[2]]
-    assert sibling["limits"] == {"rpm_limit": None, "tpm_limit": None, "max_parallel": 4}
+    assert sibling["limits"] == {"rpm_limit": None, "tpm_limit": None}
     assert sibling["budget"]["remaining_nano_usd"] is None
 
     narrowed_all = teams[str(universal.id)]

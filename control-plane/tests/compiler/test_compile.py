@@ -1,10 +1,12 @@
 import uuid
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 
 from lumewarp_control_plane._proto.lumewarp.config.v1 import snapshot_pb2 as pb
 from lumewarp_control_plane.compiler import CompileError, compile_zone, narrow
+from lumewarp_control_plane.compiler.compile import _owner_scope_limits
 from lumewarp_control_plane.models import (
     KeyLifecycle,
     ModelAccess,
@@ -12,6 +14,7 @@ from lumewarp_control_plane.models import (
     UsageTotal,
     member_scope_id,
 )
+from lumewarp_control_plane.quota import Effective
 from tests import factories
 from tests.compiler.helpers import OCT, SCOPE, add_key, add_router, seed_scope
 
@@ -89,12 +92,12 @@ def test_narrow_unit() -> None:
 async def test_rate_limit_scopes_for_user_and_service_account(factory) -> None:
     await seed_scope(factory)
     async with factory() as s, s.begin():
-        team = await factories.make_team(s, rpm_limit=600, tpm_limit=10_000, max_parallel=4)
+        team = await factories.make_team(s, rpm_limit=600, tpm_limit=10_000)
         alice = await factories.make_user(s)
         await factories.make_member(s, team, alice, rpm_limit=60)
         bob = await factories.make_user(s)
         await factories.make_member(s, team, bob)
-        sa = await factories.make_service_account(s, team, max_parallel=2)
+        sa = await factories.make_service_account(s, team, rpm_limit=30)
         sa_plain = await factories.make_service_account(s, team)
         k_alice = await add_key(s, team, alice, name="alice")
         k_alice2 = await add_key(s, team, alice, name="alice2")
@@ -108,7 +111,7 @@ async def test_rate_limit_scopes_for_user_and_service_account(factory) -> None:
 
     team_scope = (
         f"team:{team.id}",
-        pb.RateLimit(requests_per_minute=600, tokens_per_minute=10_000, max_parallel_requests=4),
+        pb.RateLimit(requests_per_minute=600, tokens_per_minute=10_000),
     )
     alice_scope = (
         f"member:{member_scope_id(team.id, alice.id)}",
@@ -119,9 +122,18 @@ async def test_rate_limit_scopes_for_user_and_service_account(factory) -> None:
     assert scopes(k_alice2) == scopes(k_alice)
     # No owner limit -> only the team scope; the scope id is never keyed by key.
     assert scopes(k_bob) == [team_scope]
-    assert scopes(k_sa) == [team_scope, (f"sa:{sa.id}", pb.RateLimit(max_parallel_requests=2))]
+    assert scopes(k_sa) == [team_scope, (f"sa:{sa.id}", pb.RateLimit(requests_per_minute=30))]
+    # A service account with no rpm/tpm limit adds no scope: the team's scope already
+    # enforces the same effective value. A legacy parallel-only row no longer does.
     assert scopes(k_sa_plain) == [team_scope]
     assert "key:" not in str([scopes(k) for k in (k_alice, k_bob, k_sa)])
+
+
+def test_owner_scope_limits_ignore_a_legacy_parallel_only_row() -> None:
+    """A row that used to set only `max_parallel` produces no member/SA scope."""
+    team_eff = Effective(frozenset(), rpm_limit=100, tpm_limit=10_000)
+    legacy = SimpleNamespace(rpm_limit=None, tpm_limit=None, max_parallel=5)
+    assert _owner_scope_limits(legacy, None, team_eff, service_account=True) == (None, None)
 
 
 async def test_member_scope_id_is_stable_uuid5(factory) -> None:

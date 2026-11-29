@@ -114,3 +114,124 @@ async def test_alerts_upgrade_keeps_existing_usage_events() -> None:
     finally:
         await engine.dispose()
         await drop_database(url)
+
+
+async def test_drop_max_parallel_keeps_other_limits_and_removes_empty_rows() -> None:
+    """0007 drops the column and constraints; rows that only carried it are deleted."""
+    url = await create_database()
+    engine = create_async_engine(url)
+    org, team, empty_team, user, key = (uuid.uuid4() for _ in range(5))
+    try:
+        await migrate.upgrade(engine, "0006")
+        async with engine.begin() as conn:
+            await conn.execute(text("INSERT INTO zones (id, name) VALUES ('mig', 'migration')"))
+            await conn.execute(
+                text("INSERT INTO orgs (id, name) VALUES (:id, 'mig-org')"), {"id": org}
+            )
+            await conn.execute(
+                text("INSERT INTO teams (id, org_id, name) VALUES (:id, :org, 'mig-team')"),
+                {"id": team, "org": org},
+            )
+            await conn.execute(
+                text("INSERT INTO teams (id, org_id, name) VALUES (:id, :org, 'mig-empty')"),
+                {"id": empty_team, "org": org},
+            )
+            await conn.execute(
+                text("INSERT INTO users (id, email) VALUES (:id, 'mig@example.com')"),
+                {"id": user},
+            )
+            await conn.execute(
+                text(
+                    "INSERT INTO zone_limits (id, zone, org_id, max_parallel)"
+                    " VALUES (:id, 'mig', :org, 5)"
+                ),
+                {"id": uuid.uuid4(), "org": org},
+            )
+            await conn.execute(
+                text(
+                    "INSERT INTO zone_limits (id, zone, team_id, rpm_limit, max_parallel)"
+                    " VALUES (:id, 'mig', :team, 10, 3)"
+                ),
+                {"id": uuid.uuid4(), "team": team},
+            )
+            await conn.execute(
+                text(
+                    "INSERT INTO zone_member_defaults (zone, team_id, max_parallel)"
+                    " VALUES ('mig', :team, 9)"
+                ),
+                {"team": team},
+            )
+            await conn.execute(
+                text(
+                    "INSERT INTO zone_member_defaults (zone, team_id, tpm_limit, max_parallel)"
+                    " VALUES ('mig', :team, 100, 4)"
+                ),
+                {"team": empty_team},
+            )
+            await conn.execute(
+                text(
+                    "INSERT INTO api_keys ("
+                    " id, team_id, zone, owner_kind, user_id, name, key_hash,"
+                    " display_prefix, rpm_limit, max_parallel"
+                    ") VALUES (:id, :team, 'mig', 'user', :user, 'legacy', :hash, 'lw-mig', 7, 2)"
+                ),
+                {"id": key, "team": team, "user": user, "hash": b"\x01" * 32},
+            )
+        await migrate.upgrade(engine, "head")
+        async with engine.connect() as conn:
+            columns = set(
+                (
+                    await conn.execute(
+                        text(
+                            "SELECT table_name FROM information_schema.columns"
+                            " WHERE table_schema = current_schema()"
+                            " AND column_name = 'max_parallel'"
+                        )
+                    )
+                ).scalars()
+            )
+            constraints = set(
+                (
+                    await conn.execute(
+                        text(
+                            "SELECT conname FROM pg_constraint WHERE conname IN ("
+                            " 'ck_zone_limits_parallel_positive',"
+                            " 'ck_zone_member_defaults_parallel_positive',"
+                            " 'ck_api_keys_parallel_positive')"
+                        )
+                    )
+                ).scalars()
+            )
+            limits = (
+                await conn.execute(
+                    text(
+                        "SELECT team_id, rpm_limit, tpm_limit, budget_nano_usd"
+                        " FROM zone_limits WHERE zone = 'mig'"
+                    )
+                )
+            ).all()
+            defaults = (
+                await conn.execute(
+                    text(
+                        "SELECT team_id, rpm_limit, tpm_limit"
+                        " FROM zone_member_defaults WHERE zone = 'mig'"
+                    )
+                )
+            ).all()
+            key_row = (
+                await conn.execute(
+                    text("SELECT rpm_limit, name FROM api_keys WHERE id = :id"), {"id": key}
+                )
+            ).one()
+            revision = await conn.scalar(text("SELECT version_num FROM alembic_version"))
+        assert columns == set()
+        assert constraints == set()
+        # The org row carried only max_parallel and is gone; the team row keeps its rpm.
+        assert limits == [(team, 10, None, None)]
+        # The default carrying only max_parallel is gone; the tpm one remains.
+        assert defaults == [(empty_team, None, 100)]
+        assert key_row == (7, "legacy")
+        assert revision == "0007"
+    finally:
+        await engine.dispose()
+        await drop_database(url)

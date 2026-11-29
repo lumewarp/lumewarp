@@ -462,11 +462,9 @@ class BudgetScope(_message.Message):
     def __init__(self, id: _Optional[str] = ..., remaining_nano_usd: _Optional[int] = ..., window_end_unix_ms: _Optional[int] = ...) -> None: ...
 
 class RateLimit(_message.Message):
-    __slots__ = ("requests_per_minute", "tokens_per_minute", "max_parallel_requests")
+    __slots__ = ("requests_per_minute", "tokens_per_minute")
     REQUESTS_PER_MINUTE_FIELD_NUMBER: _ClassVar[int]
     TOKENS_PER_MINUTE_FIELD_NUMBER: _ClassVar[int]
-    MAX_PARALLEL_REQUESTS_FIELD_NUMBER: _ClassVar[int]
     requests_per_minute: int
     tokens_per_minute: int
-    max_parallel_requests: int
-    def __init__(self, requests_per_minute: _Optional[int] = ..., tokens_per_minute: _Optional[int] = ..., max_parallel_requests: _Optional[int] = ...) -> None: ...
+    def __init__(self, requests_per_minute: _Optional[int] = ..., tokens_per_minute: _Optional[int] = ...) -> None: ...

@@ -216,11 +216,10 @@ async def make_alias(session: AsyncSession, name: str, target: Model | Router) -
     return alias
 
 
-LIMIT_FIELDS = ("rpm_limit", "tpm_limit", "max_parallel", "budget_nano_usd")
+LIMIT_FIELDS = ("rpm_limit", "tpm_limit", "budget_nano_usd")
 MEMBER_DEFAULT_FIELDS = (
     "member_rpm_default",
     "member_tpm_default",
-    "member_max_parallel_default",
 )
 
 
@@ -291,7 +290,6 @@ async def make_team(
                 team_id=team.id,
                 rpm_limit=defaults.get("member_rpm_default"),
                 tpm_limit=defaults.get("member_tpm_default"),
-                max_parallel=defaults.get("member_max_parallel_default"),
             )
         )
         await session.flush()

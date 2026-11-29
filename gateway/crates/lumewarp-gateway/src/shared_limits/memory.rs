@@ -1,9 +1,8 @@
 //! In-memory store for unit tests.
 //!
-//! It mirrors the Redis script's semantics (per-minute per-gateway counts,
-//! gateway counts, in-flight fields that go stale) without a server, and
-//! shares state through a [`MemoryHub`] so several stores can act as several
-//! gateways.
+//! It mirrors the Redis script's semantics (per-minute per-gateway counts and
+//! gateway counts) without a server, and shares state through a [`MemoryHub`]
+//! so several stores can act as several gateways.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -17,8 +16,6 @@ use crate::{
 
 use super::{Error, Store};
 
-const STALE_IN_FLIGHT_MS: u64 = 3_000;
-
 #[derive(Clone, Default)]
 pub struct MemoryHub {
     state: Arc<Mutex<State>>,
@@ -28,12 +25,8 @@ pub struct MemoryHub {
 struct State {
     /// `(namespace, scope, dimension, minute)` -> gateway -> count.
     counts: HashMap<(String, String, &'static str, u64), HashMap<String, i64>>,
-    /// `(namespace, scope)` -> gateway -> `(in_flight, unix-ish ms)`.
-    in_flight: HashMap<(String, String), HashMap<String, (u32, u64)>>,
     /// `(namespace, window end, scope)` -> lineage -> value.
     budgets: HashMap<(String, i64, String), HashMap<String, String>>,
-    /// The test clock; only in-flight freshness depends on it.
-    now_ms: u64,
     failing: bool,
 }
 
@@ -44,12 +37,6 @@ impl MemoryHub {
             namespace: namespace.to_owned(),
             gateway: gateway.to_owned(),
         }
-    }
-
-    /// Moves the test clock; use it to age in-flight entries past 3 s.
-    pub fn advance(&self, ms: u64) {
-        let mut state = self.state.lock().unwrap();
-        state.now_ms = state.now_ms.saturating_add(ms);
     }
 
     /// Makes the next syncs fail without touching the state, so the retry
@@ -115,7 +102,6 @@ impl MemoryStore {
         if batch.is_empty() {
             return Ok(Vec::new());
         }
-        let now = state.now_ms;
         for counts in batch {
             let scope = counts.id.to_string();
             if counts.write {
@@ -137,11 +123,6 @@ impl MemoryStore {
                         );
                 }
             }
-            state
-                .in_flight
-                .entry((self.namespace.clone(), scope))
-                .or_default()
-                .insert(self.gateway.clone(), (counts.in_flight, now));
         }
         let views = batch
             .iter()
@@ -187,22 +168,6 @@ impl MemoryStore {
         let (rpm_prev, rpm_cur, rpm_gateways) = totals("r");
         let (tpm_prev, tpm_cur, tpm_gateways) = totals("t");
 
-        let mut in_flight = 0u32;
-        let mut in_flight_gateways = 0u32;
-        if let Some(per) = state
-            .in_flight
-            .get(&(self.namespace.clone(), scope.clone()))
-        {
-            for (gateway, (count, stamped)) in per {
-                if state.now_ms.saturating_sub(*stamped) > STALE_IN_FLIGHT_MS {
-                    continue;
-                }
-                if gateway != &self.gateway {
-                    in_flight = in_flight.saturating_add(*count);
-                }
-                in_flight_gateways += 1;
-            }
-        }
         ScopeView {
             id: counts.id.clone(),
             minute: counts.minute,
@@ -212,8 +177,6 @@ impl MemoryStore {
             tpm_cur,
             rpm_gateways,
             tpm_gateways,
-            in_flight,
-            in_flight_gateways,
         }
     }
 }

@@ -63,7 +63,7 @@ from lumewarp_control_plane.windows import month_window
 router = APIRouter(tags=["zones"])
 
 _OWNER_FIELDS = ("org_id", "team_id", "user_id", "service_account_id")
-_LIMIT_FIELDS = ("rpm_limit", "tpm_limit", "max_parallel", "budget_nano_usd")
+_LIMIT_FIELDS = ("rpm_limit", "tpm_limit", "budget_nano_usd")
 
 
 async def zone_or_404(session: AsyncSession, zone: str) -> Zone:
@@ -78,7 +78,6 @@ def limits_out(row: ZoneLimit | None) -> ZoneLimitsOut:
     return ZoneLimitsOut(
         rpm_limit=getattr(row, "rpm_limit", None),
         tpm_limit=getattr(row, "tpm_limit", None),
-        max_parallel=getattr(row, "max_parallel", None),
         budget_nano_usd=getattr(row, "budget_nano_usd", None),
     )
 
@@ -87,7 +86,6 @@ def member_defaults_out(row: ZoneMemberDefaults | None) -> ZoneMemberDefaultsOut
     return ZoneMemberDefaultsOut(
         rpm_limit=getattr(row, "rpm_limit", None),
         tpm_limit=getattr(row, "tpm_limit", None),
-        max_parallel=getattr(row, "max_parallel", None),
     )
 
 
@@ -196,7 +194,6 @@ def apply_default_zone_limits(
     if current is not None:
         out.rpm_limit = current.rpm_limit
         out.tpm_limit = current.tpm_limit
-        out.max_parallel = current.max_parallel
         out.budget_nano_usd = current.budget_nano_usd
     out.limits_by_zone = by_zone
     if member_defaults is not None and isinstance(out, TeamOut):
@@ -205,7 +202,6 @@ def apply_default_zone_limits(
         if defaults is not None:
             out.member_rpm_default = defaults.rpm_limit
             out.member_tpm_default = defaults.tpm_limit
-            out.member_max_parallel_default = defaults.max_parallel
 
 
 def _proposed(base: Policy, body: ZoneLimitSet) -> Policy:
@@ -213,7 +209,6 @@ def _proposed(base: Policy, body: ZoneLimitSet) -> Policy:
         base,
         rpm_limit=body.rpm_limit,
         tpm_limit=body.tpm_limit,
-        max_parallel=body.max_parallel,
         budget_nano_usd=body.budget_nano_usd,
     )
 
@@ -240,7 +235,6 @@ async def _save_limits(
         session.add(row)
     row.rpm_limit = body.rpm_limit
     row.tpm_limit = body.tpm_limit
-    row.max_parallel = body.max_parallel
     row.budget_nano_usd = body.budget_nano_usd
     await session.flush()
     return row
@@ -390,16 +384,14 @@ async def put_zone_member_defaults(
             (),
             rpm_limit=getattr(current, "rpm_limit", None),
             tpm_limit=getattr(current, "tpm_limit", None),
-            max_parallel=getattr(current, "max_parallel", None),
         )
         proposed = replace(
             base,
             rpm_limit=body.rpm_limit,
             tpm_limit=body.tpm_limit,
-            max_parallel=body.max_parallel,
         )
         check_narrowing(parent, proposed, check_models=False, base=base)
-        if body.rpm_limit is None and body.tpm_limit is None and body.max_parallel is None:
+        if body.rpm_limit is None and body.tpm_limit is None:
             if current is not None:
                 await session.delete(current)
             row = None
@@ -411,7 +403,6 @@ async def put_zone_member_defaults(
                 row = current
             row.rpm_limit = body.rpm_limit
             row.tpm_limit = body.tpm_limit
-            row.max_parallel = body.max_parallel
             await session.flush()
         audit.record(
             session,

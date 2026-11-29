@@ -5,8 +5,7 @@
 //! the current and the previous minute, the previous one weighted by how much
 //! of the current minute is left. rpm admits while `estimate + 1 <= rpm`; tpm
 //! is retrospective (`charge_tokens` after usage is known) and rejects while
-//! `estimate >= tpm`. max_parallel is an in-flight gauge whose `Permit` holds
-//! a slot until the response body ends, errors or is dropped.
+//! `estimate >= tpm`.
 //!
 //! Every count is split into own (this process, exact) and others (the other
 //! gateways, from the last sync). `pending_sync` hands a store the dirty
@@ -17,7 +16,7 @@
 //! is unreachable. `apply_sync` also divides the remaining headroom into a
 //! fair share per gateway, so N gateways do not each admit the whole limit
 //! between two syncs; a view the store stops refreshing expires after the
-//! previous minute and the shares go back to unlimited.
+//! previous minute and the share goes back to unlimited.
 //!
 //! State lives in `Runtime` for the life of the process and is keyed by scope
 //! id, so snapshot swaps keep it; limits are read from the caller's compiled
@@ -30,7 +29,7 @@
 
 use std::{
     sync::{
-        atomic::{AtomicI64, AtomicU32, AtomicUsize, Ordering},
+        atomic::{AtomicUsize, Ordering},
         Arc, Mutex,
     },
     time::Duration,
@@ -39,6 +38,9 @@ use std::{
 use lumewarp_proto::config::v1::RateLimit;
 
 use crate::auth::Caller;
+
+#[cfg(test)]
+use std::sync::atomic::AtomicI64;
 
 /// Cheap clocks for the request path: one atomic load instead of a clock
 /// read. A background thread refreshes them every `TICK`, so values are at
@@ -155,7 +157,6 @@ struct Counters {
     /// headroom without waiting for the next request to arrive.
     rpm_limit: u32,
     tpm_limit: u64,
-    parallel_limit: u32,
     /// Requests this process may still admit before the next sync. Not an
     /// atomic: every admit already holds this scope's lock.
     share_rpm: i64,
@@ -177,19 +178,16 @@ impl Default for Counters {
             gateways: 0,
             rpm_limit: 0,
             tpm_limit: 0,
-            parallel_limit: 0,
             share_rpm: UNLIMITED,
         }
     }
 }
 
 impl Counters {
-    /// Advances the windows. Returns true when the last applied view is now
-    /// older than the previous minute: its counts and the fair share derived
-    /// from them no longer describe the other gateways, so the caller must
-    /// fall back to local limiting. The `Counters` half is reset here;
-    /// `ScopeState::roll` resets the atomics.
-    fn roll(&mut self, minute: u64) -> bool {
+    /// Advances the windows. A view older than the previous minute no longer
+    /// describes the other gateways: its counts and the fair share derived
+    /// from them are dropped, so the scope falls back to local limiting.
+    fn roll(&mut self, minute: u64) {
         if minute > self.minute {
             let consecutive = self.minute + 1 == minute;
             self.rpm.advance(consecutive);
@@ -204,9 +202,7 @@ impl Counters {
             self.others_tpm = Sliding::default();
             self.share_rpm = UNLIMITED;
             self.gateways = 0;
-            return true;
         }
-        false
     }
 
     /// Local-only mode: nothing another gateway reported is trusted.
@@ -249,10 +245,9 @@ impl Counters {
         )
     }
 
-    /// Stores the others' half of a sync and returns the new parallel share.
-    /// The caller has already rolled the counters and rejected views older
-    /// than the previous minute.
-    fn apply(&mut self, view: &ScopeView, elapsed_ms: u64, own_parallel: u32) -> i64 {
+    /// Stores the others' half of a sync. The caller has already rolled the
+    /// counters and rejected views older than the previous minute.
+    fn apply(&mut self, view: &ScopeView, elapsed_ms: u64) {
         self.view_minute = view.minute;
         if view.minute == self.minute {
             self.others_rpm = Sliding {
@@ -283,17 +278,7 @@ impl Counters {
             u64::from(self.rpm_limit),
             view.rpm_gateways,
         );
-        self.gateways = view
-            .rpm_gateways
-            .max(view.tpm_gateways)
-            .max(view.in_flight_gateways);
-        let in_flight = u64::from(own_parallel) + u64::from(view.in_flight);
-        let headroom = u64::from(self.parallel_limit).saturating_sub(in_flight);
-        if self.parallel_limit == 0 || view.in_flight_gateways <= 1 {
-            UNLIMITED
-        } else {
-            uniform_share(headroom, view.in_flight_gateways)
-        }
+        self.gateways = view.rpm_gateways.max(view.tpm_gateways);
     }
 
     /// Some(true) when a finite share slot is now held, Some(false) when no
@@ -308,10 +293,6 @@ impl Counters {
         self.share_rpm -= 1;
         Some(true)
     }
-}
-
-fn uniform_share(headroom: u64, gateways: u32) -> i64 {
-    i64::try_from(u128::from(headroom).div_ceil(u128::from(gateways))).unwrap_or(UNLIMITED)
 }
 
 /// Sliding-window estimate in whole counts: the previous minute is weighted
@@ -376,93 +357,12 @@ fn ms_until_below(prev: u128, cur: u128, limit: u128, elapsed_ms: u128) -> Optio
     Some((f_min * 60).saturating_sub(elapsed_ms))
 }
 
+#[derive(Default)]
 struct ScopeState {
     counters: Mutex<Counters>,
-    /// In-flight requests served by this process.
-    parallel: AtomicU32,
-    /// In-flight requests at the other gateways, from the last sync.
-    others_parallel: AtomicU32,
-    /// In-flight slots this process may still take before the next sync.
-    share_parallel: AtomicI64,
-}
-
-impl Default for ScopeState {
-    fn default() -> Self {
-        Self {
-            counters: Mutex::default(),
-            parallel: AtomicU32::default(),
-            others_parallel: AtomicU32::default(),
-            share_parallel: AtomicI64::new(UNLIMITED),
-        }
-    }
 }
 
 impl ScopeState {
-    /// Rolls the counters and, when the last view has gone stale, drops the
-    /// parallel half of it too, so a scope the store stopped reporting falls
-    /// back to local limiting instead of freezing at its old share.
-    fn roll(&self, counters: &mut Counters, minute: u64) {
-        if counters.roll(minute) {
-            self.others_parallel.store(0, Ordering::Relaxed);
-            self.share_parallel.store(UNLIMITED, Ordering::Relaxed);
-        }
-    }
-
-    fn take_parallel(&self, max: u32) -> bool {
-        loop {
-            let others = self.others_parallel.load(Ordering::Relaxed);
-            let own = self.parallel.load(Ordering::Relaxed);
-            if own.saturating_add(others) >= max {
-                return false;
-            }
-            // Both halves are re-read on a lost race, so a sync that lands
-            // between two attempts is respected.
-            if self
-                .parallel
-                .compare_exchange_weak(own, own + 1, Ordering::AcqRel, Ordering::Relaxed)
-                .is_ok()
-            {
-                return true;
-            }
-        }
-    }
-
-    fn try_take_parallel_share(&self) -> Option<bool> {
-        let mut left = self.share_parallel.load(Ordering::Relaxed);
-        loop {
-            if left == UNLIMITED {
-                return Some(false);
-            }
-            if left <= 0 {
-                return None;
-            }
-            match self.share_parallel.compare_exchange_weak(
-                left,
-                left - 1,
-                Ordering::AcqRel,
-                Ordering::Relaxed,
-            ) {
-                Ok(_) => return Some(true),
-                Err(actual) => left = actual,
-            }
-        }
-    }
-
-    fn release_parallel_share(&self) {
-        let mut left = self.share_parallel.load(Ordering::Relaxed);
-        loop {
-            match self.share_parallel.compare_exchange_weak(
-                left,
-                left.saturating_add(1),
-                Ordering::Relaxed,
-                Ordering::Relaxed,
-            ) {
-                Ok(_) => return,
-                Err(actual) => left = actual,
-            }
-        }
-    }
-
     /// Gives back one rpm count taken for a request that is rolled back. The
     /// count may have moved to the previous window if the minute rolled in
     /// between; the next sync rewrites the absolute counts of both windows.
@@ -470,7 +370,7 @@ impl ScopeState {
     /// there is nothing to correct.
     fn refund_rpm(&self, now_minute: u64, taken_minute: u64, share: bool) {
         let mut counters = self.counters.lock().unwrap();
-        self.roll(&mut counters, now_minute);
+        counters.roll(now_minute);
         let changed = if taken_minute == counters.minute {
             counters.rpm.cur = counters.rpm.cur.saturating_sub(1);
             true
@@ -488,14 +388,11 @@ impl ScopeState {
         }
     }
 
-    /// Nothing here is worth keeping: no live permit, no dirty counters, no
-    /// count in the current or previous window.
+    /// Nothing here is worth keeping: no dirty counters and no count in the
+    /// current or previous window.
     fn idle(&self, minute: u64) -> bool {
-        if self.parallel.load(Ordering::Relaxed) != 0 {
-            return false;
-        }
         let mut counters = self.counters.lock().unwrap();
-        self.roll(&mut counters, minute);
+        counters.roll(minute);
         if counters.dirty() {
             return false;
         }
@@ -510,8 +407,8 @@ impl ScopeState {
     }
 }
 
-/// One scope's absolute own counts and in-flight count for the shared store.
-/// The store overwrites its own field with the counts, so resending a batch
+/// One scope's absolute own counts for the shared store. The store overwrites
+/// its own field with the counts, so resending a batch
 /// (or a sync whose reply was lost) can never double-count. `write` says the
 /// counters changed since the last successful sync; read-only entries exist
 /// only to refresh the view of the others' half. `refresh_ttl` asks the
@@ -530,7 +427,6 @@ pub struct ScopeCounts {
     /// writing the other one; its local counts are always zero there.
     pub rpm: bool,
     pub tpm: bool,
-    pub in_flight: u32,
     pub write: bool,
     pub refresh_ttl: bool,
     /// The dirty generation captured with the counts; `mark_synced` uses it
@@ -539,14 +435,8 @@ pub struct ScopeCounts {
 }
 
 /// One scope's view from the shared store: the other gateways' counts for
-/// `minute` and `minute - 1`, how many gateways were active in each
-/// dimension, and their in-flight requests.
-///
-/// `in_flight_gateways` counts every gateway with a fresh in-flight entry
-/// for the scope, including this one and including gateways whose value is
-/// zero: every gateway writes its entry for every active scope on every
-/// sync, so `n` is the number of live gateways that know the scope. The
-/// limiter divides the parallel headroom by it.
+/// `minute` and `minute - 1` and how many gateways were active in each
+/// dimension.
 #[cfg_attr(not(test), allow(dead_code))] // The Redis sync task is the first user.
 #[derive(Debug, Clone)]
 pub struct ScopeView {
@@ -558,8 +448,6 @@ pub struct ScopeView {
     pub tpm_cur: u64,
     pub rpm_gateways: u32,
     pub tpm_gateways: u32,
-    pub in_flight: u32,
-    pub in_flight_gateways: u32,
 }
 
 /// Wall-clock source for the windows. Tests replace it so no test has to
@@ -587,26 +475,23 @@ pub struct Registry {
     inserts: AtomicUsize,
 }
 
-/// One scope's share of an admitted request.
-struct Taken {
-    state: Arc<ScopeState>,
-    /// The minute the rpm count was taken in.
-    minute: u64,
-    rpm: bool,
-    rpm_share: bool,
-    parallel: bool,
-    parallel_share: bool,
-}
-
-/// Held for the lifetime of a request (until its response body ends or is
-/// dropped); releases parallel-request slots on drop.
-pub struct Permit {
-    // Keys have at most org/team/member/key scopes; more spill to the heap.
+/// The rpm counts one request took, refundable while the request is still
+/// being admitted. Keys have at most org/team/member/key scopes; more spill
+/// to the heap.
+struct Charges {
     inline: [Option<Taken>; 4],
     overflow: Vec<Taken>,
 }
 
-impl Permit {
+struct Taken {
+    state: Arc<ScopeState>,
+    /// The minute the rpm count was taken in.
+    minute: u64,
+    /// A fair-share slot was taken with it.
+    share: bool,
+}
+
+impl Charges {
     fn empty() -> Self {
         Self {
             inline: [None, None, None, None],
@@ -621,29 +506,12 @@ impl Permit {
         }
     }
 
-    /// Gives back the rpm counts and shares this request took; dropping the
-    /// permit on return releases the parallel slots and their shares.
-    fn rollback(self, registry: &Registry) {
+    /// Gives back every rpm count this request took, for a rejection on a
+    /// later scope.
+    fn rollback(&self, registry: &Registry) {
         let minute = registry.minute_now();
         for taken in self.inline.iter().flatten().chain(&self.overflow) {
-            if taken.rpm {
-                taken
-                    .state
-                    .refund_rpm(minute, taken.minute, taken.rpm_share);
-            }
-        }
-    }
-}
-
-impl Drop for Permit {
-    fn drop(&mut self) {
-        for taken in self.inline.iter().flatten().chain(&self.overflow) {
-            if taken.parallel {
-                taken.state.parallel.fetch_sub(1, Ordering::AcqRel);
-            }
-            if taken.parallel_share {
-                taken.state.release_parallel_share();
-            }
+            taken.state.refund_rpm(minute, taken.minute, taken.share);
         }
     }
 }
@@ -709,30 +577,29 @@ impl Registry {
         state
     }
 
-    /// Checks and takes rpm, max_parallel and the tpm estimate for every scope
-    /// of the caller's key, all or nothing. Anonymous callers and keys without
-    /// scopes are never limited (and allocate nothing).
-    pub fn admit(&self, caller: &Caller) -> Result<Permit, RateLimited> {
-        let mut permit = Permit::empty();
+    /// Checks and takes rpm and the tpm estimate for every scope of the
+    /// caller's key, all or nothing. Anonymous callers and keys without scopes
+    /// are never limited (and allocate nothing).
+    pub fn admit(&self, caller: &Caller) -> Result<(), RateLimited> {
+        let mut charges = Charges::empty();
         let Caller::Key(key) = caller else {
-            return Ok(permit);
+            return Ok(());
         };
         if key.scopes.is_empty() {
-            return Ok(permit);
+            return Ok(());
         }
         let (mut minute, mut elapsed) = self.now();
         for (id, limit) in &key.scopes {
             let RateLimit {
                 requests_per_minute: rpm,
                 tokens_per_minute: tpm,
-                max_parallel_requests: max_parallel,
             } = *limit;
-            if rpm == 0 && tpm == 0 && max_parallel == 0 {
+            if rpm == 0 && tpm == 0 {
                 continue;
             }
             let state = self.state(id);
             let mut counters = state.counters.lock().unwrap();
-            state.roll(&mut counters, minute);
+            counters.roll(minute);
             // Another request may have rolled this scope to a newer minute
             // while we waited for the lock. The captured elapsed would then
             // weight the wrong window (up to a whole minute of counts at
@@ -743,82 +610,48 @@ impl Registry {
             }
             counters.rpm_limit = rpm;
             counters.tpm_limit = tpm;
-            counters.parallel_limit = max_parallel;
             if tpm != 0 {
                 let (prev, cur) = counters.tpm_totals();
                 if estimate(prev, cur, elapsed) >= u128::from(tpm) {
                     drop(counters);
-                    permit.rollback(self);
+                    charges.rollback(self);
                     return Err(RateLimited {
                         scope: scope_label(id),
                         retry_after_secs: retry_after_secs(prev, cur, tpm, elapsed),
                     });
                 }
             }
-            let mut rpm_taken = false;
-            let mut rpm_share = false;
             if rpm != 0 {
                 let (prev, cur) = counters.rpm_totals();
                 if estimate(prev, cur, elapsed) + 1 > u128::from(rpm) {
                     drop(counters);
-                    permit.rollback(self);
+                    charges.rollback(self);
                     return Err(RateLimited {
                         scope: scope_label(id),
                         retry_after_secs: retry_after_secs(prev, cur, u64::from(rpm), elapsed),
                     });
                 }
-                match counters.take_rpm_share() {
-                    Some(share) => rpm_share = share,
-                    None => {
-                        drop(counters);
-                        permit.rollback(self);
-                        // The share is redivided at the next sync.
-                        return Err(RateLimited {
-                            scope: scope_label(id),
-                            retry_after_secs: 1,
-                        });
-                    }
-                }
-                counters.rpm.cur = counters.rpm.cur.saturating_add(1);
-                counters.touch();
-                rpm_taken = true;
-            }
-            let taken_minute = counters.minute;
-            drop(counters);
-            let mut taken = Taken {
-                state,
-                minute: taken_minute,
-                rpm: rpm_taken,
-                rpm_share,
-                parallel: false,
-                parallel_share: false,
-            };
-            if max_parallel != 0 {
-                if !taken.state.take_parallel(max_parallel) {
-                    permit.push(taken);
-                    permit.rollback(self);
-                    // Unknown when a slot frees up; ask the client to retry.
+                let Some(share) = counters.take_rpm_share() else {
+                    drop(counters);
+                    charges.rollback(self);
+                    // The share is redivided at the next sync.
                     return Err(RateLimited {
                         scope: scope_label(id),
                         retry_after_secs: 1,
                     });
-                }
-                taken.parallel = true;
-                match taken.state.try_take_parallel_share() {
-                    Some(share) => taken.parallel_share = share,
-                    None => {
-                        permit.push(taken);
-                        permit.rollback(self);
-                        return Err(RateLimited {
-                            scope: scope_label(id),
-                            retry_after_secs: 1,
-                        });
-                    }
-                }
+                };
+                counters.rpm.cur = counters.rpm.cur.saturating_add(1);
+                counters.touch();
+                let minute = counters.minute;
+                drop(counters);
+                charges.push(Taken {
+                    state,
+                    minute,
+                    share,
+                });
             }
-            permit.push(taken);
         }
-        Ok(permit)
+        Ok(())
     }
 
     /// Debits the tpm window of every scope of the caller's key that has a
@@ -834,7 +667,7 @@ impl Registry {
             }
             let state = self.state(id);
             let mut counters = state.counters.lock().unwrap();
-            state.roll(&mut counters, minute);
+            counters.roll(minute);
             if counters.minute > minute {
                 minute = counters.minute;
             }
@@ -848,11 +681,10 @@ impl Registry {
     /// only, and reports whether it was allowed.
     ///
     /// The MCP proxy calls this for `tools/call` (D20 amended D16): an MCP call
-    /// is not billed, takes no parallel slot and consumes no tokens, but it
-    /// counts as a request against the scopes the key already has, so a team's
-    /// RPM limit covers tool calls too. A2A is not limited. Either every scope
-    /// accepts the request or none is charged. Nothing is held afterwards (an
-    /// MCP call may run long and never holds a parallel slot).
+    /// is not billed and consumes no tokens, but it counts as a request
+    /// against the scopes the key already has, so a team's RPM limit covers
+    /// tool calls too. A2A is not limited. Either every scope accepts the
+    /// request or none is charged.
     pub fn charge_request(&self, caller: &Caller) -> Result<(), RateLimited> {
         let Caller::Key(key) = caller else {
             return Ok(());
@@ -861,7 +693,7 @@ impl Registry {
             return Ok(());
         }
         let (mut minute, mut elapsed) = self.now();
-        let mut charged = Permit::empty();
+        let mut charges = Charges::empty();
         for (id, limit) in &key.scopes {
             let rpm = limit.requests_per_minute;
             if rpm == 0 {
@@ -869,7 +701,7 @@ impl Registry {
             }
             let state = self.state(id);
             let mut counters = state.counters.lock().unwrap();
-            state.roll(&mut counters, minute);
+            counters.roll(minute);
             if counters.minute > minute {
                 minute = counters.minute;
                 elapsed = 0;
@@ -878,7 +710,7 @@ impl Registry {
             let (prev, cur) = counters.rpm_totals();
             if estimate(prev, cur, elapsed) + 1 > u128::from(rpm) {
                 drop(counters);
-                charged.rollback(self);
+                charges.rollback(self);
                 return Err(RateLimited {
                     scope: scope_label(id),
                     retry_after_secs: retry_after_secs(prev, cur, u64::from(rpm), elapsed),
@@ -886,7 +718,7 @@ impl Registry {
             }
             let Some(share) = counters.take_rpm_share() else {
                 drop(counters);
-                charged.rollback(self);
+                charges.rollback(self);
                 return Err(RateLimited {
                     scope: scope_label(id),
                     retry_after_secs: 1,
@@ -894,27 +726,23 @@ impl Registry {
             };
             counters.rpm.cur = counters.rpm.cur.saturating_add(1);
             counters.touch();
-            let taken_minute = counters.minute;
+            let minute = counters.minute;
             drop(counters);
-            charged.push(Taken {
+            charges.push(Taken {
                 state,
-                minute: taken_minute,
-                rpm: true,
-                rpm_share: share,
-                parallel: false,
-                parallel_share: false,
+                minute,
+                share,
             });
         }
         Ok(())
     }
 
     /// The scopes this sync must touch: counters that changed since the last
-    /// successful sync (written as absolute counts), scopes with a live
-    /// in-flight gauge, and read-only entries for scopes whose view of the
-    /// others' half or finite share still needs refreshing.
+    /// successful sync (written as absolute counts) and read-only entries for
+    /// scopes whose view of the others' half or finite share still needs
+    /// refreshing.
     ///
-    /// Dirty, in-flight, finite-share and multi-gateway scopes are read every
-    /// interval. A clean scope with only local counts, no share and one
+    /// Dirty, finite-share and multi-gateway scopes are read every interval. A clean scope with only local counts, no share and one
     /// gateway is read every fifth interval: fewer reads keep a large number
     /// of recently used keys from loading Redis, at the cost of noticing a
     /// joining gateway within five intervals instead of one.
@@ -938,11 +766,10 @@ impl Registry {
         let mut batch = Vec::new();
         for (id, state) in self.scopes.pin().iter() {
             let mut counters = state.counters.lock().unwrap();
-            state.roll(&mut counters, minute);
-            if counters.rpm_limit == 0 && counters.tpm_limit == 0 && counters.parallel_limit == 0 {
+            counters.roll(minute);
+            if counters.rpm_limit == 0 && counters.tpm_limit == 0 {
                 continue;
             }
-            let in_flight = state.parallel.load(Ordering::Relaxed);
             let write = counters.dirty();
             // Own counts keep a clean scope read-only rather than silent: it
             // must still notice the other gateways bound to the same scope.
@@ -951,20 +778,16 @@ impl Registry {
                 || counters.tpm.cur != 0
                 || counters.tpm.prev != 0
                 || counters.share_rpm != UNLIMITED
-                || state.share_parallel.load(Ordering::Relaxed) != UNLIMITED
-                || state.others_parallel.load(Ordering::Relaxed) != 0
                 || counters.others_rpm.cur != 0
                 || counters.others_rpm.prev != 0
                 || counters.others_tpm.cur != 0
                 || counters.others_tpm.prev != 0
                 || counters.gateways > 1;
-            if !write && !view && in_flight == 0 {
+            if !write && !view {
                 continue;
             }
             let read_only = !write
-                && in_flight == 0
                 && counters.share_rpm == UNLIMITED
-                && state.share_parallel.load(Ordering::Relaxed) == UNLIMITED
                 && counters.others_rpm.cur == 0
                 && counters.others_rpm.prev == 0
                 && counters.others_tpm.cur == 0
@@ -987,7 +810,6 @@ impl Registry {
                 tpm_cur: counters.tpm.cur,
                 rpm: counters.rpm_limit != 0,
                 tpm: counters.tpm_limit != 0,
-                in_flight,
                 write,
                 refresh_ttl,
                 generation: counters.write_gen,
@@ -1036,21 +858,12 @@ impl Registry {
             let Some(state) = self.scopes.pin().get(&*view.id).cloned() else {
                 continue;
             };
-            let own_parallel = state.parallel.load(Ordering::Relaxed);
-            let share_parallel = {
-                let mut counters = state.counters.lock().unwrap();
-                state.roll(&mut counters, minute);
-                // An admit may have rolled this scope past the minute we read
-                // the clock in; the old elapsed would weight the wrong window.
-                let elapsed = if counters.minute > minute { 0 } else { elapsed };
-                counters.apply(view, elapsed, own_parallel)
-            };
-            state
-                .others_parallel
-                .store(view.in_flight, Ordering::Relaxed);
-            state
-                .share_parallel
-                .store(share_parallel, Ordering::Relaxed);
+            let mut counters = state.counters.lock().unwrap();
+            counters.roll(minute);
+            // An admit may have rolled this scope past the minute we read
+            // the clock in; the old elapsed would weight the wrong window.
+            let elapsed = if counters.minute > minute { 0 } else { elapsed };
+            counters.apply(view, elapsed);
         }
     }
 
@@ -1063,24 +876,20 @@ impl Registry {
         let minute = self.minute_now();
         for (_, state) in self.scopes.pin().iter() {
             let mut counters = state.counters.lock().unwrap();
-            state.roll(&mut counters, minute);
+            counters.roll(minute);
             counters.enter_fallback();
-            state.others_parallel.store(0, Ordering::Relaxed);
-            state.share_parallel.store(UNLIMITED, Ordering::Relaxed);
         }
     }
 
-    /// Drops entries that hold no state worth keeping: no live permits, no
-    /// dirty counters and no counts in the current or previous window. An
-    /// entry referenced by a `Permit` (or an in-progress admit) is never
-    /// removed.
+    /// Drops entries that hold no state worth keeping: no dirty counters and
+    /// no counts in the current or previous window. An entry referenced by an
+    /// in-progress admit or charge is never removed.
     ///
     /// `retain` can remove an idle entry between the `get` and the clone in
     /// `state`: the request that won that race counts into an orphaned entry
-    /// whose count is never written and whose permit releases into the orphan.
-    /// The lost count is one request, and only for an entry that was already
-    /// idle, so it is accepted rather than serializing every admit behind
-    /// prune.
+    /// whose count is never written. The lost count is one request, and only
+    /// for an entry that was already idle, so it is accepted rather than
+    /// serializing every admit behind prune.
     pub fn prune(&self) {
         let minute = self.minute_now();
         self.scopes
@@ -1118,11 +927,10 @@ mod tests {
     /// An exact minute boundary, so a test can pick the elapsed part cleanly.
     const BASE_MINUTE: u64 = 28_333_334;
 
-    fn limit(rpm: u32, tpm: u64, parallel: u32) -> RateLimit {
+    fn limit(rpm: u32, tpm: u64) -> RateLimit {
         RateLimit {
             requests_per_minute: rpm,
             tokens_per_minute: tpm,
-            max_parallel_requests: parallel,
         }
     }
 
@@ -1166,8 +974,6 @@ mod tests {
             tpm_cur: 0,
             rpm_gateways: 0,
             tpm_gateways: 0,
-            in_flight: 0,
-            in_flight_gateways: 0,
         }
     }
 
@@ -1175,9 +981,9 @@ mod tests {
     fn unlimited_callers_pass() {
         let (registry, _now) = registry_at(BASE_MINUTE, 0);
         for _ in 0..1000 {
-            drop(registry.admit(&Caller::Anonymous).unwrap());
-            drop(registry.admit(&caller(&[])).unwrap());
-            drop(registry.admit(&caller(&[("s", limit(0, 0, 0))])).unwrap());
+            registry.admit(&Caller::Anonymous).unwrap();
+            registry.admit(&caller(&[])).unwrap();
+            registry.admit(&caller(&[("s", limit(0, 0))])).unwrap();
         }
         assert_eq!(registry.len(), 0);
     }
@@ -1185,9 +991,9 @@ mod tests {
     #[test]
     fn rpm_burst_then_retry_after() {
         let (registry, now) = registry_at(BASE_MINUTE, 1_000);
-        let key = caller(&[("key:a", limit(5, 0, 0))]);
+        let key = caller(&[("key:a", limit(5, 0))]);
         for _ in 0..5 {
-            drop(registry.admit(&key).unwrap());
+            registry.admit(&key).unwrap();
         }
         let limited = registry.admit(&key).err().unwrap();
         assert_eq!(limited.retry_after_secs, 60, "a full minute must pass");
@@ -1198,15 +1004,15 @@ mod tests {
         set(&now, BASE_MINUTE + 1, 11_999);
         assert!(registry.admit(&key).is_err());
         set(&now, BASE_MINUTE + 1, 12_000);
-        drop(registry.admit(&key).unwrap());
+        registry.admit(&key).unwrap();
         assert!(registry.admit(&key).is_err());
     }
 
     #[test]
     fn rpm_one_holds_across_the_minute_boundary() {
         let (registry, now) = registry_at(BASE_MINUTE, 59_999);
-        let key = caller(&[("key:a", limit(1, 0, 0))]);
-        drop(registry.admit(&key).unwrap());
+        let key = caller(&[("key:a", limit(1, 0))]);
+        registry.admit(&key).unwrap();
         set(&now, BASE_MINUTE + 1, 1);
         assert!(
             registry.admit(&key).is_err(),
@@ -1215,33 +1021,33 @@ mod tests {
         set(&now, BASE_MINUTE + 1, 59_999);
         assert!(registry.admit(&key).is_err());
         set(&now, BASE_MINUTE + 2, 0);
-        drop(registry.admit(&key).unwrap());
+        registry.admit(&key).unwrap();
     }
 
     #[test]
     fn sliding_window_ages_the_previous_minute() {
         let (registry, now) = registry_at(BASE_MINUTE, 0);
-        let key = caller(&[("key:a", limit(10, 0, 0))]);
+        let key = caller(&[("key:a", limit(10, 0))]);
         for _ in 0..10 {
-            drop(registry.admit(&key).unwrap());
+            registry.admit(&key).unwrap();
         }
         set(&now, BASE_MINUTE + 1, 0);
         assert!(registry.admit(&key).is_err(), "the old burst still counts");
         // At 12 s the previous minute is 20% gone: two slots are back.
         set(&now, BASE_MINUTE + 1, 12_000);
-        drop(registry.admit(&key).unwrap());
-        drop(registry.admit(&key).unwrap());
+        registry.admit(&key).unwrap();
+        registry.admit(&key).unwrap();
         assert!(registry.admit(&key).is_err());
         // Two minutes later only the minute 1 counts (2) remain.
         set(&now, BASE_MINUTE + 2, 0);
         for _ in 0..8 {
-            drop(registry.admit(&key).unwrap());
+            registry.admit(&key).unwrap();
         }
         assert!(registry.admit(&key).is_err());
         // A skipped minute (no traffic) drops even those.
         set(&now, BASE_MINUTE + 4, 0);
         for _ in 0..10 {
-            drop(registry.admit(&key).unwrap());
+            registry.admit(&key).unwrap();
         }
         assert!(registry.admit(&key).is_err());
     }
@@ -1249,10 +1055,10 @@ mod tests {
     #[test]
     fn tpm_is_retrospective_and_recovers() {
         let (registry, now) = registry_at(BASE_MINUTE, 0);
-        let key = caller(&[("t", limit(0, 100, 0))]);
-        drop(registry.admit(&key).unwrap());
+        let key = caller(&[("t", limit(0, 100))]);
+        registry.admit(&key).unwrap();
         registry.charge_tokens(&key, 60);
-        drop(registry.admit(&key).unwrap());
+        registry.admit(&key).unwrap();
         registry.charge_tokens(&key, 60);
         let limited = registry.admit(&key).err().unwrap();
         assert_eq!(limited.retry_after_secs, 60);
@@ -1265,121 +1071,83 @@ mod tests {
         set(&now, BASE_MINUTE + 1, 10_440);
         assert!(registry.admit(&key).is_err());
         set(&now, BASE_MINUTE + 1, 10_500);
-        drop(registry.admit(&key).unwrap());
+        registry.admit(&key).unwrap();
         // Two minutes later nothing is left.
         set(&now, BASE_MINUTE + 3, 0);
-        drop(registry.admit(&key).unwrap());
+        registry.admit(&key).unwrap();
         // Anonymous charges are ignored.
         registry.charge_tokens(&Caller::Anonymous, 1_000_000);
     }
 
     #[test]
-    fn max_parallel_permits_release_on_drop() {
-        let (registry, _now) = registry_at(BASE_MINUTE, 0);
-        let key = caller(&[("p", limit(0, 0, 2))]);
-        let a = registry.admit(&key).unwrap();
-        let b = registry.admit(&key).unwrap();
-        assert_eq!(registry.admit(&key).err().unwrap().retry_after_secs, 1);
-        drop(a);
-        let c = registry.admit(&key).unwrap();
-        drop((b, c));
-        assert_eq!(
-            registry.state(&"p".into()).parallel.load(Ordering::Relaxed),
-            0
-        );
-    }
-
-    #[test]
     fn all_or_nothing_across_scopes() {
         let (registry, _now) = registry_at(BASE_MINUTE, 0);
-        // team allows 1 in parallel, key allows 10 rpm.
-        let a = caller(&[("key:a", limit(10, 0, 0)), ("team:t", limit(0, 0, 1))]);
-        let held = registry.admit(&a).unwrap();
+        // Scope `a` allows 10 rpm, scope `b` only the one request.
+        let both = caller(&[("a", limit(10, 0)), ("b", limit(1, 0))]);
+        registry.admit(&both).unwrap();
         for _ in 0..5 {
-            assert!(registry.admit(&a).is_err());
+            assert!(registry.admit(&both).is_err(), "b is exhausted");
         }
-        // The rejected attempts refunded their key rpm counts: 9 remain.
-        drop(held);
+        // Every rejected attempt refunded its `a` count: nine remain.
+        let only_a = caller(&[("a", limit(10, 0))]);
         for i in 0..9 {
-            drop(registry.admit(&a).unwrap_or_else(|_| panic!("admit {i}")));
+            registry
+                .admit(&only_a)
+                .unwrap_or_else(|_| panic!("admit {i}"));
         }
-        assert!(registry.admit(&a).is_err());
-        assert_eq!(
-            registry
-                .state(&"team:t".into())
-                .parallel
-                .load(Ordering::Relaxed),
-            0
-        );
-        // Rejection by the first scope never touches the second.
-        let b = caller(&[("key:b", limit(1, 0, 0)), ("team:u", limit(0, 0, 5))]);
-        drop(registry.admit(&b).unwrap());
-        assert!(registry.admit(&b).is_err());
-        assert_eq!(
-            registry
-                .state(&"team:u".into())
-                .parallel
-                .load(Ordering::Relaxed),
-            0
-        );
+        assert!(registry.admit(&only_a).is_err());
     }
 
     #[test]
     fn shared_scope_across_keys() {
-        let (registry, _now) = registry_at(BASE_MINUTE, 0);
-        let team = limit(0, 0, 1);
-        let a = caller(&[("team:t", team), ("key:a", limit(0, 0, 5))]);
-        let b = caller(&[("team:t", team), ("key:b", limit(0, 0, 5))]);
-        let held = registry.admit(&a).unwrap();
-        assert!(registry.admit(&b).is_err());
-        drop(held);
-        drop(registry.admit(&b).unwrap());
+        let (registry, now) = registry_at(BASE_MINUTE, 0);
+        let team = limit(1, 0);
+        let a = caller(&[("team:t", team), ("key:a", limit(5, 0))]);
+        let b = caller(&[("team:t", team), ("key:b", limit(5, 0))]);
+        registry.admit(&a).unwrap();
+        assert!(registry.admit(&b).is_err(), "the team count is shared");
+        // Two minutes later the count has slid out of the window.
+        set(&now, BASE_MINUTE + 2, 0);
+        registry.admit(&b).unwrap();
     }
 
     #[test]
     fn limits_change_in_place() {
         let (registry, _now) = registry_at(BASE_MINUTE, 0);
         // Same scope id, as two consecutive snapshots would compile it.
-        let old = caller(&[("team:t", limit(2, 0, 0))]);
-        drop(registry.admit(&old).unwrap());
-        drop(registry.admit(&old).unwrap());
+        let old = caller(&[("team:t", limit(2, 0))]);
+        registry.admit(&old).unwrap();
+        registry.admit(&old).unwrap();
         assert!(registry.admit(&old).is_err());
-        let same = caller(&[("team:t", limit(2, 0, 0))]);
+        let same = caller(&[("team:t", limit(2, 0))]);
         assert!(registry.admit(&same).is_err(), "state survives recompile");
         // Raising the limit keeps the 2 requests already counted.
-        let raised = caller(&[("team:t", limit(4, 0, 0))]);
-        drop(registry.admit(&raised).expect("new limit applies at once"));
-        drop(registry.admit(&raised).unwrap());
+        let raised = caller(&[("team:t", limit(4, 0))]);
+        registry.admit(&raised).expect("new limit applies at once");
+        registry.admit(&raised).unwrap();
         assert!(registry.admit(&raised).is_err());
         // Lowering it does not forgive them.
-        let lowered = caller(&[("team:t", limit(3, 0, 0))]);
+        let lowered = caller(&[("team:t", limit(3, 0))]);
         assert!(registry.admit(&lowered).is_err());
     }
 
     #[test]
     fn prune_keeps_entries_with_live_state() {
         let (registry, now) = registry_at(BASE_MINUTE, 0);
-        let held = registry
-            .admit(&caller(&[("held", limit(0, 0, 1))]))
-            .unwrap();
-        drop(registry.admit(&caller(&[("rpm", limit(1, 0, 0))])).unwrap());
-        drop(
-            registry
-                .admit(&caller(&[("idle", limit(0, 0, 1))]))
-                .unwrap(),
-        );
-        let tokens = caller(&[("tokens", limit(0, 10, 0))]);
+        registry.admit(&caller(&[("rpm", limit(1, 0))])).unwrap();
+        let tokens = caller(&[("tokens", limit(0, 10))]);
         registry.charge_tokens(&tokens, 1);
-        assert_eq!(registry.len(), 4);
+        registry.state(&"idle".into());
+        assert_eq!(registry.len(), 3);
         registry.prune();
         let scopes = registry.scopes.pin();
-        for id in ["held", "rpm", "tokens"] {
+        for id in ["rpm", "tokens"] {
             assert!(scopes.get(id).is_some(), "{id} kept");
         }
         assert!(scopes.get("idle").is_none(), "idle dropped");
         drop(scopes);
         // Marking the counts synced then two minutes later lets the old
-        // counts age out; only the live permit keeps its entry.
+        // counts age out.
         let batch = registry.pending_sync();
         registry.mark_synced(&batch);
         set(&now, BASE_MINUTE + 2, 0);
@@ -1387,15 +1155,10 @@ mod tests {
         let scopes = registry.scopes.pin();
         assert!(scopes.get("rpm").is_none());
         assert!(scopes.get("tokens").is_none());
-        assert!(scopes.get("held").is_some(), "live permit kept");
         drop(scopes);
         // A dirty scope keeps its entry even after its counts age out: the
         // store may still hold the old absolute value and must be rewritten.
-        drop(
-            registry
-                .admit(&caller(&[("dirty", limit(1, 0, 0))]))
-                .unwrap(),
-        );
+        registry.admit(&caller(&[("dirty", limit(1, 0))])).unwrap();
         set(&now, BASE_MINUTE + 4, 0);
         registry.prune();
         assert!(
@@ -1403,21 +1166,31 @@ mod tests {
             "dirty counters kept"
         );
         let batch = registry.pending_sync();
-        assert_eq!(batch.len(), 2, "held plus dirty");
+        assert_eq!(batch.len(), 1, "dirty only");
         registry.mark_synced(&batch);
         registry.prune();
         assert!(registry.scopes.pin().get("dirty").is_none());
-        drop(held);
+    }
+
+    /// A tpm-only scope holds no count during the request, so prune may evict
+    /// it; the charge after the response recreates it and still enforces.
+    #[test]
+    fn tpm_charge_after_prune_still_enforces() {
+        let (registry, _now) = registry_at(BASE_MINUTE, 0);
+        let key = caller(&[("t", limit(0, 100))]);
+        registry.admit(&key).unwrap();
         registry.prune();
-        assert!(registry.scopes.pin().get("held").is_none());
+        assert_eq!(registry.len(), 0, "an idle tpm-only scope is evicted");
+        registry.charge_tokens(&key, 100);
+        assert!(registry.admit(&key).is_err(), "the charge is still counted");
     }
 
     /// D20: one MCP `tools/call` costs one request on every scope, and only
-    /// the requests-per-minute dimension applies (no parallel slot, no tokens).
+    /// the requests-per-minute dimension applies (no tokens).
     #[test]
     fn charge_request_counts_rpm_only() {
         let (registry, _now) = registry_at(BASE_MINUTE, 0);
-        let key = caller(&[("key:a", limit(3, 0, 0))]);
+        let key = caller(&[("key:a", limit(3, 0))]);
         for _ in 0..3 {
             registry.charge_request(&key).unwrap();
         }
@@ -1427,25 +1200,24 @@ mod tests {
         assert!(registry.charge_request(&Caller::Anonymous).is_ok());
         assert!(registry.charge_request(&caller(&[])).is_ok());
 
-        // tokens_per_minute and max_parallel_requests do not apply, and a
-        // charge leaves no parallel slot behind.
-        let other = caller(&[("key:b", limit(0, 1, 1))]);
+        // tokens_per_minute does not apply to an MCP call.
+        let other = caller(&[("key:b", limit(0, 1))]);
         for _ in 0..10 {
             registry.charge_request(&other).unwrap();
         }
-        drop(registry.admit(&other).unwrap());
+        registry.admit(&other).unwrap();
     }
 
     #[test]
     fn charge_request_is_all_or_nothing_across_scopes() {
         let (registry, _now) = registry_at(BASE_MINUTE, 0);
-        let both = caller(&[("a", limit(3, 0, 0)), ("b", limit(2, 0, 0))]);
+        let both = caller(&[("a", limit(3, 0)), ("b", limit(2, 0))]);
         registry.charge_request(&both).unwrap();
         registry.charge_request(&both).unwrap();
         // The third call takes a's count, then b refuses: a's count must be
         // given back, which the next caller (scope a only) proves.
         assert!(registry.charge_request(&both).is_err());
-        let only_a = caller(&[("a", limit(3, 0, 0))]);
+        let only_a = caller(&[("a", limit(3, 0))]);
         registry.charge_request(&only_a).unwrap();
         assert!(registry.charge_request(&only_a).is_err());
     }
@@ -1453,9 +1225,9 @@ mod tests {
     #[test]
     fn pending_sync_writes_absolute_counts_only_when_dirty() {
         let (registry, now) = registry_at(BASE_MINUTE, 0);
-        let key = caller(&[("s", limit(10, 100, 0))]);
-        drop(registry.admit(&key).unwrap());
-        drop(registry.admit(&key).unwrap());
+        let key = caller(&[("s", limit(10, 100))]);
+        registry.admit(&key).unwrap();
+        registry.admit(&key).unwrap();
         registry.charge_tokens(&key, 30);
         let batch = registry.pending_sync();
         assert_eq!(batch.len(), 1);
@@ -1463,7 +1235,6 @@ mod tests {
         assert_eq!(batch[0].minute, BASE_MINUTE);
         assert_eq!((batch[0].rpm_prev, batch[0].rpm_cur), (0, 2));
         assert_eq!((batch[0].tpm_prev, batch[0].tpm_cur), (0, 30));
-        assert_eq!(batch[0].in_flight, 0);
         assert!(batch[0].write);
         assert!(batch[0].refresh_ttl);
         registry.mark_synced(&batch);
@@ -1477,7 +1248,7 @@ mod tests {
         assert_eq!(clean[0].rpm_cur, 2);
 
         // A new admit changes one absolute count.
-        drop(registry.admit(&key).unwrap());
+        registry.admit(&key).unwrap();
         let batch = registry.pending_sync();
         assert!(batch[0].write);
         assert_eq!(batch[0].rpm_cur, 3);
@@ -1498,8 +1269,8 @@ mod tests {
     #[test]
     fn read_only_scopes_refresh_every_fifth_interval() {
         let (registry, now) = registry_at(BASE_MINUTE, 0);
-        let key = caller(&[("s", limit(10, 0, 0))]);
-        drop(registry.admit(&key).unwrap());
+        let key = caller(&[("s", limit(10, 0))]);
+        registry.admit(&key).unwrap();
         let batch = registry.pending_sync_interval(Duration::from_millis(100));
         assert_eq!(batch.len(), 1);
         assert!(batch[0].write);
@@ -1526,26 +1297,20 @@ mod tests {
         let state = registry.state(&"s".into());
         state.counters.lock().unwrap().rpm.cur = 1;
         assert!(registry.pending_sync().is_empty(), "nothing to enforce");
-        drop(registry.admit(&caller(&[("s", limit(5, 0, 0))])).unwrap());
+        registry.admit(&caller(&[("s", limit(5, 0))])).unwrap();
         assert_eq!(registry.pending_sync().len(), 1);
     }
 
     #[test]
     fn stale_view_falls_back_to_local_limits() {
         let (registry, now) = registry_at(BASE_MINUTE, 0);
-        let key = caller(&[("s", limit(10, 0, 10))]);
+        let key = caller(&[("s", limit(10, 0))]);
         let state = registry.state(&"s".into());
-        {
-            let mut counters = state.counters.lock().unwrap();
-            counters.rpm_limit = 10;
-            counters.parallel_limit = 10;
-        }
-        // Another gateway reports a full window and a full in-flight gauge.
+        state.counters.lock().unwrap().rpm_limit = 10;
+        // Another gateway reports a full window.
         let mut others = view("s", BASE_MINUTE);
         others.rpm_cur = 10;
         others.rpm_gateways = 2;
-        others.in_flight = 10;
-        others.in_flight_gateways = 2;
         registry.apply_sync(&[others]);
         assert!(registry.admit(&key).is_err(), "the share is zero");
         // No own counts or dirty state exist, but the finite share and the
@@ -1560,58 +1325,16 @@ mod tests {
         set(&now, BASE_MINUTE + 1, 0);
         assert_eq!(registry.pending_sync().len(), 1);
         // Two idle minutes make the view older than the previous minute: the
-        // others' half and both shares are dropped and local limiting resumes.
+        // others' half and the share are dropped and local limiting resumes.
         set(&now, BASE_MINUTE + 2, 0);
-        drop(registry.admit(&key).unwrap());
+        registry.admit(&key).unwrap();
     }
 
     #[test]
-    fn finite_parallel_share_keeps_the_scope_in_the_sync() {
+    fn fallback_drops_others_and_the_share() {
         let (registry, _now) = registry_at(BASE_MINUTE, 0);
-        let state = registry.state(&"p".into());
-        state.counters.lock().unwrap().parallel_limit = 8;
-        // Two gateways, nobody in flight: the headroom is divided (4 each)
-        // and the share is the only thing keeping the scope active.
-        let mut others = view("p", BASE_MINUTE);
-        others.in_flight_gateways = 2;
-        registry.apply_sync(&[others]);
-        let batch = registry.pending_sync();
-        assert_eq!(batch.len(), 1);
-        assert_eq!(batch[0].in_flight, 0);
-        assert_eq!(state.share_parallel.load(Ordering::Relaxed), 4);
-    }
-
-    #[test]
-    fn stale_parallel_view_releases_its_slots() {
-        let (registry, now) = registry_at(BASE_MINUTE, 0);
-        let key = caller(&[("p", limit(0, 0, 4))]);
-        let state = registry.state(&"p".into());
-        state.counters.lock().unwrap().parallel_limit = 4;
-        let mut others = view("p", BASE_MINUTE);
-        others.in_flight = 4;
-        others.in_flight_gateways = 2;
-        registry.apply_sync(&[others]);
-        assert!(registry.admit(&key).is_err(), "others fill the gauge");
-        assert_eq!(
-            registry.pending_sync().len(),
-            1,
-            "the finite share and others keep it synced"
-        );
-        // Two idle minutes drop the stale in-flight report and its share.
-        set(&now, BASE_MINUTE + 2, 0);
-        let mut permits = Vec::new();
-        for _ in 0..4 {
-            permits.push(registry.admit(&key).unwrap());
-        }
-        assert!(registry.admit(&key).is_err());
-        drop(permits);
-    }
-
-    #[test]
-    fn fallback_drops_others_and_shares() {
-        let (registry, _now) = registry_at(BASE_MINUTE, 0);
-        let key = caller(&[("s", limit(10, 0, 0))]);
-        drop(registry.admit(&key).unwrap());
+        let key = caller(&[("s", limit(10, 0))]);
+        registry.admit(&key).unwrap();
         let mut others = view("s", BASE_MINUTE);
         others.rpm_cur = 10;
         others.rpm_gateways = 2;
@@ -1621,37 +1344,19 @@ mod tests {
         // Local limiting at the full limit: one request already counted,
         // nine more fit.
         for _ in 0..9 {
-            drop(registry.admit(&key).unwrap());
+            registry.admit(&key).unwrap();
         }
         assert!(registry.admit(&key).is_err());
     }
 
     #[test]
-    fn fallback_releases_parallel_slots() {
-        let (registry, _now) = registry_at(BASE_MINUTE, 0);
-        let key = caller(&[("p", limit(0, 0, 2))]);
-        let state = registry.state(&"p".into());
-        state.counters.lock().unwrap().parallel_limit = 2;
-        let mut others = view("p", BASE_MINUTE);
-        others.in_flight = 2;
-        others.in_flight_gateways = 2;
-        registry.apply_sync(&[others]);
-        assert!(registry.admit(&key).is_err(), "a vanished gateway fills it");
-        registry.enter_fallback();
-        let a = registry.admit(&key).unwrap();
-        let b = registry.admit(&key).unwrap();
-        assert!(registry.admit(&key).is_err());
-        drop((a, b));
-    }
-
-    #[test]
     fn a_count_that_races_a_sync_stays_dirty() {
         let (registry, _now) = registry_at(BASE_MINUTE, 0);
-        let key = caller(&[("s", limit(10, 0, 0))]);
-        drop(registry.admit(&key).unwrap());
+        let key = caller(&[("s", limit(10, 0))]);
+        registry.admit(&key).unwrap();
         let batch = registry.pending_sync();
         // A second admit lands while the first batch is in flight.
-        drop(registry.admit(&key).unwrap());
+        registry.admit(&key).unwrap();
         registry.mark_synced(&batch);
         let retry = registry.pending_sync();
         assert!(retry[0].write, "the raced admit must still be written");
@@ -1663,8 +1368,8 @@ mod tests {
     #[test]
     fn refund_lands_in_the_minute_the_count_was_taken() {
         let (registry, now) = registry_at(BASE_MINUTE, 0);
-        let key = caller(&[("s", limit(5, 0, 0))]);
-        drop(registry.admit(&key).unwrap());
+        let key = caller(&[("s", limit(5, 0))]);
+        registry.admit(&key).unwrap();
         registry.pending_sync();
         set(&now, BASE_MINUTE + 1, 0);
         let state = registry.state(&"s".into());
@@ -1684,7 +1389,7 @@ mod tests {
     fn absolute_writes_keep_concurrent_increments() {
         let (registry, _now) = registry_at(BASE_MINUTE, 0);
         let registry = Arc::new(registry);
-        let key = caller(&[("s", limit(u32::MAX, 0, 0))]);
+        let key = caller(&[("s", limit(u32::MAX, 0))]);
         let threads: u64 = 8;
         let per_thread: u64 = 5_000;
         let key_ref = &key;
@@ -1695,7 +1400,7 @@ mod tests {
                     let registry = &registry;
                     scope.spawn(move || {
                         for _ in 0..per_thread {
-                            drop(registry.admit(key_ref).unwrap());
+                            registry.admit(key_ref).unwrap();
                         }
                     })
                 })
@@ -1721,14 +1426,14 @@ mod tests {
     fn apply_sync_adds_others_to_the_estimate() {
         let (registry, _now) = registry_at(BASE_MINUTE, 0);
         registry.state(&"s".into());
-        let key = caller(&[("s", limit(10, 0, 0))]);
+        let key = caller(&[("s", limit(10, 0))]);
         let mut others = view("s", BASE_MINUTE);
         others.rpm_cur = 6;
         others.rpm_gateways = 1;
         registry.apply_sync(&[others]);
         // estimate = 6, so only four more fit before the window is full.
         for _ in 0..4 {
-            drop(registry.admit(&key).unwrap());
+            registry.admit(&key).unwrap();
         }
         assert!(registry.admit(&key).is_err());
     }
@@ -1737,14 +1442,14 @@ mod tests {
     fn apply_sync_ignores_stale_minutes() {
         let (registry, _now) = registry_at(BASE_MINUTE, 0);
         registry.state(&"s".into());
-        let key = caller(&[("s", limit(5, 0, 0))]);
+        let key = caller(&[("s", limit(5, 0))]);
         for minute in [BASE_MINUTE - 2, BASE_MINUTE + 1] {
             let mut stale = view("s", minute);
             stale.rpm_cur = 5;
             registry.apply_sync(&[stale]);
         }
         for _ in 0..5 {
-            drop(registry.admit(&key).unwrap());
+            registry.admit(&key).unwrap();
         }
         assert!(registry.admit(&key).is_err());
     }
@@ -1752,94 +1457,36 @@ mod tests {
     #[test]
     fn fair_share_caps_admits_between_syncs() {
         let (registry, _now) = registry_at(BASE_MINUTE, 0);
-        let key = caller(&[("s", limit(10, 0, 0))]);
+        let key = caller(&[("s", limit(10, 0))]);
         // A first request stores the limit the sync divides.
-        drop(registry.admit(&key).unwrap());
+        registry.admit(&key).unwrap();
         let mut shared = view("s", BASE_MINUTE);
         shared.rpm_gateways = 2;
         registry.apply_sync(&[shared.clone()]);
         // estimate 1, headroom 9 over two gateways: five more before the
         // next sync.
         for _ in 0..5 {
-            drop(registry.admit(&key).unwrap());
+            registry.admit(&key).unwrap();
         }
         assert_eq!(registry.admit(&key).err().unwrap().retry_after_secs, 1);
         // The next sync sees the six local counts and redivides what is left:
         // headroom 4 over two gateways is two.
         registry.apply_sync(&[shared]);
         for _ in 0..2 {
-            drop(registry.admit(&key).unwrap());
+            registry.admit(&key).unwrap();
         }
         assert!(registry.admit(&key).is_err());
 
         // One active gateway is exactly local behaviour.
         let (solo, _now) = registry_at(BASE_MINUTE, 0);
-        drop(solo.admit(&key).unwrap());
+        solo.admit(&key).unwrap();
         let mut alone = view("s", BASE_MINUTE);
         alone.rpm_gateways = 1;
         solo.apply_sync(&[alone]);
         for _ in 0..9 {
-            drop(solo.admit(&key).unwrap());
+            solo.admit(&key).unwrap();
         }
         assert!(solo.admit(&key).is_err());
-    }
-
-    #[test]
-    fn parallel_fair_share_is_released_on_drop() {
-        let (registry, _now) = registry_at(BASE_MINUTE, 0);
-        registry.state(&"p".into());
-        let key = caller(&[("p", limit(0, 0, 10))]);
-        // Establish the limit the way a request would before the sync runs.
-        let first = registry.admit(&key).unwrap();
-        let mut shared = view("p", BASE_MINUTE);
-        shared.in_flight_gateways = 2;
-        registry.apply_sync(&[shared]);
-        // Headroom 9 over two gateways: five more before the next sync.
-        let mut permits = vec![first];
-        for _ in 0..5 {
-            permits.push(registry.admit(&key).unwrap());
-        }
-        assert_eq!(registry.admit(&key).err().unwrap().retry_after_secs, 1);
-        // Giving a slot back returns its share too.
-        drop(permits.pop());
-        permits.push(registry.admit(&key).unwrap());
-        assert!(registry.admit(&key).is_err());
-        drop(permits);
-    }
-
-    #[test]
-    fn concurrent_parallel_limit_is_exact() {
-        let registry = Arc::new(Registry::new());
-        let key = caller(&[("p", limit(0, 0, 8))]);
-        let admitted = Arc::new(AtomicUsize::new(0));
-        let permits: Vec<_> = std::thread::scope(|scope| {
-            let handles: Vec<_> = (0..8)
-                .map(|_| {
-                    let registry = &registry;
-                    let key = &key;
-                    let admitted = &admitted;
-                    scope.spawn(move || {
-                        (0..100)
-                            .filter_map(|_| registry.admit(key).ok())
-                            .inspect(|_| {
-                                admitted.fetch_add(1, Ordering::Relaxed);
-                            })
-                            .collect::<Vec<_>>()
-                    })
-                })
-                .collect();
-            handles
-                .into_iter()
-                .flat_map(|handle| handle.join().unwrap())
-                .collect()
-        });
-        assert_eq!(permits.len(), 8);
-        assert_eq!(admitted.load(Ordering::Relaxed), 8);
-        drop(permits);
-        assert_eq!(
-            registry.state(&"p".into()).parallel.load(Ordering::Relaxed),
-            0
-        );
     }
 
     #[test]
@@ -1862,7 +1509,7 @@ mod tests {
         use sha2::{Digest, Sha256};
         let scope = |rpm| lumewarp_proto::config::v1::RateLimitScope {
             id: "team:t1".into(),
-            limit: Some(limit(rpm, 0, 0)),
+            limit: Some(limit(rpm, 0)),
         };
         let mut snapshot = base();
         snapshot.api_keys[0]
@@ -1874,8 +1521,8 @@ mod tests {
         let hash: [u8; 32] = Sha256::digest(b"s1").into();
         let old = RoutingTable::compile(&snapshot, AuthMode::RequireKey, &runtime).unwrap();
         let caller = Caller::Key(old.keys[&hash].clone());
-        drop(runtime.limiters.admit(&caller).unwrap());
-        drop(runtime.limiters.admit(&caller).unwrap());
+        runtime.limiters.admit(&caller).unwrap();
+        runtime.limiters.admit(&caller).unwrap();
         // A key-only delta adds another key of the same team scope.
         let mut next = snapshot.clone();
         next.version = 2;
@@ -1892,19 +1539,15 @@ mod tests {
     }
 
     /// In-test store: each gateway's absolute counts are stored per minute,
-    /// and a view returns the other gateways' totals and gateway counts. Every
-    /// gateway writes its in-flight field on each sync, even when zero, so
-    /// the parallel `n` covers the live gateways (the Redis hash keeps a
-    /// field fresh for 3 s, which is 12 ticks here).
+    /// and a view returns the other gateways' totals and gateway counts.
     #[derive(Default)]
     struct FakeStore {
         rpm: HashMap<(String, u64), Vec<i64>>,
         tpm: HashMap<(String, u64), Vec<i64>>,
-        in_flight: HashMap<(String, usize), (u32, u64)>,
     }
 
     impl FakeStore {
-        fn push(&mut self, tick: u64, gateway: usize, counts: &ScopeCounts, gateways: usize) {
+        fn push(&mut self, gateway: usize, counts: &ScopeCounts, gateways: usize) {
             let id = counts.id.to_string();
             if counts.write {
                 // Absolute values: a resend overwrites, never adds.
@@ -1922,8 +1565,6 @@ mod tests {
                     }
                 }
             }
-            self.in_flight
-                .insert((id, gateway), (counts.in_flight, tick));
         }
 
         fn counts(&self, id: &str, minute: u64, gateways: usize, own: usize) -> (u64, u64, u32) {
@@ -1952,43 +1593,18 @@ mod tests {
             (other_prev, other_cur, active)
         }
 
-        fn view(
-            &self,
-            id: &str,
-            gateway: usize,
-            gateways: usize,
-            minute: u64,
-            tick: u64,
-        ) -> ScopeView {
+        fn view(&self, id: &str, gateway: usize, gateways: usize, minute: u64) -> ScopeView {
             let (rpm_prev, rpm_cur, rpm_gateways) = self.counts(id, minute, gateways, gateway);
             let mut view = view(id, minute);
             view.rpm_prev = rpm_prev;
             view.rpm_cur = rpm_cur;
             view.rpm_gateways = rpm_gateways;
             view.tpm_gateways = rpm_gateways;
-            for i in 0..gateways {
-                let Some(&(in_flight, stamped)) = self.in_flight.get(&(id.to_string(), i)) else {
-                    continue;
-                };
-                if tick.saturating_sub(stamped) > 12 {
-                    continue;
-                }
-                if i != gateway {
-                    view.in_flight += in_flight;
-                }
-                view.in_flight_gateways += 1;
-            }
             view
         }
     }
 
-    fn run_sync(
-        registries: &[Registry],
-        store: &mut FakeStore,
-        gateways: usize,
-        id: &str,
-        tick: u64,
-    ) -> u64 {
+    fn run_sync(registries: &[Registry], store: &mut FakeStore, gateways: usize, id: &str) -> u64 {
         let minute = registries[0].minute_now();
         // One batch round-trip: every gateway pushes its absolute counts
         // before any gateway reads a view, like one pipelined store call.
@@ -1998,11 +1614,11 @@ mod tests {
             .collect();
         for (i, batch) in batches.iter().enumerate() {
             for counts in batch {
-                store.push(tick, i, counts, gateways);
+                store.push(i, counts, gateways);
             }
         }
         for (i, registry) in registries.iter().enumerate() {
-            let view = store.view(id, i, gateways, minute, tick);
+            let view = store.view(id, i, gateways, minute);
             registry.apply_sync(&[view]);
             registry.mark_synced(&batches[i]);
         }
@@ -2017,11 +1633,11 @@ mod tests {
             let registries: Vec<_> = (0..gateways)
                 .map(|_| Registry::with_clock(now.clone()))
                 .collect();
-            let key = caller(&[("shared", limit(rpm, 0, 0))]);
+            let key = caller(&[("shared", limit(rpm, 0))]);
             let mut store = FakeStore::default();
             let mut admitted: HashMap<u64, u32> = HashMap::new();
-            for tick in 0..480u64 {
-                let minute = run_sync(&registries, &mut store, gateways, "shared", tick);
+            for _ in 0..480u64 {
+                let minute = run_sync(&registries, &mut store, gateways, "shared");
                 for (i, registry) in registries.iter().enumerate() {
                     for _ in 0..(1 + i % 3) {
                         if registry.admit(&key).is_ok() {
@@ -2041,40 +1657,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn simulation_parallel_holds_across_gateways() {
-        for gateways in 2..=8usize {
-            let max = 16u32;
-            let now = at(BASE_MINUTE, 30_000);
-            let registries: Vec<_> = (0..gateways)
-                .map(|_| Registry::with_clock(now.clone()))
-                .collect();
-            let key = caller(&[("shared", limit(0, 0, max))]);
-            let mut store = FakeStore::default();
-            let mut held: Vec<Vec<Permit>> = (0..gateways).map(|_| Vec::new()).collect();
-            let mut peak = 0usize;
-            for tick in 0..480u64 {
-                run_sync(&registries, &mut store, gateways, "shared", tick);
-                for (i, registry) in registries.iter().enumerate() {
-                    // Keep one slot in use so the in-flight fields stay fresh,
-                    // as continuous traffic would.
-                    if held[i].len() > 1 && (tick + u64::try_from(i).unwrap()) % 2 == 0 {
-                        held[i].pop();
-                    }
-                    for _ in 0..(1 + i % 3) {
-                        if let Ok(permit) = registry.admit(&key) {
-                            held[i].push(permit);
-                        }
-                    }
-                }
-                peak = peak.max(held.iter().map(Vec::len).sum());
-                now.fetch_add(250, Ordering::Relaxed);
-            }
-            let bound = usize::try_from(max).unwrap() + gateways;
-            assert!(peak <= bound, "{gateways} gateways: peak {peak} > {bound}");
-        }
-    }
-
     /// Micro-measure only, not the HTTP benchmark suite:
     /// `cargo test --release --bin lumewarp bench_admit_cost -- --ignored --nocapture`
     #[test]
@@ -2084,13 +1666,13 @@ mod tests {
 
         const N: u32 = 2_000_000;
         let (registry, _now) = registry_at(BASE_MINUTE, 0);
-        let key = caller(&[("s", limit(u32::MAX, 0, 0))]);
+        let key = caller(&[("s", limit(u32::MAX, 0))]);
         for _ in 0..10_000 {
-            drop(registry.admit(&key).unwrap());
+            registry.admit(&key).unwrap();
         }
         let start = Instant::now();
         for _ in 0..N {
-            drop(registry.admit(black_box(&key)).unwrap());
+            registry.admit(black_box(&key)).unwrap();
         }
         println!(
             "admit (one rpm scope): {:.1} ns/op",

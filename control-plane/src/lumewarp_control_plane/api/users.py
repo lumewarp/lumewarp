@@ -404,7 +404,6 @@ async def _team_details(
                 limits=MeLimitsOut(
                     rpm_limit=effective_limits.rpm_limit,
                     tpm_limit=effective_limits.tpm_limit,
-                    max_parallel=effective_limits.max_parallel,
                 ),
                 key_rules=MeKeyRulesOut(
                     key_min_creator_role=zone_row.key_min_creator_role,

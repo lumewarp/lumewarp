@@ -425,7 +425,6 @@ def policy_from_fields(
         # limits merges them in its own transaction (`api.zone_limits`).
         rpm_limit=base.rpm_limit,
         tpm_limit=base.tpm_limit,
-        max_parallel=base.max_parallel,
         budget_nano_usd=base.budget_nano_usd,
         mcp_access=mcp_access,
         mcp_grants=mcp_grants,
@@ -510,7 +509,6 @@ def check_narrowing(
     for name, parent_value, own_value in (
         ("rpm_limit", parent.rpm_limit, policy.rpm_limit),
         ("tpm_limit", parent.tpm_limit, policy.tpm_limit),
-        ("max_parallel", parent.max_parallel, policy.max_parallel),
         ("budget_nano_usd", parent.budget_nano_usd, policy.budget_nano_usd),
     ):
         if not changed(name):
@@ -710,7 +708,6 @@ async def owner_effective_of(
             resolved,
             rpm_limit=limits.rpm_limit,
             tpm_limit=limits.tpm_limit,
-            max_parallel=limits.max_parallel,
             budget_nano_usd=limits.budget_nano_usd,
         )
     return owner_effective(
@@ -768,13 +765,12 @@ async def validate_owner_policy(
 
 
 async def validate_key_limits(
-    owner: Effective, *, rpm_limit: int | None, tpm_limit: int | None, max_parallel: int | None
+    owner: Effective, *, rpm_limit: int | None, tpm_limit: int | None
 ) -> None:
     """A key's limits may not exceed its owner's effective values (422)."""
     for name, parent_value, value in (
         ("rpm_limit", owner.rpm_limit, rpm_limit),
         ("tpm_limit", owner.tpm_limit, tpm_limit),
-        ("max_parallel", owner.max_parallel, max_parallel),
     ):
         if parent_value is not None and value is not None and value > parent_value:
             raise violation(name, f"must be <= owner value {parent_value} (got {value})")
