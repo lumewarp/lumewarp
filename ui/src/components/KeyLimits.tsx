@@ -2,26 +2,23 @@ import type { Zone } from "../api";
 import { fmtLifetime } from "../pages/keyText";
 import { NumberField } from "./Form";
 
-/** The key level of the quota hierarchy: rpm, tpm and parallelism, all optional. */
+/** The key level of the quota hierarchy: rpm and tpm, both optional. */
 export interface KeyLimitValues {
   rpm_limit: number | null;
   tpm_limit: number | null;
-  max_parallel: number | null;
 }
 
-export const blankKeyLimits = (): KeyLimitValues => ({ rpm_limit: null, tpm_limit: null, max_parallel: null });
+export const blankKeyLimits = (): KeyLimitValues => ({ rpm_limit: null, tpm_limit: null });
 
 export const keyLimitsFrom = (key: KeyLimitValues): KeyLimitValues => ({
   rpm_limit: key.rpm_limit,
   tpm_limit: key.tpm_limit,
-  max_parallel: key.max_parallel,
 });
 
 /** Request fields for create/update; an explicit null clears a key limit. */
 export const keyLimitsBody = (v: KeyLimitValues): KeyLimitValues => ({
   rpm_limit: v.rpm_limit,
   tpm_limit: v.tpm_limit,
-  max_parallel: v.max_parallel,
 });
 
 /**
@@ -38,7 +35,7 @@ const limitNote = (cap: KeyLimitCap, value: number | null | undefined, capNote: 
 };
 
 /**
- * The three key limit fields, with the owner's effective limit as the cap shown in the
+ * The two key limit fields, with the owner's effective limit as the cap shown in the
  * form. The server still decides: a 422 above the cap is shown on the field.
  */
 export function KeyLimitFields({
@@ -72,14 +69,6 @@ export function KeyLimitFields({
         error={errors.tpm_limit}
         hint="Shared across gateways that use the same Redis namespace; otherwise counted per gateway."
         note={limitNote(cap, cap?.tpm_limit, capNote)}
-      />
-      <NumberField
-        label="Max parallel requests"
-        value={values.max_parallel}
-        onChange={(v) => set("max_parallel", v)}
-        error={errors.max_parallel}
-        hint="Shared across gateways that use the same Redis namespace; otherwise counted per gateway."
-        note={limitNote(cap, cap?.max_parallel, capNote)}
       />
     </>
   );

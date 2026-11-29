@@ -34,14 +34,13 @@ fn counts(id: &str, minute: u64) -> ScopeCounts {
         tpm_cur: 0,
         rpm: true,
         tpm: true,
-        in_flight: 0,
         write: true,
         refresh_ttl: true,
         generation: 1,
     }
 }
 
-fn caller(rpm: u32, parallel: u32) -> Caller {
+fn caller(rpm: u32) -> Caller {
     Caller::Key(Arc::new(KeyContext {
         key_id: "k".into(),
         team_id: "".into(),
@@ -54,7 +53,6 @@ fn caller(rpm: u32, parallel: u32) -> Caller {
             RateLimit {
                 requests_per_minute: rpm,
                 tokens_per_minute: 0,
-                max_parallel_requests: parallel,
             },
         )],
         team_label: 0,
@@ -73,40 +71,28 @@ async fn memory_store_sums_the_other_gateways() {
     let mut first = counts("team:t", minute);
     first.rpm_cur = 2;
     first.tpm_prev = 5;
-    first.in_flight = 3;
     let views = a.sync(&[first.clone()]).await.unwrap();
     assert_eq!(views[0].rpm_cur, 0, "a sees no one else yet");
     assert_eq!(views[0].rpm_gateways, 1, "self counts for n");
-    assert_eq!(views[0].in_flight_gateways, 1);
-    assert_eq!(views[0].in_flight, 0, "self does not count as others");
 
     let mut second = counts("team:t", minute);
     second.rpm_prev = 1;
     second.rpm_cur = 4;
-    second.in_flight = 2;
     let views = b.sync(&[second]).await.unwrap();
     assert_eq!((views[0].rpm_prev, views[0].rpm_cur), (0, 2));
     assert_eq!((views[0].tpm_prev, views[0].tpm_cur), (5, 0));
     assert_eq!(views[0].rpm_gateways, 2);
-    assert_eq!(views[0].in_flight, 3);
-    assert_eq!(views[0].in_flight_gateways, 2);
 
     let mut read = counts("team:t", minute);
     read.write = false;
     read.refresh_ttl = false;
-    let views = a.sync(&[read.clone()]).await.unwrap();
+    let views = a.sync(&[read]).await.unwrap();
     assert_eq!((views[0].rpm_prev, views[0].rpm_cur), (1, 4));
     assert_eq!(views[0].rpm_gateways, 2);
 
     // A resend with the same absolute counts overwrites, never adds.
     let views = a.sync(&[first]).await.unwrap();
     assert_eq!(views[0].rpm_cur, 4, "b's count, not a's doubled count");
-
-    // In-flight entries older than 3 s stop counting.
-    hub.advance(3_001);
-    let views = a.sync(&[read]).await.unwrap();
-    assert_eq!(views[0].in_flight, 0);
-    assert_eq!(views[0].in_flight_gateways, 1, "only a is fresh");
 }
 
 #[tokio::test]
@@ -129,8 +115,8 @@ async fn a_failed_sync_keeps_the_absolute_counts_dirty() {
     let hub = MemoryHub::default();
     let store = hub.store("ns", "a");
     let registry = Registry::new();
-    let key = caller(10, 0);
-    drop(registry.admit(&key).unwrap());
+    let key = caller(10);
+    registry.admit(&key).unwrap();
     let batch = registry.pending_sync();
     assert_eq!(batch[0].rpm_cur, 1);
     assert!(batch[0].write);
@@ -165,7 +151,7 @@ async fn fallback_and_recovery() {
     let store_a = hub.store("ns", "a");
     let store_b = hub.store("ns", "b");
     let registry_b = Registry::new();
-    let key = caller(2, 0);
+    let key = caller(2);
 
     let metrics = Arc::new(Metrics::with_shared_limits(true));
     let runtime =
@@ -180,19 +166,19 @@ async fn fallback_and_recovery() {
     );
 
     // B has one request; A has one and learns about B through the task.
-    drop(registry_b.admit(&key).unwrap());
+    registry_b.admit(&key).unwrap();
     let batch = registry_b.pending_sync();
     let views = store_b.sync(&batch).await.unwrap();
     registry_b.apply_sync(&views);
     registry_b.mark_synced(&batch);
-    drop(registry_a.admit(&key).unwrap());
+    registry_a.admit(&key).unwrap();
     task.sync_once().await;
     assert!(registry_a.admit(&key).is_err(), "B's request is shared");
 
     // A failure clears the shared half; the local limit (2) applies again.
     hub.fail(true);
     task.sync_once().await;
-    drop(registry_a.admit(&key).unwrap());
+    registry_a.admit(&key).unwrap();
     assert!(registry_a.admit(&key).is_err());
     let exported = runtime.encode_metrics().unwrap();
     assert!(
@@ -217,7 +203,7 @@ async fn a_second_sync_task_sees_the_first() {
     // The task path as production runs it: two registries, two stores, one
     // hub. Both push their counts and both end up refusing a third request.
     let hub = MemoryHub::default();
-    let key = caller(2, 0);
+    let key = caller(2);
     let runtime = |store: MemoryStore| {
         let runtime = Runtime::new();
         let task = SyncTask::new(
@@ -236,9 +222,9 @@ async fn a_second_sync_task_sees_the_first() {
     let registry_a = &runtime_a.limiters;
     let registry_b = &runtime_b.limiters;
 
-    drop(registry_a.admit(&key).unwrap());
+    registry_a.admit(&key).unwrap();
     task_a.sync_once().await;
-    drop(registry_b.admit(&key).unwrap());
+    registry_b.admit(&key).unwrap();
     task_b.sync_once().await;
     // A's scope is clean now; its read-only cadence is five 10 ms intervals.
     tokio::time::sleep(Duration::from_millis(60)).await;

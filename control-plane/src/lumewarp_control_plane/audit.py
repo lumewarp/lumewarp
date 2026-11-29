@@ -40,7 +40,6 @@ _POLICY: dict[str, DetailSpec] = {
     "a2a_agents": None,
     "rpm_limit": None,
     "tpm_limit": None,
-    "max_parallel": None,
     "budget_nano_usd": None,
 }
 _POLICY_CHANGES: dict[str, DetailSpec] = {
@@ -147,7 +146,6 @@ DETAIL_ALLOWLIST: dict[str, dict[str, DetailSpec]] = {
         "changes": {
             "rpm_limit": None,
             "tpm_limit": None,
-            "max_parallel": None,
             "budget_nano_usd": None,
         },
     },
@@ -158,7 +156,6 @@ DETAIL_ALLOWLIST: dict[str, dict[str, DetailSpec]] = {
             "team_id": None,
             "rpm_limit": None,
             "tpm_limit": None,
-            "max_parallel": None,
         },
     },
     "installation_admin.assign": {"user_id": None, "role": None},

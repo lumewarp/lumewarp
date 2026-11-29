@@ -24,6 +24,21 @@ backup to roll back.
   their usage while the control plane is down, and deliver it afterwards.
 - **`20261128_0006` (gateway warnings).** Adds two columns to `gateway_sessions`
   (`config_warnings`, `visible_env`) with defaults; it keeps every row and is quick.
+- **`20261129_0007` (no concurrency limit).** Drops the `max_parallel` columns (with
+  their positive-value CHECKs) from `zone_limits`, `zone_member_defaults` and
+  `api_keys`; the stored values are lost. A limit row left with no values is deleted
+  (`zone_limits` with no rpm, tpm or budget; `zone_member_defaults` with neither rpm nor
+  tpm), as the API already did for an all-null write; every other row keeps its values.
+  There is no downgrade. The old control plane still reads these columns, so stop it (or
+  scale it to 0) before migrating; otherwise it answers with errors and its compiler fails
+  until the new version replaces it, while gateways keep serving from their snapshots and
+  spool usage. A standalone gateway YAML that sets
+  `max_parallel_requests` no longer parses, and the gateway refuses to start; delete the
+  key. The control-plane API still accepts `max_parallel` in request bodies as a
+  deprecated, ignored field, so a script that sends it keeps working but silently loses
+  the limit. Old and new gateways can share the shared-limits Redis during a rolling
+  upgrade: the rpm/tpm keys and value formats are unchanged, and a new gateway simply
+  stops writing the removed in-flight hash.
 
 After upgrading: set `LUMEWARP_USAGE_RETENTION_DAYS` if usage history should be bounded
 (default keeps everything, as before); give the gateways a persistent state directory so the

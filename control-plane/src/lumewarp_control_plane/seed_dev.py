@@ -446,16 +446,15 @@ def _ensure_key(
 
 
 # Business budgets are far above the seeded spend (roughly $0.5 per team per zone).
-ORG_LIMITS = {"rpm_limit": 6000, "tpm_limit": 6_000_000, "max_parallel": 400, "budget": 100e9}
+ORG_LIMITS = {"rpm_limit": 6000, "tpm_limit": 6_000_000, "budget": 100e9}
 RESEARCH_ORG_LIMITS = {
     "rpm_limit": 3000,
     "tpm_limit": 3_000_000,
-    "max_parallel": 200,
     "budget": 50e9,
 }
-TEAM_LIMITS = {"rpm_limit": 3000, "tpm_limit": 3_000_000, "max_parallel": 200, "budget": 40e9}
-SA_LIMITS = {"rpm_limit": 2000, "tpm_limit": 2_000_000, "max_parallel": 100, "budget": 30e9}
-MEMBER_LIMITS = {"rpm_limit": 1000, "tpm_limit": 1_000_000, "max_parallel": 50, "budget": 20e9}
+TEAM_LIMITS = {"rpm_limit": 3000, "tpm_limit": 3_000_000, "budget": 40e9}
+SA_LIMITS = {"rpm_limit": 2000, "tpm_limit": 2_000_000, "budget": 30e9}
+MEMBER_LIMITS = {"rpm_limit": 1000, "tpm_limit": 1_000_000, "budget": 20e9}
 
 
 def _limits_body(owner: dict[str, str], limits: dict[str, int]) -> dict[str, Any]:
@@ -463,7 +462,6 @@ def _limits_body(owner: dict[str, str], limits: dict[str, int]) -> dict[str, Any
         **owner,
         "rpm_limit": limits["rpm_limit"],
         "tpm_limit": limits["tpm_limit"],
-        "max_parallel": limits["max_parallel"],
         "budget_nano_usd": int(limits["budget"]),
     }
 

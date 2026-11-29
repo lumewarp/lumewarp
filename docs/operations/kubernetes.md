@@ -122,7 +122,7 @@ and edit the copy. The usual changes:
 - **Image tag.** The `image:` of the control plane (Deployment and migration Job) and of the
   gateway; use your own repositories here for custom images.
 - **Gateway replicas.** `spec.replicas` of the `lumewarp-gateway` Deployment. Every pod is its
-  own gateway and all share the token, but rpm, tpm and max_parallel are counted per gateway
+  own gateway and all share the token, but rpm and tpm are counted per gateway
   unless they share a Redis ([Shared rate limits](./helm.md#shared-rate-limits)).
 - **Settings.** More entries in the control plane's `env`. SSO, for example, with a Secret
   `lumewarp-oidc` you create holding `client-secret` and `secret-key` (32+ random

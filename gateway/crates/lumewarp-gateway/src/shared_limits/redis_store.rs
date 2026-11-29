@@ -140,10 +140,10 @@ impl RedisStore {
         }
         let mut views = Vec::with_capacity(batch.len());
         for (chunk, reply) in batch.chunks(SCOPES_PER_CHUNK).zip(replies) {
-            if reply.len() != chunk.len() * 8 {
+            if reply.len() != chunk.len() * 6 {
                 return Err(Error::script("Redis returned a malformed scope view"));
             }
-            for (counts, values) in chunk.iter().zip(reply.as_chunks::<8>().0) {
+            for (counts, values) in chunk.iter().zip(reply.as_chunks::<6>().0) {
                 let total = |value: i64| u64::try_from(value.max(0)).unwrap_or(0);
                 let count = |value: i64| u32::try_from(value.max(0)).unwrap_or(u32::MAX);
                 views.push(ScopeView {
@@ -155,8 +155,6 @@ impl RedisStore {
                     tpm_cur: total(values[3]),
                     rpm_gateways: count(values[4]),
                     tpm_gateways: count(values[5]),
-                    in_flight: count(values[6]),
-                    in_flight_gateways: count(values[7]),
                 });
             }
         }
@@ -266,7 +264,7 @@ impl RedisStore {
             } else {
                 command.arg(&self.script_sha);
             }
-            command.arg(chunk.len() * 5);
+            command.arg(chunk.len() * 4);
             for counts in chunk {
                 let base = format!("{{lw:{}}}:{}", self.namespace, counts.id);
                 let previous = counts.minute.saturating_sub(1);
@@ -274,7 +272,6 @@ impl RedisStore {
                 command.arg(format!("{base}:r:{}", counts.minute));
                 command.arg(format!("{base}:t:{previous}"));
                 command.arg(format!("{base}:t:{}", counts.minute));
-                command.arg(format!("{base}:p"));
             }
             command.arg(&self.gateway);
             command.arg(chunk.len());
@@ -287,7 +284,6 @@ impl RedisStore {
                 command.arg(counts.rpm_cur);
                 command.arg(counts.tpm_prev);
                 command.arg(counts.tpm_cur);
-                command.arg(i64::from(counts.in_flight));
             }
             pipeline.add_command(command);
         }
@@ -478,7 +474,6 @@ mod tests {
             tpm_cur: 0,
             rpm: true,
             tpm: true,
-            in_flight: 0,
             write: true,
             refresh_ttl: true,
             generation: 1,
@@ -548,17 +543,14 @@ mod tests {
         first.rpm_cur = 3;
         first.rpm_prev = 2;
         first.tpm_cur = 40;
-        first.in_flight = 2;
         let views = a.sync(&[first.clone()]).await.unwrap();
         assert_eq!(views[0].rpm_cur, 0, "no other gateway yet");
         assert_eq!(views[0].rpm_gateways, 1, "self counts");
-        assert_eq!(views[0].in_flight_gateways, 1);
 
         let mut second = counts("team:t", minute);
         second.rpm_cur = 4;
         second.rpm_prev = 1;
         second.tpm_prev = 10;
-        second.in_flight = 1;
         let views = b.sync(&[second]).await.unwrap();
         assert_eq!(
             (views[0].rpm_prev, views[0].rpm_cur),
@@ -567,13 +559,9 @@ mod tests {
         );
         assert_eq!((views[0].tpm_prev, views[0].tpm_cur), (0, 40));
         assert_eq!(views[0].rpm_gateways, 2);
-        assert_eq!(views[0].in_flight, 2, "the other gateway's slots");
-        assert_eq!(views[0].in_flight_gateways, 2);
 
         // Resending the same absolute counts overwrites, never adds.
-        let mut repeat = first;
-        repeat.in_flight = 0;
-        a.sync(&[repeat]).await.unwrap();
+        a.sync(&[first]).await.unwrap();
         let base = format!("{{lw:{namespace}}}:team:t");
         let own: i64 = redis::cmd("HGET")
             .arg(format!("{base}:r:{minute}"))
@@ -589,34 +577,13 @@ mod tests {
             .await
             .unwrap();
         assert!((0..=150_000).contains(&ttl), "counter TTL {ttl}");
-        let ttl: i64 = redis::cmd("PTTL")
-            .arg(format!("{base}:p"))
-            .query_async(&mut connection)
-            .await
-            .unwrap();
-        assert!((0..=10_000).contains(&ttl), "in-flight TTL {ttl}");
 
-        // A field with an ancient Redis-time stamp is ignored and deleted.
-        let _: i64 = redis::cmd("HSET")
-            .arg(format!("{base}:p"))
-            .arg("stale")
-            .arg("5:0")
-            .query_async(&mut connection)
-            .await
-            .unwrap();
         let mut read_only = counts("team:t", minute);
         read_only.write = false;
         read_only.refresh_ttl = false;
         let views = a.sync(&[read_only]).await.unwrap();
-        assert_eq!(views[0].in_flight, 1, "only the fresh b slot");
-        assert_eq!(views[0].in_flight_gateways, 2, "a and b, not stale");
-        let exists: i64 = redis::cmd("HEXISTS")
-            .arg(format!("{base}:p"))
-            .arg("stale")
-            .query_async(&mut connection)
-            .await
-            .unwrap();
-        assert_eq!(exists, 0, "the stale field was deleted");
+        assert_eq!((views[0].rpm_prev, views[0].rpm_cur), (1, 4));
+        assert_eq!(views[0].rpm_gateways, 2);
         let views = b.sync(&[counts("team:t", minute)]).await.unwrap();
         assert_eq!(views[0].rpm_cur, 3);
         cleanup(&mut connection, &namespace).await;
@@ -652,11 +619,6 @@ mod tests {
 
         let ttl = pttl(&mut connection, format!("{base}:r:{minute}")).await;
         assert!((0..=150_000).contains(&ttl) && ttl > 0, "counter TTL {ttl}");
-        let ttl = pttl(&mut connection, format!("{base}:p")).await;
-        assert!(
-            (0..=10_000).contains(&ttl) && ttl > 0,
-            "in-flight TTL {ttl}"
-        );
         let exists: i64 = redis::cmd("EXISTS")
             .arg(format!("{base}:r:{}", minute - 1))
             .query_async(&mut connection)
@@ -764,7 +726,6 @@ mod tests {
                 RateLimit {
                     requests_per_minute: 2,
                     tokens_per_minute: 0,
-                    max_parallel_requests: 0,
                 },
             )],
             team_label: 0,
@@ -774,9 +735,9 @@ mod tests {
 
         // A admits one and syncs; B admits one, syncs and applies A's count;
         // A then refreshes its read-only view and both reject a third request.
-        drop(registry_a.admit(&key).unwrap());
+        registry_a.admit(&key).unwrap();
         push(&registry_a, &store_a).await;
-        drop(registry_b.admit(&key).unwrap());
+        registry_b.admit(&key).unwrap();
         push(&registry_b, &store_b).await;
         push(&registry_a, &store_a).await;
         assert!(registry_a.admit(&key).is_err());

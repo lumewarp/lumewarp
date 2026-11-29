@@ -416,8 +416,6 @@ pub struct RateLimits {
     pub requests_per_minute: u32,
     #[serde(default)]
     pub tokens_per_minute: u64,
-    #[serde(default)]
-    pub max_parallel_requests: u32,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -452,8 +450,6 @@ pub struct KeyScope {
     pub requests_per_minute: u32,
     #[serde(default)]
     pub tokens_per_minute: u64,
-    #[serde(default)]
-    pub max_parallel_requests: u32,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -786,7 +782,6 @@ fn rate_limit_scope(prefix: &str, id: &str, limits: &RateLimits) -> pb::RateLimi
         limit: Some(pb::RateLimit {
             requests_per_minute: limits.requests_per_minute,
             tokens_per_minute: limits.tokens_per_minute,
-            max_parallel_requests: limits.max_parallel_requests,
         }),
     }
 }
@@ -1101,7 +1096,6 @@ impl Config {
                         limit: Some(pb::RateLimit {
                             requests_per_minute: scope.requests_per_minute,
                             tokens_per_minute: scope.tokens_per_minute,
-                            max_parallel_requests: scope.max_parallel_requests,
                         }),
                     })
                     .collect(),
@@ -1865,7 +1859,7 @@ keys:
     status: revoked
     expires_at_unix_ms: 5
     allowed_models: [m1]
-    rate_limits: {{ max_parallel_requests: 2 }}
+    rate_limits: {{ tokens_per_minute: 2 }}
   - {{ key_id: k2, key_sha256: '{}' }}
 "#,
             "c".repeat(64)
@@ -1920,7 +1914,7 @@ keys:
     scopes:
       - {{ id: 'org:o1', requests_per_minute: 1000 }}
       - {{ id: 'team:t1', requests_per_minute: 100 }}
-      - {{ id: 'sa:s1', max_parallel_requests: 2 }}
+      - {{ id: 'sa:s1', tokens_per_minute: 2 }}
       - {{ id: 'key:k1', tokens_per_minute: 10 }}
 "#
         );
@@ -2017,5 +2011,22 @@ keys:
             Config::parse("keys: [{key_id: k, key_sha256: x, bogus: 1}]"),
             Err(ConfigError::Parse(_))
         ));
+    }
+
+    #[test]
+    fn rejects_the_removed_max_parallel_requests() {
+        let hash = "a".repeat(64);
+        for yaml in [
+            "teams:\n  - {id: t1, rate_limits: {max_parallel_requests: 2}}".to_owned(),
+            format!(
+                "keys:\n  - {{key_id: k, key_sha256: '{hash}', rate_limits: {{max_parallel_requests: 2}}}}"
+            ),
+            format!(
+                "keys:\n  - {{key_id: k, key_sha256: '{hash}', scopes: [{{id: 'team:t1', max_parallel_requests: 2}}]}}"
+            ),
+        ] {
+            let message = Config::parse(&yaml).unwrap_err().to_string();
+            assert!(message.contains("max_parallel_requests"), "{message}");
+        }
     }
 }

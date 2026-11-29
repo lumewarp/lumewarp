@@ -2993,7 +2993,8 @@ export interface components {
             tpm_limit?: number | null;
             /**
              * Max Parallel
-             * @description Concurrent requests in this zone; null = no limit at this level.
+             * @deprecated
+             * @description Ignored; accepted for compatibility.
              */
             max_parallel?: number | null;
             /**
@@ -3053,8 +3054,6 @@ export interface components {
             rpm_limit: number | null;
             /** Tpm Limit */
             tpm_limit: number | null;
-            /** Max Parallel */
-            max_parallel: number | null;
             owner_kind: components["schemas"]["KeyOwnerKind"];
             /** User Id */
             user_id: string | null;
@@ -3239,7 +3238,8 @@ export interface components {
             tpm_limit?: number | null;
             /**
              * Max Parallel
-             * @description Concurrent requests in this zone; null = no limit at this level.
+             * @deprecated
+             * @description Ignored; accepted for compatibility.
              */
             max_parallel?: number | null;
             /**
@@ -3656,8 +3656,6 @@ export interface components {
             rpm_limit: number | null;
             /** Tpm Limit */
             tpm_limit: number | null;
-            /** Max Parallel */
-            max_parallel: number | null;
         };
         /**
          * MeMcpGrantOut
@@ -3849,8 +3847,6 @@ export interface components {
             rpm_limit?: number | null;
             /** Tpm Limit */
             tpm_limit?: number | null;
-            /** Max Parallel */
-            max_parallel?: number | null;
             /** Budget Nano Usd */
             budget_nano_usd?: number | null;
             /**
@@ -4425,8 +4421,6 @@ export interface components {
             rpm_limit?: number | null;
             /** Tpm Limit */
             tpm_limit?: number | null;
-            /** Max Parallel */
-            max_parallel?: number | null;
             /** Budget Nano Usd */
             budget_nano_usd?: number | null;
             /**
@@ -5483,8 +5477,6 @@ export interface components {
             rpm_limit?: number | null;
             /** Tpm Limit */
             tpm_limit?: number | null;
-            /** Max Parallel */
-            max_parallel?: number | null;
             /** Budget Nano Usd */
             budget_nano_usd?: number | null;
             /**
@@ -5794,8 +5786,6 @@ export interface components {
             member_rpm_default?: number | null;
             /** Member Tpm Default */
             member_tpm_default?: number | null;
-            /** Member Max Parallel Default */
-            member_max_parallel_default?: number | null;
             /** Max Keys Per Member */
             max_keys_per_member?: number | null;
             /** Max Member Key Lifetime Seconds */
@@ -5848,8 +5838,6 @@ export interface components {
             rpm_limit?: number | null;
             /** Tpm Limit */
             tpm_limit?: number | null;
-            /** Max Parallel */
-            max_parallel?: number | null;
             /** Budget Nano Usd */
             budget_nano_usd?: number | null;
             /**
@@ -6708,8 +6696,8 @@ export interface components {
          * @description `PUT /zones/{zone}/limits`: the owner and its limits in that zone.
          *
          *     Exactly one owner shape: `org_id` alone, `team_id` alone, `team_id` + `user_id`, or
-         *     `team_id` + `service_account_id`. Every limit is optional; null (or omitting all four)
-         *     means no limit at this level in the zone.
+         *     `team_id` + `service_account_id`. Every limit is optional; null (or omitting every
+         *     limit) means no limit at this level in the zone.
          */
         ZoneLimitSet: {
             /**
@@ -6744,7 +6732,8 @@ export interface components {
             tpm_limit?: number | null;
             /**
              * Max Parallel
-             * @description Concurrent requests in this zone; null = no limit at this level.
+             * @deprecated
+             * @description Ignored; accepted for compatibility.
              */
             max_parallel?: number | null;
             /**
@@ -6762,8 +6751,6 @@ export interface components {
             rpm_limit?: number | null;
             /** Tpm Limit */
             tpm_limit?: number | null;
-            /** Max Parallel */
-            max_parallel?: number | null;
             /** Budget Nano Usd */
             budget_nano_usd?: number | null;
         };
@@ -6776,8 +6763,6 @@ export interface components {
             rpm_limit?: number | null;
             /** Tpm Limit */
             tpm_limit?: number | null;
-            /** Max Parallel */
-            max_parallel?: number | null;
         };
         /**
          * ZoneMemberDefaultsSet
@@ -6804,7 +6789,8 @@ export interface components {
             tpm_limit?: number | null;
             /**
              * Max Parallel
-             * @description Concurrent requests in this zone; null = no limit at this level.
+             * @deprecated
+             * @description Ignored; accepted for compatibility.
              */
             max_parallel?: number | null;
         };

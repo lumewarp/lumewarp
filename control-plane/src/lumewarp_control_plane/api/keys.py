@@ -227,7 +227,7 @@ async def _check_key_limits(
     shrank a PATCH of another limit (or of an unchanged one) still succeeds. The other
     fields are passed as None and therefore not validated.
     """
-    supplied = body.model_fields_set & {"rpm_limit", "tpm_limit", "max_parallel"}
+    supplied = body.model_fields_set & {"rpm_limit", "tpm_limit"}
     changed = {field for field in supplied if create or getattr(body, field) != getattr(key, field)}
     if not changed:
         return
@@ -236,7 +236,6 @@ async def _check_key_limits(
         effective,
         rpm_limit=body.rpm_limit if "rpm_limit" in changed else None,
         tpm_limit=body.tpm_limit if "tpm_limit" in changed else None,
-        max_parallel=body.max_parallel if "max_parallel" in changed else None,
     )
 
 
@@ -953,7 +952,6 @@ async def create_key(
             expires_at=expires_at,
             rpm_limit=body.rpm_limit,
             tpm_limit=body.tpm_limit,
-            max_parallel=body.max_parallel,
             created_by_user_id=authz.user_id,
             **owner,
         )
@@ -1049,7 +1047,7 @@ async def update_key(
                 expires_at=body.expires_at,
             )
             row.expires_at = body.expires_at
-        limit_fields = ("rpm_limit", "tpm_limit", "max_parallel")
+        limit_fields = ("rpm_limit", "tpm_limit")
         if body.model_fields_set & set(limit_fields):
             # The owner's effective limits cap the key. A limits-only PATCH never touches
             # `lifecycle` or `suspended_reason`; those stay with their own branches.

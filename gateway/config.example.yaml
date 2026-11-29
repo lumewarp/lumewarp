@@ -101,7 +101,7 @@ aliases:
 teams:
   - id: team-research
     name: Research
-    rate_limits: { requests_per_minute: 600, max_parallel_requests: 32 }
+    rate_limits: { requests_per_minute: 600 }
 
 # Virtual keys. Uncomment to require keys; any configured key turns auth on.
 # keys:

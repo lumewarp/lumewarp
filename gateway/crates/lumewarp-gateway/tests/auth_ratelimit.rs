@@ -193,9 +193,9 @@ async fn rpm_exhaustion_and_retry_after() {
 
 #[tokio::test]
 async fn team_scope_is_shared_across_keys() {
-    let mut mock = Mock::start(Behavior::ControlledStream).await;
+    let mock = Mock::start(Behavior::Json).await;
     let extra = yaml(
-        "  - {id: team-a, rate_limits: {max_parallel_requests: 1}}\n  - {id: team-b}\n",
+        "  - {id: team-a, rate_limits: {requests_per_minute: 1}}\n  - {id: team-b}\n",
         &[
             ("a1", ", team_id: team-a"),
             ("a2", ", team_id: team-a"),
@@ -203,31 +203,19 @@ async fn team_scope_is_shared_across_keys() {
         ],
     );
     let gateway = start(&mock, &extra).await;
-    let held = first_event(post(&gateway, "a1", STREAM).await).await;
-    let control = mock.next().await.stream.unwrap();
-    for secret in ["a1", "a2"] {
-        let (code, retry, body) = status(&gateway, secret).await;
-        assert_eq!(code, 429, "{secret}");
-        assert_eq!(retry.as_deref(), Some("1"));
-        assert_eq!(body["error"]["code"], "rate_limit_exceeded");
-    }
-    // Another team is unaffected.
+    assert_eq!(status(&gateway, "a1").await.0, 200);
+    // Both keys of team-a share the one request; team-b is unaffected.
+    let (code, _, body) = status(&gateway, "a2").await;
+    assert_eq!(code, 429);
+    assert_eq!(body["error"]["code"], "rate_limit_exceeded");
     assert_eq!(status(&gateway, "b1").await.0, 200);
-    mock.next().await;
-    // Finishing the stream frees the team slot.
-    control.frames.send(Bytes::from_static(LAST)).await.unwrap();
-    drop(control.frames);
-    bounded(held.collect()).await.unwrap();
-    assert_eq!(status(&gateway, "a2").await.0, 200);
 }
 
+/// A client disconnect closes the upstream stream it no longer needs.
 #[tokio::test]
-async fn max_parallel_released_on_client_disconnect() {
+async fn client_disconnect_closes_the_upstream_stream() {
     let mut mock = Mock::start(Behavior::ControlledStream).await;
-    let extra = yaml(
-        "  []\n",
-        &[("p", ", rate_limits: {max_parallel_requests: 1}")],
-    );
+    let extra = yaml("  []\n", &[("p", "")]);
     let gateway = start(&mock, &extra).await;
     // Own the connection so aborting it is a real TCP disconnect.
     let socket = bounded(tokio::net::TcpStream::connect(gateway.addr))
@@ -248,7 +236,6 @@ async fn max_parallel_released_on_client_disconnect() {
     let response = bounded(sender.send_request(request)).await.unwrap();
     let body = first_event(response).await;
     let control = mock.next().await.stream.unwrap();
-    assert_eq!(status(&gateway, "p").await.0, 429);
     drop(body);
     drop(sender);
     driver.abort();
@@ -261,18 +248,6 @@ async fn max_parallel_released_on_client_disconnect() {
         .await
         .expect("gateway kept the upstream stream after client disconnect")
         .unwrap();
-    // The permit is released with the response body.
-    let code = bounded(async {
-        loop {
-            let (code, _, _) = status(&gateway, "p").await;
-            if code != 429 {
-                return code;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await;
-    assert_eq!(code, 200);
 }
 
 #[tokio::test]

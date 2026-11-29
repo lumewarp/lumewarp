@@ -267,10 +267,12 @@ the removed `Accept-Encoding` is forwarded as is and counted in
 | `keys[].allow_all_models` | `false` | Allow every name, present and future. |
 | `keys[].allowed_models` | `[]` | Names of any kind the key may call when `allow_all_models` is false. A grant covers exactly that name: a router's members and an alias's target need their own. **Fail-closed:** a key with neither may call nothing. |
 | `keys[].rate_limits` | Absent | Limits for this key alone (scope `key:<key_id>`). |
-| `keys[].scopes` | Absent | Explicit scopes: a list of `{id, requests_per_minute, tokens_per_minute, max_parallel_requests}`. Replaces the team/key shorthand for this key and lets a standalone config reproduce the control plane's `org:`/`member:`/`sa:` levels. At most four; the gateway rejects a snapshot with more. |
+| `keys[].scopes` | Absent | Explicit scopes: a list of `{id, requests_per_minute, tokens_per_minute}`. Replaces the team/key shorthand for this key and lets a standalone config reproduce the control plane's `org:`/`member:`/`sa:` levels. At most four; the gateway rejects a snapshot with more. |
 
-`rate_limits` objects have `requests_per_minute`, `tokens_per_minute` and
-`max_parallel_requests` (each `0`/absent = unlimited). They are compiled into
+`rate_limits` objects have `requests_per_minute` and `tokens_per_minute`
+(each `0`/absent = unlimited). These are the only two dimensions: a file that
+sets any other key under `rate_limits` or `scopes[]` fails to parse at startup.
+They are compiled into
 per-key `RateLimitScope`s (team scope first, then key scope); the control plane can
 also emit `org:<id>` and `member:<id>`/`sa:<id>`, one per level that sets a limit.
 A key has at most four scopes; a snapshot with more is NACKed INVALID_CONFIG.
@@ -283,12 +285,10 @@ first joins the scope; without Redis, N gateways allow up to N times the limit.
 `requests_per_minute` and `tokens_per_minute` are sliding-window counters on
 wall-clock minutes: the current and the previous minute count, with the previous one
 fading out as the minute elapses, so a burst is not followed by a second full burst at
-the next minute boundary. `max_parallel_requests` is an in-flight gauge: a request
-holds its slots until the response body ends, errors or is dropped. A request
-acquires all of its scopes or none: requests-per-minute and parallel slots are
-checked before forwarding; `tokens_per_minute` is charged after usage is known and
-blocks later requests while the window stays full. A rejection is 429
-`rate_limit_exceeded` with `Retry-After` (1–60 s).
+the next minute boundary. A request acquires all of its scopes or none:
+`requests_per_minute` is checked before forwarding; `tokens_per_minute` is charged
+after usage is known and blocks later requests while the window stays full. A
+rejection is 429 `rate_limit_exceeded` with `Retry-After` (1–60 s).
 
 ## Routing
 

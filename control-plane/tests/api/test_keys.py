@@ -44,7 +44,7 @@ async def test_member_creates_and_manages_only_own_key(client, committed) -> Non
     assert key["owner_active"] is True
     assert not {"secret", "key_hash"} & key.keys()
     assert key["model_access"] == "inherit"
-    assert (key["rpm_limit"], key["tpm_limit"], key["max_parallel"]) == (None, None, None)
+    assert (key["rpm_limit"], key["tpm_limit"]) == (None, None)
     assert (
         client.post(
             path, json={"name": "impersonate", "user_id": str(other.id)}, headers=auth(token)

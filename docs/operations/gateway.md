@@ -199,47 +199,43 @@ support it. Non-stream usage is parsed from a bounded copy of the response body.
 
 ## Shared rate limits
 
-By default each gateway counts a key's `requests_per_minute`, `tokens_per_minute` and
-`max_parallel_requests` for itself, so N gateways allow up to N times a configured
+By default each gateway counts a key's `requests_per_minute` and
+`tokens_per_minute` for itself, so N gateways allow up to N times a configured
 limit. Setting `--shared-limits-redis-url` (both modes) makes the gateways that use the
 same Redis and namespace share one window instead.
 
 The request path never touches Redis. A background task every
 `--shared-limits-sync-ms` sends this gateway's dirty per-minute counts (absolute
-values, so a retry overwrites and never double-counts) and its in-flight gauge in one
-pipelined script per 250 scopes, then applies the other gateways' counts to the local
-limiter. Only scopes whose counters changed since the last successful sync are written;
-a clean scope with counts in the current or previous minute is a read-only entry. Dirty,
-in-flight, finite-share and multi-gateway scopes are read every interval; a clean scope
-with only local counts and one gateway is read every fifth interval (it notices a
-joining gateway within at most five intervals). Key TTLs are set whenever a write
-creates a field or key and refreshed at most every five seconds per scope; the in-flight
-hash is extended on every sync, so one missed refresh cannot make every gateway's slots
-disappear. The interval doubles (up to 1 s) when a sync takes more than half of it; only
-a successful sync steps it back down, and a connect failure leaves it unchanged. A sync
-that finds a connect in flight waits for it inside its own timeout. The interval must
-exceed the Redis round-trip time plus the script time; measure it on the deployment's
-Redis.
+values, so a retry overwrites and never double-counts) in one pipelined script per 250
+scopes, then applies the other gateways' counts to the local limiter. Only scopes whose
+counters changed since the last successful sync are written; a clean scope with counts
+in the current or previous minute is a read-only entry. Dirty, finite-share and
+multi-gateway scopes are read every interval; a clean scope with only local counts and
+one gateway is read every fifth interval (it notices a joining gateway within at most
+five intervals). The gateway count of a scope comes from the gateways with a positive
+rpm or tpm count in the current or previous minute; an idle scope that has no counts on
+any gateway is not read. Key TTLs are set whenever a write creates a field or key and
+refreshed at most every five seconds per scope. The interval doubles (up to 1 s) when a
+sync takes more than half of it; only a successful sync steps it back down, and a
+connect failure leaves it unchanged. A sync that finds a connect in flight waits for it
+inside its own timeout. The interval must exceed the Redis round-trip time plus the
+script time; measure it on the deployment's Redis.
 
-Between two syncs a gateway may use at most `ceil(headroom / n)` of a scope. `n` is per
-dimension: for rpm and tpm it counts the gateways with a positive count in the current
-or previous minute, and for max_parallel the gateways with a fresh in-flight entry
-(including zero). With one gateway the behaviour is exactly the per-gateway limiter. A
-window may over-admit by about `n` requests, plus up to five sync intervals of traffic
-when a gateway first joins a scope (a clean gateway refreshes its read-only view every
-fifth interval).
+Between two syncs a gateway may use at most `ceil(headroom / n)` of a scope's rpm
+limit. `n` counts the gateways with a positive rpm count in the current or previous
+minute. With one gateway the behaviour is exactly the per-gateway limiter. A window may
+over-admit by about `n` requests, plus up to five sync intervals of traffic when a
+gateway first joins a scope (a clean gateway refreshes its read-only view every fifth
+interval).
 
 The store layout is namespaced as `{lw:<namespace>}:<scope>:`: one hash per scope,
-dimension and minute (`HSET` of the gateway's absolute count under a process-local random
-instance key, separate from the control-plane-assigned gateway id,
-150 s expiry) and one hash per scope for in-flight values (`<n>:<redis_unix_ms>`,
-entries older than 3 s ignored and deleted, 10 s expiry extended on every sync). A zero
-count is an `HDEL`, not a zero-valued field or key. A key created by a write always gets
-its expiry immediately, so even a gateway killed in the refresh gap leaves nothing
-permanent. In-flight stamps and the staleness check use Redis's clock, so gateway clock
-skew cannot hide another gateway's slots; the minute keys use the gateway's wall clock,
-so keep hosts on NTP to line the windows up. A restarted process gets a new instance key,
-so its old fields expire with their keys. One Redis or Valkey 6.2+ endpoint is supported
+dimension and minute (`HSET` of the gateway's absolute count under a process-local
+random instance key, separate from the control-plane-assigned gateway id, 150 s
+expiry). A zero count is an `HDEL`, not a zero-valued field or key. A key created by a
+write always gets its expiry immediately, so even a gateway killed in the refresh gap
+leaves nothing permanent. The minute keys use the gateway's wall clock, so keep hosts
+on NTP to line the windows up. A restarted process gets a new instance key, so its old
+fields expire with their keys. One Redis or Valkey 6.2+ endpoint is supported
 (`rediss://` for TLS); Cluster and Sentinel are not.
 
 Redis is never on the critical path. After one second without a successful sync the
@@ -308,7 +304,8 @@ enforcement while it is reachable.
 ## Stream idle timeout
 
 `timeout_ms` of an upstream stops at the response headers, so an upstream that sends headers
-and then goes quiet would hold its `max_parallel` slot and the client connection forever.
+and then goes quiet would hold the model's in-flight reservation and the client
+connection forever.
 The gateway therefore aborts a response body that sends nothing for
 `server.stream_idle_timeout_ms` (default 300000, `0` disables) or
 `LUMEWARP_STREAM_IDLE_TIMEOUT_MS`, which wins (an invalid value is logged and ignored). It
@@ -317,11 +314,11 @@ between frames (time a slow client takes to read does not count), not the length
 stream, and applies to LLM response bodies, MCP responses and A2A responses. It is local to each gateway; the control plane
 does not send it.
 
-On expiry the client's response is cut (it sees a truncated chunked response, as for any
-other upstream failure after headers), the slot and guards are released, the usage event
-has outcome `upstream_error` with `error_code` `stream_idle_timeout`, and for an LLM
-response `lumewarp_upstream_errors_total{kind="stream"}` increments (MCP and A2A have no
-upstream error counter). There is no per-upstream
+On expiry the body ends with an error (the client sees a truncated chunked response, as
+for any other upstream failure after headers), the router's in-flight guard and the other
+guards are released, the usage event has outcome `upstream_error` with `error_code`
+`stream_idle_timeout`, and for an LLM response `lumewarp_upstream_errors_total{kind="stream"}`
+increments (MCP and A2A have no upstream error counter). There is no per-upstream
 override yet.
 
 ## Shutdown and current limitations

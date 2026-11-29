@@ -251,7 +251,6 @@ function rateLimits(team: Team) {
   const parts = [
     team.limits.rpm_limit !== null ? `${team.limits.rpm_limit} requests/min` : null,
     team.limits.tpm_limit !== null ? `${team.limits.tpm_limit.toLocaleString()} tokens/min` : null,
-    team.limits.max_parallel !== null ? `${team.limits.max_parallel} in parallel` : null,
   ].filter(Boolean);
   return parts.length ? <span>{parts.join(" · ")}</span> : <span className="text-muted-foreground">No limits</span>;
 }
@@ -285,7 +284,6 @@ function compactLimits(team: Team) {
   const parts = [
     team.limits.rpm_limit !== null ? `${team.limits.rpm_limit} rpm` : null,
     team.limits.tpm_limit !== null ? `${team.limits.tpm_limit.toLocaleString()} tpm` : null,
-    team.limits.max_parallel !== null ? `${team.limits.max_parallel} parallel` : null,
   ].filter(Boolean);
   return parts.length ? parts.join(" · ") : NONE;
 }

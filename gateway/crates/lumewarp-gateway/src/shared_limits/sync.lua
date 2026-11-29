@@ -1,11 +1,11 @@
 -- Push this gateway's absolute per-minute counts and return the view of the
 -- other gateways.
 --
--- KEYS: five per scope, in order: rpm previous-minute hash, rpm current-minute
---       hash, tpm previous-minute hash, tpm current-minute hash, in-flight hash.
--- ARGV: gateway id, scope count, then nine per scope:
+-- KEYS: four per scope, in order: rpm previous-minute hash, rpm current-minute
+--       hash, tpm previous-minute hash, tpm current-minute hash.
+-- ARGV: gateway id, scope count, then eight per scope:
 --       write (1/0), refresh_ttl (1/0), use_rpm (1/0), use_tpm (1/0),
---       rpm_prev, rpm_cur, tpm_prev, tpm_cur, in_flight.
+--       rpm_prev, rpm_cur, tpm_prev, tpm_cur.
 --
 -- A dimension the scope has no limit in is not read or written; its returned
 -- counts are zero, which is what apply_sync expects for that dimension.
@@ -17,22 +17,13 @@
 -- immediately; the caller additionally asks for a periodic refresh at most
 -- every five seconds. A zero count is an HDEL, never a zero-valued field.
 --
--- `in_flight` is always written (even 0) for every scope in the batch, so the
--- gateway count covers every live gateway that knows the scope. Stamps and
--- the 3 s staleness check use Redis's own clock, not the gateway's. A crashed
--- gateway's slots free within that window.
---
--- Returns eight integers per scope: others' rpm_prev, rpm_cur, tpm_prev,
--- tpm_cur, rpm_gateways, tpm_gateways, others' in_flight,
--- in_flight_gateways.
+-- Returns six integers per scope: others' rpm_prev, rpm_cur, tpm_prev,
+-- tpm_cur, rpm_gateways, tpm_gateways.
 
 local gateway = ARGV[1]
 local scopes = tonumber(ARGV[2])
 local out = {}
 local arg = 3
-
-local clock = redis.call('TIME')
-local now_ms = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
 
 -- One HGETALL per hash: the other gateways' sum and the set of gateways
 -- with a positive count.
@@ -77,12 +68,11 @@ local function set_count(hash, value)
 end
 
 for s = 0, scopes - 1 do
-  local k = s * 5
+  local k = s * 4
   local r_prev = KEYS[k + 1]
   local r_cur = KEYS[k + 2]
   local t_prev = KEYS[k + 3]
   local t_cur = KEYS[k + 4]
-  local parallel = KEYS[k + 5]
 
   local write = tonumber(ARGV[arg]); arg = arg + 1
   local refresh_ttl = tonumber(ARGV[arg]); arg = arg + 1
@@ -92,7 +82,6 @@ for s = 0, scopes - 1 do
   local rpm_cur = tonumber(ARGV[arg]); arg = arg + 1
   local tpm_prev = tonumber(ARGV[arg]); arg = arg + 1
   local tpm_cur = tonumber(ARGV[arg]); arg = arg + 1
-  local in_flight = tonumber(ARGV[arg]); arg = arg + 1
 
   if write == 1 then
     if use_rpm == 1 then
@@ -104,40 +93,12 @@ for s = 0, scopes - 1 do
       set_count(t_cur, tpm_cur)
     end
   end
-  redis.call('HSET', parallel, gateway, tostring(in_flight) .. ':' .. tostring(now_ms))
-  -- A live gateway writes its in-flight field on every sync; keeping the
-  -- hash alive this way means one slow refresh can never make every
-  -- gateway's slots disappear for an interval.
-  redis.call('PEXPIRE', parallel, 10000)
 
   if refresh_ttl == 1 then
     redis.call('PEXPIRE', r_prev, 150000)
     redis.call('PEXPIRE', r_cur, 150000)
     redis.call('PEXPIRE', t_prev, 150000)
     redis.call('PEXPIRE', t_cur, 150000)
-  end
-
-  local others_parallel = 0
-  local gateways = 0
-  local fields = redis.call('HGETALL', parallel)
-  for i = 1, #fields, 2 do
-    local field = fields[i]
-    local value = fields[i + 1]
-    local colon = string.find(value, ':', 1, true)
-    local n = nil
-    local stamped = nil
-    if colon then
-      n = tonumber(string.sub(value, 1, colon - 1))
-      stamped = tonumber(string.sub(value, colon + 1))
-    end
-    if not n or not stamped or (now_ms - stamped) > 3000 then
-      redis.call('HDEL', parallel, field)
-    else
-      if field ~= gateway then
-        others_parallel = others_parallel + n
-      end
-      gateways = gateways + 1
-    end
   end
 
   local rpm_prev_total, rpm_cur_total, rpm_gateways = 0, 0, 0
@@ -161,8 +122,6 @@ for s = 0, scopes - 1 do
   out[#out + 1] = tpm_cur_total
   out[#out + 1] = rpm_gateways
   out[#out + 1] = tpm_gateways
-  out[#out + 1] = others_parallel
-  out[#out + 1] = gateways
 end
 
 return out

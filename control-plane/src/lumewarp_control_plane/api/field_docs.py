@@ -41,7 +41,6 @@ BY_NAME: dict[str, str] = {
     "a2a_agents": "A2A agent names granted when `a2a_access` is `list`; empty denies all.",
     "rpm_limit": "Requests per minute in this zone; null = no limit at this level.",
     "tpm_limit": "Tokens per minute in this zone; null = no limit at this level.",
-    "max_parallel": "Concurrent requests in this zone; null = no limit at this level.",
     "budget_nano_usd": (
         "Budget per UTC calendar month in nano-USD (1e-9 USD) in this zone; null = none."
     ),
@@ -59,10 +58,6 @@ BY_NAME: dict[str, str] = {
     ),
     "member_tpm_default": (
         "Tokens per minute for each member who has no limit of their own; capped by the"
-        " team's limit. null = none."
-    ),
-    "member_max_parallel_default": (
-        "Concurrent requests for each member who has no limit of their own; capped by the"
         " team's limit. null = none."
     ),
     # Zones

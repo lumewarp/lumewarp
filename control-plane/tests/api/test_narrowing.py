@@ -32,7 +32,6 @@ async def test_owner_cannot_widen_team(client, committed, owner, policy, field) 
         allowed_models=["a", "b"],
         rpm_limit=100,
         tpm_limit=1000,
-        max_parallel=10,
         budget_nano_usd=1000,
     )
     user = await make_user(committed)
@@ -66,7 +65,6 @@ async def test_owner_cannot_widen_team(client, committed, owner, policy, field) 
     [
         ("rpm_limit", 101, 100),
         ("tpm_limit", 1001, 1000),
-        ("max_parallel", 11, 10),
         ("budget_nano_usd", 1001, 1000),
     ],
 )
@@ -78,7 +76,6 @@ async def test_owner_limits_cannot_widen_team(
         committed,
         rpm_limit=100,
         tpm_limit=1000,
-        max_parallel=10,
         budget_nano_usd=1000,
     )
     user = await make_user(committed)

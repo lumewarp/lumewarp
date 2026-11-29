@@ -706,7 +706,6 @@ mod tests {
             limit: Some(pb::RateLimit {
                 requests_per_minute: u32::MAX,
                 tokens_per_minute: u64::MAX,
-                max_parallel_requests: u32::MAX,
             }),
         };
         let mut s = base();
@@ -725,13 +724,13 @@ mod tests {
             let limiters = &routing_table.runtime.limiters;
             for _ in 0..10_000 {
                 if let Ok(caller) = authenticate(routing_table, &headers) {
-                    drop(black_box(limiters.admit(&caller)));
+                    let _ = black_box(limiters.admit(&caller));
                 }
             }
             let start = Instant::now();
             for _ in 0..N {
                 if let Ok(caller) = authenticate(black_box(routing_table), black_box(&headers)) {
-                    drop(black_box(limiters.admit(&caller)));
+                    let _ = black_box(limiters.admit(&caller));
                 }
             }
             let ns = start.elapsed().as_nanos() as f64 / f64::from(N);

@@ -126,7 +126,6 @@ def self_service(request, binaries):
                     "team_id": state.team["id"],
                     "rpm_limit": RPM_LIMIT,
                     "tpm_limit": TPM_LIMIT,
-                    "max_parallel": 16,
                     "budget_nano_usd": TEAM_BUDGET,
                 },
             )
@@ -550,7 +549,6 @@ def test_01_users_me_lists_the_team_with_models_limits_and_budget(self_service):
     assert team["limits"] == {
         "rpm_limit": RPM_LIMIT,
         "tpm_limit": TPM_LIMIT,
-        "max_parallel": 16,
     }
     assert team["key_limits"] == {
         "max_keys_per_member": MAX_KEYS,

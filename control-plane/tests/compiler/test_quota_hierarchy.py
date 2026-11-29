@@ -53,7 +53,6 @@ async def test_four_levels_org_team_owner_key(factory) -> None:
             model_access=LIST,
             rpm_limit=1000,
             tpm_limit=1_000_000,
-            max_parallel=100,
         )
         await factories.grant(s, org, ["a", "b", "c"])
         team = await factories.make_team(
@@ -63,7 +62,6 @@ async def test_four_levels_org_team_owner_key(factory) -> None:
             allowed_models=["b", "c"],
             rpm_limit=100,
             tpm_limit=50_000,
-            max_parallel=20,
         )
         user = await factories.make_user(s)
         await factories.make_member(
@@ -74,7 +72,7 @@ async def test_four_levels_org_team_owner_key(factory) -> None:
             allowed_models=["c", "d"],
             rpm_limit=50,
         )
-        key = await add_key(s, team, user, rpm_limit=10, tpm_limit=1_000, max_parallel=2)
+        key = await add_key(s, team, user, rpm_limit=10, tpm_limit=1_000)
 
     wire = key_of(await compile_(factory), key)
     assert scopes(wire.policy) == [
@@ -83,7 +81,6 @@ async def test_four_levels_org_team_owner_key(factory) -> None:
             pb.RateLimit(
                 requests_per_minute=1000,
                 tokens_per_minute=1_000_000,
-                max_parallel_requests=100,
             ),
         ),
         (
@@ -91,7 +88,6 @@ async def test_four_levels_org_team_owner_key(factory) -> None:
             pb.RateLimit(
                 requests_per_minute=100,
                 tokens_per_minute=50_000,
-                max_parallel_requests=20,
             ),
         ),
         (
@@ -103,7 +99,6 @@ async def test_four_levels_org_team_owner_key(factory) -> None:
             pb.RateLimit(
                 requests_per_minute=10,
                 tokens_per_minute=1_000,
-                max_parallel_requests=2,
             ),
         ),
     ]
@@ -117,9 +112,7 @@ async def test_member_defaults_apply_without_a_membership_row(factory) -> None:
     await seed_scope(factory)
     async with factory() as s, s.begin():
         org = await factories.make_org(s)
-        team = await factories.make_team(
-            s, org=org, rpm_limit=100, member_rpm_default=7, member_max_parallel_default=3
-        )
+        team = await factories.make_team(s, org=org, rpm_limit=100, member_rpm_default=7)
         user = await factories.make_user(s)
         # No make_member and no make_member policy: only team defaults exist.
         key = await add_key(s, team, user)
@@ -129,7 +122,7 @@ async def test_member_defaults_apply_without_a_membership_row(factory) -> None:
         (f"team:{team.id}", pb.RateLimit(requests_per_minute=100)),
         (
             f"member:{member_scope_id(team.id, user.id)}",
-            pb.RateLimit(requests_per_minute=7, max_parallel_requests=3),
+            pb.RateLimit(requests_per_minute=7),
         ),
     ]
 

@@ -1,6 +1,6 @@
 //! LLM stream idle timeout end to end: the upstream sends one frame then stalls.
 //!
-//! The client body must end, the model's `max_parallel` slot must be free
+//! The client body must end, the model's in-flight guard must be released
 //! afterwards, a stream that keeps sending faster than the deadline must not be
 //! cut, and `0` disables the deadline. The MCP relay and A2A pump have unit
 //! tests next to their bodies, where both paths are deterministic.
@@ -24,7 +24,7 @@ fn key_hash() -> String {
 
 fn llm_yaml(upstream: std::net::SocketAddr) -> String {
     format!(
-        "upstreams:\n  - {{name: u, kind: openai_compatible, base_url: 'http://{upstream}/prefix/v1', api_key_env: LUMEWARP_IDLE_UPSTREAM_KEY, timeout_ms: 5000}}\nmodels:\n  - {{type: llm, name: d, upstream: u, upstream_model: actual}}\nrouters:\n  - {{name: public, members: [{{model: d}}], strategy: least_in_flight}}\nkeys:\n  - key_id: k\n    key_sha256: '{}'\n    allow_all_models: true\n    rate_limits: {{max_parallel_requests: 1}}\n",
+        "upstreams:\n  - {{name: u, kind: openai_compatible, base_url: 'http://{upstream}/prefix/v1', api_key_env: LUMEWARP_IDLE_UPSTREAM_KEY, timeout_ms: 5000}}\nmodels:\n  - {{type: llm, name: d, upstream: u, upstream_model: actual}}\nrouters:\n  - {{name: public, members: [{{model: d}}], strategy: least_in_flight}}\nkeys:\n  - key_id: k\n    key_sha256: '{}'\n    allow_all_models: true\n",
         key_hash()
     )
 }
@@ -56,7 +56,7 @@ async fn chat(gateway: &Gateway, stream: bool) -> Response<Incoming> {
 }
 
 #[tokio::test]
-async fn llm_stream_ends_on_idle_and_frees_the_parallel_slot() {
+async fn llm_stream_ends_on_idle_and_releases_the_guard() {
     let mut mock = Mock::start(Behavior::ControlledStream).await;
     let gateway = llm_gateway(mock.addr, TIMEOUT_MS).await;
 
@@ -76,7 +76,14 @@ async fn llm_stream_ends_on_idle_and_frees_the_parallel_slot() {
     );
     drop(body);
 
-    // The timed-out request released its `max_parallel_requests: 1` slot.
+    // The timed-out request released the model's in-flight guard.
+    assert_eq!(
+        gateway
+            .metrics()
+            .await
+            .value("lumewarp_in_flight_requests", &[("model", "d")]),
+        0.0
+    );
     let second = chat(&gateway, true).await;
     assert_eq!(second.status(), 200, "second request was not admitted");
     drop(second);

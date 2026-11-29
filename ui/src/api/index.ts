@@ -67,7 +67,6 @@ export type PolicyOut = Pick<
   | "a2a_agents"
   | "rpm_limit"
   | "tpm_limit"
-  | "max_parallel"
   | "budget_nano_usd"
 >;
 
