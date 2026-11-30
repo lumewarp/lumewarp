@@ -904,11 +904,16 @@ trap cleanup EXIT INT TERM
 # Start servers
 # --------------------------------------------------------------------------- #
 
+# A previous run's server can still be exiting (a mock that held 50k streams
+# takes seconds to close them), so wait a little before calling the port taken.
 require_port_free() {
-  local port="$1"
-  if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
-    die "port $port is already in use; free it or override MOCK_PORT/LUMEWARP_PORT/LITELLM_PORT"
-  fi
+  local port="$1" deadline=$((SECONDS + 30))
+  while (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; do
+    if (( SECONDS >= deadline )); then
+      die "port $port is already in use; free it or override MOCK_PORT/LUMEWARP_PORT/LITELLM_PORT"
+    fi
+    sleep 1
+  done
 }
 
 wait_for_http() {

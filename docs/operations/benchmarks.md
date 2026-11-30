@@ -236,10 +236,30 @@ worktrees, servers and scratch directory are removed on exit.
 
 ## Baseline
 
-The P0 baseline numbers belong in this table; they are recorded from the
-`bench/` run artifacts, not from a separate production measurement. Until that
-run is published, this row is a placeholder:
+The P0 baseline was recorded on 2026-11-30 from `bench/` run artifacts at
+`v0.5.0-13-gf2cb7f9`, once per runtime. The machine was a workstation, not a
+dedicated bench host: a 20-thread i7-12700 with 64 GB of memory under WSL2
+(fingerprint `a8ba86de1234`), with the default CPU sets (gateway 0-3, upstream
+4-5, db 6, control plane 7, load 8-19). Other services were running on it, so
+treat these numbers as this machine's reference rather than a target for other
+hardware. Host memory is PSS; container memory is the cgroup's `anon`.
 
-| Measure | Target | Baseline |
-| --- | --- | --- |
-| A6, p50, sse50k, soak, config propagation, feature costs | This installation's hardware | Pending P0 baseline |
+| Measure | Profile | Host | Container | Gate |
+| --- | --- | --- | --- | --- |
+| A6: overhead p99 at 1000 RPS | `--full` | 0.00 ms [-0.08 to 0.01] | 0.00 ms [-0.06 to 0.02] | pass |
+| Overhead p99 at 300 / 5000 / 10000 RPS | `--full` | 0.08 / 0.03 / 0.36 ms | 0.12 / -0.01 / 0.32 ms | informational |
+| Stream TTFT overhead p99, 1000 streams | `--full` | 1.47 ms | 0.80 ms | informational |
+| LiteLLM non-stream throughput | `--full` | about 330 rps (saturated from 1000 RPS) | about 290 to 330 rps | informational |
+| Overhead p50 at 100 RPS, mock 0 / 50 ms | `--p50` | 0.53 / 0.48 ms | 0.55 / 0.56 ms | **fail** (< 0.1 ms) |
+| 50k held SSE streams | `--sse50k` | 50,000 open, 0 errors, 1826 MiB, steady TTFT p50 51.8 ms | 50,000 open, 0 errors, 1862 MiB, steady TTFT p50 51.9 ms | pass (< 2 GiB) |
+| Soak, 1000 RPS for 1 h | `--soak` | 8.6 to 27.8 MiB, last-75% slope 3.40 MB/h, 0 errors, fd 14 to 22 | 13.2 to 19.8 MiB, last-75% slope 2.63 MB/h, 0 errors | pass (< 5 MB/h) |
+| Config propagation p99, small / 10k keys | `config_propagation.py` | 242 / 799 ms | 241 / 850 ms | pass (< 2000 ms) |
+| Feature costs at 1000 RPS, largest Δp99 | `feature_costs.py` | 0.13 ms | 0.18 ms | informational |
+
+Overhead in brackets is the min to max of three repetitions. The p50 gate is
+not met on this machine in either runtime, while the same gateway shows an
+overhead p50 of 0.02 to 0.19 ms between 1000 and 10000 RPS; the low-load
+cause has not been established yet. In the feature-cost runs, the control-plane
+variants (key auth and usage) raise gateway CPU from about 18% to about 29% of
+one core at 1000 RPS, with no measurable latency difference; the WASM router
+adds about 20 MiB of memory.
