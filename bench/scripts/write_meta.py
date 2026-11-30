@@ -11,6 +11,12 @@ two runs are only comparable when it matches.
 LiteLLM records its mode, image reference and resolved digest, and both
 gateways record the CPU set they ran on. `sse50k` is its own profile with its
 own config block.
+
+`schema_version` 3 adds `config.runtime` (`host` or `container`). In the
+container runtime the Lumewarp gateway and control-plane image references and
+digests are recorded under `config` and `versions`, and `binaries.lumewarp` is
+omitted (the gateway binary lives in the image). The runtime is not part of the
+machine fingerprint; compare.py refuses mixed runtimes on its own.
 """
 
 from __future__ import annotations
@@ -25,7 +31,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
 def _read_first(path: str, prefix: str) -> str | None:
@@ -269,8 +275,37 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--request-body", required=True)
     parser.add_argument("--mock-bin", required=True, type=Path)
     parser.add_argument("--sse-bench-bin", required=True, type=Path)
-    parser.add_argument("--lumewarp-bin", required=True, type=Path)
+    parser.add_argument(
+        "--lumewarp-bin",
+        type=Path,
+        default=None,
+        help="gateway binary (required in host runtime; unused in container runtime)",
+    )
+    parser.add_argument(
+        "--runtime",
+        choices=("host", "container"),
+        default="host",
+        help="whether the gateways ran as host processes or containers",
+    )
+    parser.add_argument(
+        "--lumewarp-gateway-image", default="", help="gateway image reference (container runtime)"
+    )
+    parser.add_argument(
+        "--lumewarp-gateway-image-digest",
+        default="",
+        help="repo@sha256 digest (or image id) of the gateway image",
+    )
+    parser.add_argument(
+        "--lumewarp-cp-image", default="", help="control-plane image reference (container runtime)"
+    )
+    parser.add_argument(
+        "--lumewarp-cp-image-digest",
+        default="",
+        help="repo@sha256 digest (or image id) of the control-plane image",
+    )
     args = parser.parse_args(argv)
+    if args.runtime == "host" and args.lumewarp_bin is None:
+        parser.error("--lumewarp-bin is required in host runtime")
 
     kernel = platform.release()
     cpusets = {
@@ -297,6 +332,7 @@ def main(argv: list[str]) -> int:
     machine["machine_fingerprint"] = _machine_fingerprint(machine)
 
     config: dict[str, object] = {
+        "runtime": args.runtime,
         "ports": {
             "mock": args.mock_port,
             "lumewarp": args.lumewarp_port,
@@ -323,6 +359,15 @@ def main(argv: list[str]) -> int:
         "embed_bytes": args.embed_bytes,
         "embed_rates": _parse_list(args.embed_rates) if args.embed_bytes else [],
     }
+    image_fields: dict[str, object] = {}
+    if args.runtime == "container":
+        image_fields = {
+            "lumewarp_gateway_image": args.lumewarp_gateway_image or None,
+            "lumewarp_gateway_image_digest": args.lumewarp_gateway_image_digest or None,
+            "lumewarp_cp_image": args.lumewarp_cp_image or None,
+            "lumewarp_cp_image_digest": args.lumewarp_cp_image_digest or None,
+        }
+        config.update(image_fields)
     if args.profile == "p50":
         config["p50"] = {
             "rate": args.p50_rate,
@@ -346,6 +391,12 @@ def main(argv: list[str]) -> int:
             "source_ips": args.sse50k_source_ips.split(),
         }
 
+    binaries: dict[str, object] = {}
+    if args.runtime == "host":
+        binaries["lumewarp"] = _binary_info(args.lumewarp_bin)
+    binaries["mock_upstream"] = _binary_info(args.mock_bin)
+    binaries["sse_bench"] = _binary_info(args.sse_bench_bin)
+
     meta = {
         "schema_version": SCHEMA_VERSION,
         "run_id": args.run_id,
@@ -363,12 +414,9 @@ def main(argv: list[str]) -> int:
             "python": _run(["python3", "--version"]),
             "rustc": _run(["rustc", "--version"]),
             "cargo": _run(["cargo", "--version"]),
+            **image_fields,
         },
-        "binaries": {
-            "lumewarp": _binary_info(args.lumewarp_bin),
-            "mock_upstream": _binary_info(args.mock_bin),
-            "sse_bench": _binary_info(args.sse_bench_bin),
-        },
+        "binaries": binaries,
         "config": config,
         "request": {"model": "mock", "body": json.loads(args.request_body)},
     }

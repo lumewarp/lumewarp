@@ -21,6 +21,15 @@ difference of the two median latencies; repetitions are not interleaved, so it
 is not a paired difference. Output: `feature_costs.json` and
 `feature_costs.md` in --out-dir. Stdlib only.
 
+BENCH_RUNTIME=container runs every gateway from LUMEWARP_GATEWAY_IMAGE (the
+standalone variants as `docker run --network host`, each with its own config
+mounted read-only) and the CP variants through `cp_harness.py up --runtime
+container` with LUMEWARP_CP_IMAGE as well; LUMEWARP_IMAGE_VERSION is the
+shorthand for the ghcr.io images. The images must exist locally or be pullable
+(this script does not build them; run.sh does). Container gateways are sampled
+with cgroup_sampler.py (memory = cgroup anon, no fd count) and the output
+records `runtime` and the image digests.
+
 CPU sets come from BENCH_CPUSET_GATEWAY / _UPSTREAM / _LOAD / _DB / _CP when
 set (the bench driver exports them). The WASM plugin is built with
 gateway/plugins/build.sh when cheapest-first.wasm is missing; oha is taken from
@@ -64,6 +73,7 @@ BENCH_DIR = Path(__file__).resolve().parents[1]
 ROOT = Path(__file__).resolve().parents[2]
 HARNESS = Path(__file__).resolve().parent / "cp_harness.py"
 SAMPLER = Path(__file__).resolve().parent / "proc_sampler.py"
+CGROUP_SAMPLER = Path(__file__).resolve().parent / "cgroup_sampler.py"
 MOCK_BIN = Path(os.environ.get("MOCK_BIN", BENCH_DIR / "mock-upstream/target/release/mock-upstream"))
 GATEWAY_BIN = Path(os.environ.get("LUMEWARP_BIN", ROOT / "gateway/target/release/lumewarp"))
 OHA_SHA256 = "620bb9e16fb53eabc9a3fc45f88bdb41fefa3fee5c05e75892011ce320391716"
@@ -92,6 +102,8 @@ SHARED_LIMIT_RPM = 1_000_000
 GATEWAY_URL_PATH = "/v1/chat/completions"
 REDIS_IMAGE = "redis:7-alpine"
 PG_LABEL = "lumewarp-bench=1"
+RUNTIMES = ("host", "container")
+CONTAINER_NOFILE = 1048576
 
 
 # --------------------------------------------------------------------------- #
@@ -113,6 +125,54 @@ def _tail(path: Path, lines: int = 40) -> str:
         return "\n".join(path.read_text(encoding="utf-8", errors="replace").splitlines()[-lines:])
     except OSError:
         return ""
+
+
+def summarize_cpu(path: Path) -> dict:
+    """summarize_samples, plus the cgroup sampler's `mem_kb` (kind from its sidecar)."""
+    import csv
+
+    summary = summarize_samples(path)
+    if summary["mem_kind"] is not None:
+        return summary
+    try:
+        with path.open(newline="", encoding="utf-8") as fh:
+            rows = list(csv.DictReader(fh))
+    except OSError:
+        return summary
+    if not rows or "mem_kb" not in rows[0]:
+        return summary
+    mem = [int(r["mem_kb"]) for r in rows if r.get("mem_kb") not in (None, "")]
+    if not mem:
+        return summary
+    kind = "cgroup_anon"
+    try:
+        sidecar = json.loads(Path(str(path) + ".meta.json").read_text(encoding="utf-8"))
+        kind = sidecar.get("mem_kind") or kind
+    except (OSError, ValueError, AttributeError):
+        pass
+    summary.update(
+        {
+            "avg_mem_mb": round(sum(mem) / len(mem) / 1024.0, 1),
+            "max_mem_mb": round(max(mem) / 1024.0, 1),
+            "mem_kind": kind,
+            "samples": summary["samples"] or len(rows),
+        }
+    )
+    return summary
+
+
+def image_digest(image: str) -> str:
+    """Registry digest, else the local image id (the same expression as run.sh)."""
+    result = _docker(
+        "image",
+        "inspect",
+        "--format",
+        "{{if .RepoDigests}}{{index .RepoDigests 0}}{{else}}{{.Id}}{{end}}",
+        image,
+        check=False,
+        timeout=60,
+    )
+    return result.stdout.strip() if result.returncode == 0 else ""
 
 
 def _stop(proc: subprocess.Popen | None, name: str, log: Path | None = None) -> None:
@@ -174,10 +234,11 @@ class Variant:
         name: str,
         *,
         base_url: str,
-        pid: int,
+        pid: int | None,
         model: str = "mock",
         api_key: str | None = None,
         proc: subprocess.Popen | None = None,
+        container: str | None = None,
     ):
         self.name = name
         self.base_url = base_url.rstrip("/")
@@ -185,6 +246,9 @@ class Variant:
         self.model = model
         self.api_key = api_key
         self.proc = proc
+        # Container runtime: sampled by container name; `proc` is then the
+        # `docker logs -f` follower.
+        self.container = container
 
 
 # --------------------------------------------------------------------------- #
@@ -217,8 +281,42 @@ class FeatureCosts:
         self.cs_load = os.environ.get("BENCH_CPUSET_LOAD")
         self.cs_db = os.environ.get("BENCH_CPUSET_DB")
         self.cs_cp = os.environ.get("BENCH_CPUSET_CP")
+        self.runtime = os.environ.get("BENCH_RUNTIME") or "host"
+        if self.runtime not in RUNTIMES:
+            raise RuntimeError(f"BENCH_RUNTIME must be host or container, not {self.runtime!r}")
+        version = os.environ.get("LUMEWARP_IMAGE_VERSION") or ""
+        self.gateway_image = os.environ.get("LUMEWARP_GATEWAY_IMAGE") or (
+            f"ghcr.io/lumewarp/lumewarp-gateway:{version}" if version else ""
+        )
+        self.cp_image = os.environ.get("LUMEWARP_CP_IMAGE") or (
+            f"ghcr.io/lumewarp/lumewarp-control-plane:{version}" if version else ""
+        )
+        self.images: dict[str, dict[str, str | None]] = {}
+        if self.runtime == "container":
+            self._resolve_images()
 
     # lifecycle -------------------------------------------------------------
+
+    def _resolve_images(self) -> None:
+        """Container runtime: both images present (pulled if missing) and their digests."""
+        for role, image, env in (
+            ("gateway", self.gateway_image, "LUMEWARP_GATEWAY_IMAGE"),
+            ("cp", self.cp_image, "LUMEWARP_CP_IMAGE"),
+        ):
+            if not image:
+                raise RuntimeError(
+                    f"BENCH_RUNTIME=container needs {env} (or LUMEWARP_IMAGE_VERSION); "
+                    "build the images with bench/scripts/run.sh or docker build"
+                )
+            if _docker("image", "inspect", image, check=False, timeout=60).returncode != 0:
+                print(f"feature_costs: pulling {image}")
+                pulled = _docker("pull", image, check=False, timeout=900)
+                if pulled.returncode != 0:
+                    raise RuntimeError(f"docker pull {image} failed: {pulled.stderr[-800:]}")
+            digest = image_digest(image)
+            if not digest:
+                raise RuntimeError(f"cannot resolve the digest of {image}")
+            self.images[role] = {"image": image, "digest": digest}
 
     def _ensure_oha(self) -> Path:
         # OHA_BIN and PATH are explicit user choices; everything else (the /tmp
@@ -323,7 +421,7 @@ class FeatureCosts:
     def start_standalone(
         self, name: str, config_src: Path, model: str, plugin_dir: Path | None = None
     ) -> Variant:
-        if not GATEWAY_BIN.is_file():
+        if self.runtime == "host" and not GATEWAY_BIN.is_file():
             raise RuntimeError(f"gateway binary not found: {GATEWAY_BIN}")
         port = free_port()
         admin = free_port()
@@ -333,6 +431,8 @@ class FeatureCosts:
         )
         config_path = self.out_dir / "configs" / f"{name}.yaml"
         config_path.write_text(templated, encoding="utf-8")
+        if self.runtime == "container":
+            return self._start_standalone_container(name, config_path, model, port, admin, plugin_dir)
         env = dict(self.base_env)
         if plugin_dir is not None:
             env["LUMEWARP_ROUTER_PLUGIN_DIR"] = str(plugin_dir)
@@ -354,6 +454,82 @@ class FeatureCosts:
             interval=0.1,
         )
         return Variant(name, base_url=f"http://127.0.0.1:{port}", pid=proc.pid, model=model, proc=proc)
+
+    def _start_standalone_container(
+        self,
+        name: str,
+        config_path: Path,
+        model: str,
+        port: int,
+        admin: int,
+        plugin_dir: Path | None,
+    ) -> Variant:
+        """The gateway image with this variant's config, like run.sh's container runtime."""
+        container = f"lw-bench-gw-fc-{secrets.token_hex(4)}-{name}"
+        env = dict(self.base_env)
+        argv = [
+            "docker",
+            "run",
+            "-d",
+            "--name",
+            container,
+            "--network",
+            "host",
+            "--label",
+            PG_LABEL,
+            "--user",
+            f"{os.getuid()}:{os.getgid()}",
+            "--ulimit",
+            f"nofile={CONTAINER_NOFILE}:{CONTAINER_NOFILE}",
+        ]
+        if self.cs_gateway:
+            argv += ["--cpuset-cpus", self.cs_gateway]
+        argv += ["-v", f"{config_path}:/etc/lumewarp/config.yaml:ro"]
+        if plugin_dir is not None:
+            env["LUMEWARP_ROUTER_PLUGIN_DIR"] = "/plugins/router"
+            argv += ["-v", f"{plugin_dir}:/plugins/router:ro", "-e", "LUMEWARP_ROUTER_PLUGIN_DIR"]
+        argv += [self.gateway_image, "--config", "/etc/lumewarp/config.yaml"]
+        log = self.out_dir / "logs" / f"{name}.log"
+        # Registered before `docker run`: an interrupt, a timeout or a failed
+        # follower spawn must not leave the container running.
+        variant = Variant(
+            name,
+            base_url=f"http://127.0.0.1:{port}",
+            pid=None,
+            model=model,
+            proc=None,
+            container=container,
+        )
+        self.cleanup.append(lambda: self.stop_variant(variant))
+        started = subprocess.run(argv, cwd=ROOT, env=env, capture_output=True, text=True, timeout=120)
+        if started.returncode != 0:
+            raise RuntimeError(f"{name}: docker run failed: {started.stderr[-800:]}")
+        variant.proc = _spawn(["docker", "logs", "-f", container], self.base_env, log, None)
+
+        def ready() -> bool:
+            state = _docker(
+                "inspect", "-f", "{{.State.Running}}", container, check=False, timeout=10
+            ).stdout.strip()
+            if state != "true":
+                raise RuntimeError(f"{name}: gateway container exited:\n{_tail(log)}")
+            return self._http_ok(f"http://127.0.0.1:{admin}/healthz")
+
+        wait_until(ready, 30, f"{name} gateway /healthz", interval=0.2)
+        wait_until(
+            lambda: self._chat_ok(f"http://127.0.0.1:{port}", model, None),
+            30,
+            f"{name} chat",
+            interval=0.1,
+        )
+        return variant
+
+    def stop_variant(self, variant: Variant) -> None:
+        """Stop a standalone gateway: its container (then its log follower) or its process."""
+        log = self.out_dir / "logs" / f"{variant.name}.log"
+        if variant.container:
+            _docker("stop", "-t", "5", variant.container, check=False, timeout=60)
+            _docker_rm(variant.container)
+        _stop(variant.proc, variant.name, log)
 
     def start_redis(self) -> str:
         name = f"lw-bench-redis-{secrets.token_hex(4)}"
@@ -408,6 +584,9 @@ class FeatureCosts:
         ):
             if value:
                 argv += [flag, value]
+        argv += ["--runtime", self.runtime]
+        if self.runtime == "container":
+            argv += ["--gateway-image", self.gateway_image, "--cp-image", self.cp_image]
         env = dict(os.environ)
         env.pop("BENCH_SHARED_LIMITS_REDIS_URL", None)
         if shared_url:
@@ -468,12 +647,24 @@ class FeatureCosts:
             )
             if fallback != 0:
                 raise RuntimeError(f"{name}: shared limits are in fallback (value {fallback})")
-        variant = Variant(
-            name,
-            base_url=data["gateway_url"],
-            pid=int(data["pids"]["gateway"]),
-            api_key=data["api_keys"][0],
-        )
+        if self.runtime == "container":
+            container = (data.get("containers") or {}).get("gateway")
+            if not container:
+                raise RuntimeError(f"{name}: harness.json has no containers.gateway")
+            variant = Variant(
+                name,
+                base_url=data["gateway_url"],
+                pid=None,
+                api_key=data["api_keys"][0],
+                container=container,
+            )
+        else:
+            variant = Variant(
+                name,
+                base_url=data["gateway_url"],
+                pid=int(data["pids"]["gateway"]),
+                api_key=data["api_keys"][0],
+            )
         return variant, data
 
     # load ------------------------------------------------------------------
@@ -550,21 +741,16 @@ class FeatureCosts:
         raw = out_dir / f"rep{rep}.json"
         cpu = out_dir / f"rep{rep}.cpu.csv"
         out_dir.mkdir(parents=True, exist_ok=True)
-        sampler_log = (self.out_dir / "logs" / f"sampler-{variant.name}.log").open("ab")
+        sampler_log_path = self.out_dir / "logs" / f"sampler-{variant.name}.log"
+        sampler_log = sampler_log_path.open("ab")
+        if variant.container:
+            target = [str(CGROUP_SAMPLER), "--container", variant.container]
+        else:
+            target = [str(SAMPLER), "--pid", str(variant.pid)]
         sampler = subprocess.Popen(
             pinned_argv(
                 self.cs_load,
-                [
-                    sys.executable,
-                    "-I",
-                    str(SAMPLER),
-                    "--pid",
-                    str(variant.pid),
-                    "--interval",
-                    "1",
-                    "--out",
-                    str(cpu),
-                ],
+                [sys.executable, "-I", *target, "--interval", "1", "--out", str(cpu)],
             ),
             cwd=ROOT,
             stdout=sampler_log,
@@ -573,6 +759,12 @@ class FeatureCosts:
         )
         sampler_log.close()
         time.sleep(0.3)
+        if variant.container and sampler.poll() is not None:
+            # cgroup_sampler.py fails loudly rather than writing zeros.
+            raise RuntimeError(
+                f"{variant.name}: cgroup sampler failed for {variant.container}:\n"
+                f"{_tail(sampler_log_path)}"
+            )
         try:
             result = subprocess.run(
                 pinned_argv(self.cs_load, self._oha_args(variant, self.args.duration, raw)),
@@ -603,7 +795,7 @@ class FeatureCosts:
             "max": summary["latency_ms"]["max"],
             "rps": summary["rps"],
             "error_rate": summary["error_rate"],
-            "cpu": summarize_samples(cpu),
+            "cpu": summarize_cpu(cpu),
         }
 
     def measure(self, variant: Variant) -> dict:
@@ -676,7 +868,8 @@ class FeatureCosts:
             f"{self.args.repeat} repetition(s), {self.args.warmup_secs} s warmup per variant; "
             "the same mock and CPU sets for every row.",
             "",
-            "| variant | reference | model | p50 ms | p99 ms | Δp50 vs ref ms | Δp99 vs ref ms | rps | err % | CPU avg/max % | PSS max MiB |",
+            "| variant | reference | model | p50 ms | p99 ms | Δp50 vs ref ms | Δp99 vs ref ms | rps | err % | CPU avg/max % | "
+            f"{self._mem_header(rows)} max MiB |",
             "|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|",
         ]
 
@@ -709,9 +902,17 @@ class FeatureCosts:
         ]
         return "\n".join(lines) + "\n"
 
+    @staticmethod
+    def _mem_header(rows: dict[str, dict]) -> str:
+        """PSS for /proc samples; anon when the gateways were containers."""
+        kinds = {(row.get("cpu") or {}).get("mem_kind") for row in rows.values()}
+        return "anon" if "cgroup_anon" in kinds else "PSS"
+
     def write_outputs(self, rows: dict[str, dict], flags: list[dict]) -> tuple[Path, Path]:
         result = {
             "run_id": time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()),
+            "runtime": self.runtime,
+            "images": self.images or None,
             "rate": self.args.rate,
             "duration_secs": self.args.duration,
             "repetitions": self.args.repeat,
@@ -768,7 +969,11 @@ def main(argv: list[str] | None = None) -> int:
     selected = decode_variants(args.variants)
     if args.out_dir is None:
         args.out_dir = str(BENCH_DIR / "results" / time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) / "features")
-    bench = FeatureCosts(args)
+    try:
+        bench = FeatureCosts(args)
+    except (OSError, RuntimeError, subprocess.SubprocessError) as err:
+        print(f"feature_costs: ERROR: {err}", file=sys.stderr)
+        return 2
 
     def _stop_signals(_signum, _frame):
         bench.close()
@@ -794,20 +999,17 @@ def main(argv: list[str] | None = None) -> int:
                     base_url=baseline_variant.base_url,
                     pid=baseline_variant.pid,
                     model="mock-renamed",
+                    container=baseline_variant.container,
                 )
                 rows["rewrite"] = bench.measure(rewrite)
-            _stop(baseline_variant.proc, "baseline", bench.out_dir / "logs/baseline.log")
+            bench.stop_variant(baseline_variant)
         if "native-router" in selected:
             native_router = bench.start_standalone(
                 "native-router", BENCH_DIR / "lumewarp/config-weighted-5.yaml", "mock"
             )
             print("feature_costs: native-router")
             rows["native-router"] = bench.measure(native_router)
-            _stop(
-                native_router.proc,
-                "native-router",
-                bench.out_dir / "logs/native-router.log",
-            )
+            bench.stop_variant(native_router)
         if "wasm-router" in selected:
             assert plugin_dir is not None
             wasm = bench.start_standalone(
@@ -818,7 +1020,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             print("feature_costs: wasm-router")
             rows["wasm-router"] = bench.measure(wasm)
-            _stop(wasm.proc, "wasm-router", bench.out_dir / "logs/wasm-router.log")
+            bench.stop_variant(wasm)
         if "cp-1key" in selected:
             print("feature_costs: cp-1key")
             variant, _data = bench.cp_variant("cp-1key", 0)

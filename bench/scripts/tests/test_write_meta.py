@@ -24,6 +24,7 @@ def run_write_meta(
     cpuset_gateway: str = "0-3",
     mock_latency_ms: int = 50,
     extra: list[str] | None = None,
+    lumewarp_bin: bool = True,
 ) -> dict:
     args = [
         sys.executable,
@@ -97,9 +98,9 @@ def run_write_meta(
         str(run_dir / "mock"),
         "--sse-bench-bin",
         str(run_dir / "sse-bench"),
-        "--lumewarp-bin",
-        str(run_dir / "lumewarp"),
     ]
+    if lumewarp_bin:
+        args.extend(["--lumewarp-bin", str(run_dir / "lumewarp")])
     if extra:
         args.extend(extra)
     result = subprocess.run(args, capture_output=True, text=True, timeout=30)
@@ -109,12 +110,12 @@ def run_write_meta(
 
 
 class WriteMetaTest(unittest.TestCase):
-    def test_schema_v2_machine_fields_and_fingerprint(self) -> None:
+    def test_schema_machine_fields_and_fingerprint(self) -> None:
         with tempfile.TemporaryDirectory(prefix="lumewarp-write-meta-") as tmp:
             run_dir = Path(tmp)
             meta = run_write_meta(run_dir)
 
-            self.assertEqual(meta["schema_version"], 2)
+            self.assertEqual(meta["schema_version"], 3)
             machine = meta["machine"]
             self.assertIsInstance(machine["cpu_model"], str)
             self.assertIsInstance(machine["nproc"], int)
@@ -153,6 +154,69 @@ class WriteMetaTest(unittest.TestCase):
             self.assertEqual(same["machine"]["machine_fingerprint"], fingerprint)
             other = run_write_meta(run_dir, cpuset_gateway="0-3,8")
             self.assertNotEqual(other["machine"]["machine_fingerprint"], fingerprint)
+
+    def test_host_runtime_is_default(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="lumewarp-write-meta-host-") as tmp:
+            run_dir = Path(tmp)
+            meta = run_write_meta(run_dir)
+            self.assertEqual(meta["config"]["runtime"], "host")
+            self.assertEqual(
+                sorted(meta["binaries"]), ["lumewarp", "mock_upstream", "sse_bench"]
+            )
+            for key in (
+                "lumewarp_gateway_image",
+                "lumewarp_gateway_image_digest",
+                "lumewarp_cp_image",
+                "lumewarp_cp_image_digest",
+            ):
+                self.assertNotIn(key, meta["config"])
+                self.assertNotIn(key, meta["versions"])
+
+    def test_host_runtime_requires_lumewarp_bin(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="lumewarp-write-meta-nobin-") as tmp:
+            with self.assertRaises(AssertionError) as ctx:
+                run_write_meta(Path(tmp), lumewarp_bin=False)
+            self.assertIn("--lumewarp-bin", str(ctx.exception))
+
+    def test_container_runtime_images_and_no_lumewarp_binary(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="lumewarp-write-meta-container-") as tmp:
+            run_dir = Path(tmp)
+            host = run_write_meta(run_dir)
+            meta = run_write_meta(
+                run_dir,
+                lumewarp_bin=False,
+                extra=[
+                    "--runtime",
+                    "container",
+                    "--lumewarp-gateway-image",
+                    "lumewarp-gateway:bench",
+                    "--lumewarp-gateway-image-digest",
+                    "sha256:" + "b" * 64,
+                    "--lumewarp-cp-image",
+                    "lumewarp-control-plane:bench",
+                    "--lumewarp-cp-image-digest",
+                    "sha256:" + "c" * 64,
+                ],
+            )
+            self.assertEqual(meta["schema_version"], 3)
+            expected = {
+                "lumewarp_gateway_image": "lumewarp-gateway:bench",
+                "lumewarp_gateway_image_digest": "sha256:" + "b" * 64,
+                "lumewarp_cp_image": "lumewarp-control-plane:bench",
+                "lumewarp_cp_image_digest": "sha256:" + "c" * 64,
+            }
+            self.assertEqual(meta["config"]["runtime"], "container")
+            for key, value in expected.items():
+                self.assertEqual(meta["config"][key], value)
+                self.assertEqual(meta["versions"][key], value)
+            self.assertNotIn("lumewarp", meta["binaries"])
+            self.assertIn("mock_upstream", meta["binaries"])
+            self.assertIn("sse_bench", meta["binaries"])
+            # The runtime is not part of the machine fingerprint.
+            self.assertEqual(
+                meta["machine"]["machine_fingerprint"],
+                host["machine"]["machine_fingerprint"],
+            )
 
     def test_p50_and_soak_profile_config(self) -> None:
         with tempfile.TemporaryDirectory(prefix="lumewarp-write-meta-profile-") as tmp:

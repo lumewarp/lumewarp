@@ -14,7 +14,7 @@ this page maps the measurements to the question each one answers.
 | Does a change regress the request path? | `run.sh --quick` / `--full` | A6 at 1000 RPS non-stream; `--full` adds 300/1k/5k/10k RPS and stream c=100/1000 |
 | Is the fixed low-load cost small? | `run.sh --p50` | 100 RPS for 600 s, 3 repetitions, mock latency 0 and 50 ms; overhead p50 gate 0.1 ms |
 | Does it hold 50,000 long SSE streams? | `run.sh --sse50k` | 50,000 streams over a 120 s ramp, held 600 s, four loopback source addresses |
-| Does it leak? | `run.sh --soak` | 1000 RPS for 1 h; PSS/RSS and fd count at 1 Hz, last-75 % slope |
+| Does it leak? | `run.sh --soak` | 1000 RPS for 1 h; memory (PSS, or `anon` for a container) and fd count at 1 Hz, last-75 % slope |
 | How fast does a config version reach a gateway? | `config_propagation.py` | API write → compiler publish → gateway apply, 100 runs on small and 10k-key snapshots; p99 gate 2 s |
 | What do optional features cost? | `feature_costs.py` | 1000 RPS × 30 s × 3; standalone baseline, native and WASM routers, response rewrite, CP mode with 1/10k keys, key/local and Redis limits |
 | Did this change regress against another ref? | `ab.sh` + `compare.py` | two worktree builds, alternating runs, medians/ranges and a p99 regression mark |
@@ -23,6 +23,56 @@ All measurements use the mock in `bench/mock-upstream` and `oha` for fixed-rate
 non-stream load (pinned 1.16 in the scripts); the stream profiles use `sse-bench`.
 Every run writes `bench/results/<RUN_ID>/` with `results.json`, `summary.md` and
 `meta.json`.
+
+## Host or container runtime
+
+`BENCH_RUNTIME` selects how Lumewarp runs. It is `host` by default, and CI uses
+`host`.
+
+- **`host`**: the release binary (`LUMEWARP_BIN`), standalone or through
+  `cp_harness.py` with the control plane run by `uv`; nodb LiteLLM runs from
+  `uvx`. Host processes are sampled from `/proc` by `proc_sampler.py`: CPU, PSS
+  and the fd count.
+- **`container`**: the standalone gateway runs from the gateway image;
+  quickstart runs the control plane, its migration and the gateway as containers
+  through `cp_harness.py --runtime container --gateway-image --cp-image`; nodb
+  LiteLLM runs the pinned LiteLLM image without a database. The mock and the
+  load generators stay on the host.
+
+LiteLLM quickstart is a container in both runtimes. Every container target is
+sampled by `cgroup_sampler.py` from its cgroup v2 files: CPU from `cpu.stat`
+and memory as `anon` from `memory.stat`, the processes' memory without page
+cache. `memory.current` is recorded in the CSV as well. There is no fd count
+for a container.
+
+Containers run with `--network host`, so ports and URLs are the same as on the
+host. A gateway container gets the gateway CPU set (`--cpuset-cpus`) and
+`--ulimit nofile=1048576:1048576`; the Lumewarp gateway runs as the invoking
+user (`--user <uid>:<gid>`) so it can read its mounted config and write its
+state directory. The control plane and its migration get the cp CPU set.
+
+The images come from three variables:
+
+- `LUMEWARP_GATEWAY_IMAGE` and `LUMEWARP_CP_IMAGE` name them; a named image is
+  pulled when it is not present.
+- `LUMEWARP_IMAGE_VERSION=<v>` selects `ghcr.io/lumewarp/lumewarp-gateway:<v>`
+  and `ghcr.io/lumewarp/lumewarp-control-plane:<v>`. An explicit `*_IMAGE`
+  wins.
+- With none of them set, `run.sh` builds both Dockerfiles from the tree as
+  `lumewarp-bench/gateway:<short sha>[-dirty-<hash>]` and
+  `lumewarp-bench/control-plane:<short sha>[-dirty-<hash>]`, where the hash
+  covers modified and untracked files. With `--no-build` those tags must
+  already exist.
+
+The container runtime needs Linux with cgroup v2 and a reachable Docker daemon.
+`feature_costs.py` reads the same variables (it pulls but never builds), and
+`ab.sh` refuses `BENCH_RUNTIME=container`.
+
+Host and container results are not comparable: PSS and `anon` count different
+memory, and the processes run differently. `meta.json` (schema 3) records
+`config.runtime`, and in the container runtime the gateway and control-plane
+images with their digests in place of `binaries.lumewarp`. `compare.py`
+refuses runs of different runtimes unless `--force` is passed.
 
 ## Same resources for both gateways
 
@@ -36,12 +86,13 @@ A comparison is only meaningful when both sides ran on the same resources.
   plane has its own core, separate from the database core it shares with
   LiteLLM's Postgres. Override the sets on a machine where those cores are not
   the right ones.
-- LiteLLM runs with `--cpuset-cpus=<gateway set>` and `--num_workers` equal to
-  the number of CPUs in that set; Lumewarp runs under `taskset -c <gateway set>`
-  as well.
+- A LiteLLM container runs with `--cpuset-cpus=<gateway set>` (uvx LiteLLM
+  under `taskset`) and `--num_workers` equal to the number of CPUs in that set.
+  A host Lumewarp runs under `taskset -c <gateway set>`, a Lumewarp container
+  with `--cpuset-cpus=<gateway set>`.
 - The sets, CPU model, core count, total memory and kernel major.minor are
   hashed into `machine_fingerprint` in `meta.json`. The A/B comparison refuses a
-  different fingerprint, CPU set or profile.
+  different fingerprint, CPU set, profile or runtime.
 - The default layout needs 10 available CPUs. On a smaller machine (the 4-vCPU
   GitHub runner) `run.sh` logs a warning and disables pinning instead of
   failing; explicit sets that do not fit are refused.
@@ -62,15 +113,16 @@ A comparison is only meaningful when both sides ran on the same resources.
   LiteLLM container is paused while another target is measured and unpaused
   with a short settle before its own scenarios; after each LiteLLM scenario the
   harness waits (bounded and logged) for the spend queue to reach the expected
-  row count. Its CPU column comes from `docker stats` samples; its memory cell
-  stays empty because container PSS is not comparable.
-- **`nodb`** runs `litellm[proxy]` through `uvx` with no database, no spend logs
-  and no client auth (unless `BENCH_AUTH=1`) against the standalone Lumewarp
-  YAML. `--sse50k` is always standalone/no-DB; `--p50`, `--soak` and any run
+  row count. Its CPU and memory come from its cgroup; `summary.md` shows the
+  memory as `anon`, for example `4797.6 (anon)`, next to Lumewarp's PSS in the
+  host runtime.
+- **`nodb`** runs `litellm[proxy]` through `uvx` (in the container runtime, the
+  pinned image without a database) with no database, no spend logs and no
+  client auth (unless `BENCH_AUTH=1`) against the standalone Lumewarp YAML. `--sse50k` is always standalone/no-DB; `--p50`, `--soak` and any run
   with `BENCH_LITELLM=0` default to nodb/standalone unless quickstart is set
   explicitly. The mode is printed in `summary.md`.
 
-CI runs only the existing quick benchmark in **nodb** mode: it sets
+CI runs only the existing quick benchmark, in the host runtime and **nodb** mode: it sets
 `BENCH_LITELLM_MODE=nodb`, so the 4-vCPU runner does not pull the LiteLLM image
 or start the quickstart containers. These profiles add no new CI runner and no
 new gate: the quick run keeps `ci_check.py`'s existing A6/saturation/error gate.
@@ -81,10 +133,13 @@ controlled-machine measurements.
 
 Prerequisites are a Rust toolchain, `oha` 1.16 (or `OHA_BIN`), the built
 `bench/mock-upstream` binary, and Docker plus `uv` for `quickstart`, the
-control-plane harness and the feature-cost comparison. `--sse50k` additionally
+control-plane harness and the feature-cost comparison. The container runtime
+needs Docker and cgroup v2 instead of `uv`. `--sse50k` additionally
 needs a raised open-file limit (`2 × concurrency + 8192`, at least 1,048,576 in
 practice), a wide `net.ipv4.ip_local_port_range` and `somaxconn` of at least
-4096; the profile refuses or warns when those are wrong.
+4096; the profile refuses or warns when those are wrong. In the container
+runtime the gateway gets its fd limit from `--ulimit`, and the shell needs
+`concurrency + 8192` for the load generator.
 
 ```bash
 bench/scripts/run.sh --quick                 # A6, quickstart (Docker + Postgres)
@@ -96,9 +151,15 @@ bench/scripts/run.sh --soak                  # 1 h fixed rate, memory/fd slope
 
 python3 bench/scripts/config_propagation.py --runs 100 --fixture both
 python3 bench/scripts/feature_costs.py --duration 15 --repeat 1
+
+# Container runtime: images built from the tree, nodb LiteLLM as a container
+BENCH_RUNTIME=container BENCH_LITELLM_MODE=nodb bench/scripts/run.sh --quick
+# Container runtime with released images
+BENCH_RUNTIME=container LUMEWARP_IMAGE_VERSION=0.5.0 bench/scripts/run.sh --quick
 ```
 
-`run.sh` builds the release gateway and mock by default; `--no-build` assumes
+`run.sh` builds the release gateway and mock by default (in the container
+runtime, the mock and the `lumewarp-bench/*` images); `--no-build` assumes
 they exist. `ci_check.py` applies the CI gate to any run directory:
 
 ```bash
@@ -116,14 +177,17 @@ python3 bench/scripts/ci_check.py --results-dir bench/results/<RUN_ID>
   with `--strict-p50`.
 - **sse50k** (`results.json.sse50k`): peak established streams (2xx
   `text/event-stream`), peak in-flight attempts, errors by kind, steady-probe
-  TTFT, total percentiles per phase, peak PSS, fd count and throughput. `steady
+  TTFT, total percentiles per phase, peak memory (PSS, or `anon` in the
+  container runtime), fd count (host runtime only) and throughput. `steady
   ttft` comes from short probe streams opened at `SSE50K_PROBE_RPS` during the
   hold, so it measures TTFT at full concurrency; the ramp/steady/drain phases are
   separate and the steady RPS excludes the drain. A run is flagged when it
-  errors, never establishes the requested concurrency, or exceeds 2 GiB PSS.
+  errors, never establishes the requested concurrency, or exceeds 2 GiB of PSS
+  or `anon`.
 - **soak** (`results.json.soak`): start/end/max memory and least-squares slopes
   over the whole run and the last 75 %; the last-75 % slope flags above
-  `BENCH_SOAK_MAX_SLOPE_MB_H` (5 MB/h).
+  `BENCH_SOAK_MAX_SLOPE_MB_H` (5 MB/h). The slope applies to `anon` in the
+  container runtime, where the fd columns are `n/a`.
 - **propagation** (`propagation.json`): for each mutation, `total_ms`,
   `write_to_publish_ms` and `publish_to_apply_ms`, with p50/p90/p99 per fixture.
   The gateway metric is polled every 5 ms in its own thread from t0; the publish
@@ -131,14 +195,15 @@ python3 bench/scripts/ci_check.py --results-dir bench/results/<RUN_ID>
   are nearest-rank, so with 20–50 runs p99 is the largest sample and 100 runs is
   the default. The gate is total p99 < 2000 ms; `--strict` makes a failure
   non-zero.
-- **feature costs** (`feature_costs.json`): p50/p99, RPS, CPU and PSS per
-  variant, each Δ against its `reference` (native vs baseline, WASM vs native,
+- **feature costs** (`feature_costs.json`): p50/p99, RPS, CPU and memory (PSS,
+  or `anon` in the container runtime) per variant, each Δ against its `reference` (native vs baseline, WASM vs native,
   10k keys vs one key, Redis limits vs the same key limit without Redis, …) as
   a difference of medians, because repetitions are not interleaved. A non-zero
   `lumewarp_shared_limits_fallback` read after the load flags the shared-limits
   row.
-- **meta** (`meta.json`): `schema_version`, cpusets, `machine_fingerprint`,
-  governor, nofile, port range, kernel and binary hashes. Compare it before
+- **meta** (`meta.json`): `schema_version`, `config.runtime`, cpusets,
+  `machine_fingerprint`, governor, nofile, port range, kernel, and binary
+  hashes or, in the container runtime, image digests. Compare it before
   comparing numbers.
 
 ## A/B two refs
@@ -150,7 +215,8 @@ A/B measures the standalone gateway; pass another profile such as `--quick` or
 `--full` after the refs. `.`/`WORKTREE` means this checkout, including
 uncommitted changes; other refs are detached worktrees. Run directories are
 `ab-<label>-<n>`, and each carries `ab-build.json` with the ref, commit and
-binary sha.
+binary sha. It compares host binaries only and stops when
+`BENCH_RUNTIME=container`.
 
 ```bash
 AB_REPEAT=1 bench/scripts/ab.sh main . --quick
@@ -162,7 +228,7 @@ min–max ranges for overhead p50/p99, RPS, CPU and memory, plus the `sse50k`
 and `soak` fields when present. Δ is B − A and Δ% is relative to A; a p99 delta
 is marked as a regression only when it is above +10 % and more than +0.1 ms
 (it does not fail the command). The comparison refuses a different
-`machine_fingerprint`, CPU set or profile;
+`machine_fingerprint`, CPU set, profile or runtime;
 `--force` only warns. `--json` prints the structured comparison. Pass
 `AB_REPEAT` for the number of pairs (default 3), `AB_DIR` for the scratch
 directory, and `RESULTS_DIR` to keep the run directories somewhere else. The
@@ -170,10 +236,56 @@ worktrees, servers and scratch directory are removed on exit.
 
 ## Baseline
 
-The P0 baseline numbers belong in this table; they are recorded from the
-`bench/` run artifacts, not from a separate production measurement. Until that
-run is published, this row is a placeholder:
+The P0 baseline was recorded on 2026-11-30 from `bench/` run artifacts at
+`v0.5.0-13-gf2cb7f9`. The machine was a workstation, not a dedicated bench
+host: a 20-thread i7-12700 with 64 GB of memory under WSL2 (fingerprint
+`a8ba86de1234`), with the default CPU sets (gateway 0-3, upstream 4-5, db 6,
+control plane 7, load 8-19). Other services were running on it, so treat these
+numbers as this machine's reference rather than a target for other hardware.
 
-| Measure | Target | Baseline |
+### Lumewarp and LiteLLM
+
+Both gateways had the same four cores (0-3), LiteLLM with 4 workers in
+quickstart mode with its own Postgres, against the same mock upstream (50 ms unless a row says otherwise).
+Overhead is the latency through the gateway minus the latency direct to the
+mock at the same offered load, the median of three repetitions. Lumewarp ran
+on the host runtime, and the 100 RPS rows come from one `--p50` run with
+`BENCH_LITELLM=1`; a second run with `BENCH_RUNTIME=container` gave the same
+Lumewarp numbers within noise.
+
+| Measure | Lumewarp | LiteLLM |
 | --- | --- | --- |
-| A6, p50, sse50k, soak, config propagation, feature costs | This installation's hardware | Pending P0 baseline |
+| Non-stream, 300 RPS: achieved rps, errors, overhead p99 | 300, 0%, 0.08 ms | 300, 0%, 560 ms |
+| Non-stream, 1000 RPS (A6): achieved rps, errors, overhead p99 | 1000, 0%, 0.00 ms | 327, 0%, 20.5 s (saturated) |
+| Non-stream, 5000 RPS: achieved rps, errors, overhead p99 | 4997, 0%, 0.03 ms | 304, 6.4%, 28.2 s (saturated) |
+| Non-stream, 10000 RPS: achieved rps, errors, overhead p99 | 9990, 0%, 0.36 ms | 461, 38.6%, 28.6 s (saturated) |
+| Stream, 1000 concurrent: rps, errors, TTFT overhead p99 | 3705, 0%, 1.47 ms | 136, 1.5%, 9.9 s |
+| CPU at its highest load (of one core) | about 100% at 10000 RPS | about 395%, every core busy from 300 RPS |
+| Memory | about 180 MiB (PSS) | about 5.1 GiB (anon) |
+| Overhead p50 at 100 RPS, mock 0 / 50 ms | 0.52 / 0.44 ms | 7.22 / 7.84 ms |
+| Overhead p99 at 100 RPS, mock 0 / 50 ms | 0.89 / 0.68 ms | 9.26 / 14.56 ms |
+
+A6 passes: Lumewarp's overhead p99 at 1000 RPS is within its threshold, and
+LiteLLM cannot hold that rate on four cores. The p50 gate (< 0.1 ms at
+100 RPS) is not met on this machine: the same gateway shows an overhead p50
+of 0.02 to 0.19 ms between 1000 and 10000 RPS, and the low-load cause has not
+been established yet.
+
+### Lumewarp only
+
+These profiles have no LiteLLM counterpart: `--sse50k` and `--soak` run
+Lumewarp only, and config propagation and feature costs measure Lumewarp's own
+control plane and features. Host memory is PSS; container memory is the
+cgroup's `anon`.
+
+| Measure | Host | Container | Gate |
+| --- | --- | --- | --- |
+| 50k held SSE streams | 50,000 open, 0 errors, 1826 MiB, steady TTFT p50 51.8 ms | 50,000 open, 0 errors, 1862 MiB, steady TTFT p50 51.9 ms | pass (< 2 GiB) |
+| Soak, 1000 RPS for 1 h | 8.6 to 27.8 MiB, last-75% slope 3.40 MB/h, 0 errors | 13.2 to 19.8 MiB, last-75% slope 2.63 MB/h, 0 errors | pass (< 5 MB/h) |
+| Config propagation p99, small / 10k keys | 242 / 799 ms | 241 / 850 ms | pass (< 2000 ms) |
+| Feature costs at 1000 RPS, largest Δp99 | 0.13 ms | 0.18 ms | informational |
+
+In the feature-cost runs, the control-plane variants (key auth and usage)
+raise gateway CPU from about 18% to about 29% of one core at 1000 RPS with no
+measurable latency difference, and the WASM router adds about 20 MiB of
+memory.

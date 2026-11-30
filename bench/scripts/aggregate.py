@@ -141,11 +141,47 @@ def summarize_sse(doc: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+MEM_LABELS = {"pss": "PSS", "rss": "RSS", "cgroup_anon": "anon"}
+
+
+def _mem_label(kind: str | None) -> str | None:
+    """Display name of a memory kind (`cgroup_anon` reads as `anon`)."""
+    if not kind:
+        return None
+    return MEM_LABELS.get(kind, kind)
+
+
+def _mem_source(path: Path, header: Any) -> tuple[str | None, str | None]:
+    """(memory column, mem_kind) of a sampler CSV.
+
+    proc_sampler writes `pss_kb` (older runs `rss_kb`); cgroup_sampler writes
+    `mem_kb` and names its kind in `<csv>.meta.json` (`cgroup_anon`). The
+    LiteLLM `docker stats` CSV (`elapsed_s,cpu_pct`) has no memory column.
+    """
+    if "pss_kb" in header:
+        return "pss_kb", "pss"
+    if "rss_kb" in header:
+        return "rss_kb", "rss"
+    if "mem_kb" in header:
+        kind = "cgroup_anon"
+        sidecar = Path(str(path) + ".meta.json")
+        if sidecar.is_file():
+            try:
+                declared = _load_json(sidecar).get("mem_kind")
+            except (OSError, ValueError, AttributeError):
+                declared = None
+            if isinstance(declared, str) and declared:
+                kind = declared
+        return "mem_kb", kind
+    return None, None
+
+
 def read_cpu(path: Path) -> dict[str, Any]:
     """avg/max CPU% and memory from a proc_sampler CSV.
 
-    New CSVs carry PSS (`pss_kb`); older runs carry RSS (`rss_kb`). `mem_kind`
-    records which one was used so the label is not silently wrong.
+    New CSVs carry PSS (`pss_kb`); older runs carry RSS (`rss_kb`); the cgroup
+    sampler carries `mem_kb` with its kind in the sidecar (`cgroup_anon`).
+    `mem_kind` records which one was used so the label is not silently wrong.
     """
     empty = {
         "avg_pct": None,
@@ -161,12 +197,7 @@ def read_cpu(path: Path) -> dict[str, Any]:
     except OSError:
         return empty
     cpu = [float(r["cpu_pct"]) for r in rows if r.get("cpu_pct") not in (None, "")]
-    if rows and "pss_kb" in rows[0]:
-        mem_col, mem_kind = "pss_kb", "pss"
-    elif rows and "rss_kb" in rows[0]:
-        mem_col, mem_kind = "rss_kb", "rss"
-    else:
-        mem_col, mem_kind = None, None
+    mem_col, mem_kind = _mem_source(path, rows[0]) if rows else (None, None)
     mem = [int(r[mem_col]) for r in rows if mem_col and r.get(mem_col) not in (None, "")]
     if not cpu and not mem:
         return empty
@@ -184,7 +215,8 @@ def read_samples(path: Path) -> tuple[str | None, list[dict[str, Any]]]:
     """Per-second samples from a proc_sampler CSV (fd_count is optional).
 
     Returns (mem_kind, rows) where each row has `elapsed_s`, `mem_kb` and `fd`
-    (either may be None). Old CSVs without `fd_count` still parse.
+    (either may be None). Old CSVs without `fd_count` and cgroup CSVs with an
+    empty `fd_count` still parse (fd None).
     """
     try:
         with path.open(newline="", encoding="utf-8") as fh:
@@ -193,12 +225,7 @@ def read_samples(path: Path) -> tuple[str | None, list[dict[str, Any]]]:
         return None, []
     if not rows:
         return None, []
-    if "pss_kb" in rows[0]:
-        mem_col, mem_kind = "pss_kb", "pss"
-    elif "rss_kb" in rows[0]:
-        mem_col, mem_kind = "rss_kb", "rss"
-    else:
-        mem_col, mem_kind = None, None
+    mem_col, mem_kind = _mem_source(path, rows[0])
     out: list[dict[str, Any]] = []
     for row in rows:
         elapsed = _num(row.get("elapsed_s"))
@@ -831,8 +858,8 @@ def _sse50k(
     if peak < concurrency:
         reasons.append(f"peak established streams {peak} < requested concurrency {concurrency}")
     if mem_max is not None and mem_max > 2048:
-        kind = cpu.get("mem_kind") or "memory"
-        reasons.append(f"peak {kind.upper()} {mem_max:.0f} MiB > 2048 MiB for {concurrency} streams")
+        kind = _mem_label(cpu.get("mem_kind")) or "MEMORY"
+        reasons.append(f"peak {kind} {mem_max:.0f} MiB > 2048 MiB for {concurrency} streams")
     if reasons:
         flags.append({"scenario": "sse50k", "reasons": reasons})
 
@@ -1032,7 +1059,7 @@ def _cmp_text(scenario: dict[str, Any], target: str) -> str:
 def _mem_cell(cpu: dict[str, Any], mem_kind: str | None) -> str:
     value = _fmt(cpu.get("max_mem_mb"), 1)
     if mem_kind and mem_kind != "pss":
-        return f"{value} ({mem_kind})"
+        return f"{value} ({'anon' if mem_kind == 'cgroup_anon' else mem_kind})"
     return value
 
 
@@ -1272,6 +1299,11 @@ def render_summary(results: dict[str, Any]) -> str:
             str(kinds.get(kind, 0))
             for kind in ("connect", "status", "timeout", "body", "other")
         )
+        # cgroup samples (container runtime) carry anon memory and no fd count;
+        # proc_sampler output keeps the PSS wording unchanged.
+        cgroup_mem = memory.get("kind") == "cgroup_anon"
+        mem_name = "anon" if cgroup_mem else "PSS"
+        fd_max_text = "n/a" if cgroup_mem and fds.get("max") is None else f"{fds.get('max')}"
         add("## 50k streams (Lumewarp, SSE, held concurrency)")
         add("")
         add("`peak open` counts streams after a 2xx `text/event-stream` header; `peak")
@@ -1279,13 +1311,13 @@ def render_summary(results: dict[str, Any]) -> str:
         add("by short probe streams opened at a fixed rate during the hold (own client), so")
         add("it reflects TTFT at full concurrency; `ttft` falls back to all streams when")
         add("no probe ran. The run is flagged when it had errors, never established the")
-        add("requested concurrency, or exceeded the 2 GiB PSS target.")
+        add(f"requested concurrency, or exceeded the 2 GiB {mem_name} target.")
         add("")
         add(
             "| conc | ramp s | hold s | stream s | requests | errors "
             "(connect/status/timeout/body/other) | peak open | peak in-flight | "
             "steady ttft p50 ms | steady ttft p90 ms | ttft p99 ms | total p99 ms | "
-            "cpu avg/max % | PSS max MiB | fd max | flag |"
+            f"cpu avg/max % | {mem_name} max MiB | fd max | flag |"
         )
         add("|---:|---:|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|")
         add(
@@ -1298,7 +1330,7 @@ def render_summary(results: dict[str, Any]) -> str:
             f"{_fmt(ttft.get('p90'))} | {_fmt(ttft.get('p99'))} | "
             f"{_fmt(total.get('p99'))} | {_fmt(cpu.get('avg_pct'), 1)}/"
             f"{_fmt(cpu.get('max_pct'), 1)} | {_fmt(memory.get('max_mb'), 1)} | "
-            f"{fds.get('max')} | {'ok' if sse50k.get('ok') else '⚠'} |"
+            f"{fd_max_text} | {'ok' if sse50k.get('ok') else '⚠'} |"
         )
         add("")
         add(
@@ -1351,7 +1383,12 @@ def render_summary(results: dict[str, Any]) -> str:
         fds = soak.get("fds") or {}
         add("## Soak (Lumewarp, fixed rate)")
         add("")
-        add("Memory is PSS over the process tree; slopes are least-squares fits in MB/h.")
+        cgroup_mem = memory.get("kind") == "cgroup_anon"
+        if cgroup_mem:
+            add("Memory is the container cgroup's `anon` (memory.stat, no page cache); slopes are")
+            add("least-squares fits in MB/h. fd counts are not available for containers.")
+        else:
+            add("Memory is PSS over the process tree; slopes are least-squares fits in MB/h.")
         add("The flag fires when the last-75% slope exceeds the configured threshold.")
         add("")
         add(
@@ -1362,7 +1399,7 @@ def render_summary(results: dict[str, Any]) -> str:
         fd_text = (
             f"{fds.get('start')}/{fds.get('end')}/{fds.get('max')}"
             if fds.get("max") is not None
-            else "–"
+            else ("n/a" if cgroup_mem else "–")
         )
         add(
             f"| {soak.get('target')} | {soak.get('rate')} | {soak.get('duration_secs')} | "
@@ -2204,6 +2241,133 @@ def _selftest_sse50k() -> int:
     return assertions
 
 
+def _write_cpu_cgroup(
+    path: Path, mem_kb: list[int], step_s: int = 360, sidecar: bool = True
+) -> None:
+    """A cgroup_sampler CSV: `mem_kb` (anon) and an empty `fd_count`."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8") as fh:
+        fh.write("elapsed_s,cpu_pct,mem_kb,mem_current_kb,nprocs,fd_count\n")
+        for i, mem in enumerate(mem_kb):
+            fh.write(f"{(i + 1) * step_s}.000,50.00,{mem},{mem + 4096},3,\n")
+    if sidecar:
+        Path(str(path) + ".meta.json").write_text(
+            json.dumps(
+                {
+                    "mem_kind": "cgroup_anon",
+                    "source": "cgroup_v2",
+                    "cgroup_dir": "/sys/fs/cgroup/system.slice/docker-x.scope",
+                    "container": "selftest",
+                    "nofile_soft": None,
+                    "nofile_hard": None,
+                }
+            ),
+            encoding="utf-8",
+        )
+
+
+def _selftest_cgroup_anon() -> int:
+    """cgroup_sampler CSVs: anon memory label, soak slope, sse50k 2 GiB, fd n/a."""
+    assertions = 0
+
+    def check(condition: bool, label: str) -> None:
+        nonlocal assertions
+        if not condition:
+            raise AssertionError(label)
+        assertions += 1
+
+    with tempfile.TemporaryDirectory(prefix="lumewarp-bench-selftest-cgroup-") as tmp:
+        run_dir = Path(tmp)
+
+        csv_path = run_dir / "nonstream/litellm/rate-100.rep1.cpu.csv"
+        _write_cpu_cgroup(csv_path, [100 * 1024, 300 * 1024], step_s=1)
+        cpu = read_cpu(csv_path)
+        check(cpu["mem_kind"] == "cgroup_anon", "cgroup csv kind from sidecar")
+        check(cpu["max_mem_mb"] == 300.0, "cgroup anon max MiB")
+        check(cpu["avg_mem_mb"] == 200.0, "cgroup anon avg MiB")
+        check(cpu["avg_pct"] == 50.0, "cgroup cpu avg")
+        check(_mem_cell(cpu, cpu["mem_kind"]) == "300.0 (anon)", "cgroup cell labelled anon")
+        kind, samples = read_samples(csv_path)
+        check(kind == "cgroup_anon", "read_samples kind")
+        check(all(sample["fd"] is None for sample in samples), "empty fd_count is None")
+
+        bare = run_dir / "bare.cpu.csv"
+        _write_cpu_cgroup(bare, [10 * 1024], sidecar=False)
+        check(read_cpu(bare)["mem_kind"] == "cgroup_anon", "mem_kb without sidecar is cgroup_anon")
+
+        # The LiteLLM `docker stats` CSV still parses: CPU only, no memory.
+        stats = run_dir / "docker-stats.cpu.csv"
+        stats.write_text("elapsed_s,cpu_pct\n1.0,120.5\n2.0,80.5\n", encoding="utf-8")
+        cpu = read_cpu(stats)
+        check(cpu["avg_pct"] == 100.5 and cpu["max_mem_mb"] is None, "docker stats csv")
+        check(cpu["mem_kind"] is None, "docker stats has no memory kind")
+
+        # Soak on a container: the slope applies to anon, fd stats are n/a.
+        soak_cpu = "soak/lumewarp.cpu.csv"
+        _write_cpu_cgroup(run_dir / soak_cpu, [round((1000 + i) * 1024) for i in range(11)])
+        (run_dir / "soak/lumewarp.json").write_text(
+            json.dumps(_oha_doc(50.0, 51.0, 52.0, 1000.0, {"200": 3600000})), encoding="utf-8"
+        )
+        results = build_results(
+            run_dir,
+            {"config": {"soak": {"max_slope_mb_h": 5}}},
+            [
+                {
+                    "kind": "soak",
+                    "target": "lumewarp",
+                    "rate": 1000,
+                    "repetition": 1,
+                    "duration_secs": 3600,
+                    "raw": "soak/lumewarp.json",
+                    "cpu": soak_cpu,
+                }
+            ],
+        )
+        soak = results["soak"]
+        check(soak["memory"]["kind"] == "cgroup_anon", "soak cgroup kind")
+        check(abs(soak["memory"]["slope_mb_h"] - 10.0) < 0.01, "soak cgroup slope 10 MB/h")
+        check(soak["memory"]["flag"] is True, "soak cgroup slope flagged")
+        check(soak["fds"] == {"start": None, "end": None, "max": None}, "soak cgroup fds null")
+        check(soak["nofile"] == {"soft": None, "hard": None}, "soak cgroup nofile null")
+        summary = render_summary(results)
+        check("container cgroup's `anon`" in summary, "soak anon wording")
+        check("Memory is PSS" not in summary, "soak not labelled PSS")
+        check(summary.count("| n/a |") == 1, "soak fd n/a")
+
+    with tempfile.TemporaryDirectory(prefix="lumewarp-bench-selftest-cgroup-sse50k-") as tmp:
+        run_dir = Path(tmp)
+        (run_dir / "sse50k").mkdir(parents=True, exist_ok=True)
+        (run_dir / "sse50k/lumewarp.json").write_text(
+            json.dumps({"requests": 100, "errors": 0, "peak_open_streams": 100}), encoding="utf-8"
+        )
+        _write_cpu_cgroup(run_dir / "sse50k/lumewarp.cpu.csv", [3000 * 1024] * 3, step_s=1)
+        results = build_results(
+            run_dir,
+            {"profile": "sse50k"},
+            [
+                {
+                    "kind": "sse50k",
+                    "target": "lumewarp",
+                    "concurrency": 100,
+                    "raw": "sse50k/lumewarp.json",
+                    "cpu": "sse50k/lumewarp.cpu.csv",
+                }
+            ],
+        )
+        section = results["sse50k"]
+        check(section["memory"]["kind"] == "cgroup_anon", "sse50k cgroup kind")
+        check(section["memory"]["max_mb"] == 3000.0, "sse50k anon max")
+        check(section["fds"]["max"] is None, "sse50k cgroup fd null")
+        check(section["ok"] is False, "sse50k anon over 2 GiB fails")
+        reasons = [r for f in results["flags"] if f["scenario"] == "sse50k" for r in f["reasons"]]
+        check("peak anon 3000 MiB > 2048 MiB for 100 streams" in reasons, "sse50k anon reason")
+        summary = render_summary(results)
+        check("2 GiB anon target" in summary, "sse50k anon target wording")
+        check("| anon max MiB | fd max |" in summary, "sse50k anon column")
+        check("| n/a | ⚠ |" in summary, "sse50k fd n/a")
+    return assertions
+
+
 def run_selftest() -> int:
     assertions = (
         _selftest_main_case()
@@ -2211,6 +2375,7 @@ def run_selftest() -> int:
         + _selftest_rewrite()
         + _selftest_p50_soak()
         + _selftest_sse50k()
+        + _selftest_cgroup_anon()
     )
     print(f"selftest: OK ({assertions} assertions)")
     return 0
