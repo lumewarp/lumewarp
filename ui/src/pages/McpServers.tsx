@@ -2,7 +2,7 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 
 import { api, type McpServer } from "../api";
-import { Badge, CredentialMissingBadge, PageHeader } from "../components/Bits";
+import { Badge, BetaBadge, CredentialMissingBadge, PageHeader } from "../components/Bits";
 import { ConfirmDialog } from "../components/Confirm";
 import { CreateButton, RowActions } from "../components/RowActions";
 import { DataTable } from "../components/Table";
@@ -62,6 +62,7 @@ export function McpServers() {
   return (
     <>
       <PageHeader
+        badge={<BetaBadge />}
         title="MCP servers"
         hint="What connected gateways proxy at /mcp: one aggregate endpoint across the servers a key may use, and one endpoint per server."
         actions={

@@ -2,7 +2,7 @@ import { useNavigate, useParams } from "@tanstack/react-router";
 import { TriangleAlert } from "lucide-react";
 
 import { api, type A2aAgent, type Schemas } from "../api";
-import { Badge, CredentialMissingBadge } from "../components/Bits";
+import { Badge, BetaBadge, CredentialMissingBadge } from "../components/Bits";
 import { EditPage, Section } from "../components/EditPage";
 import { CheckField, Field, NumberField, SelectField, TextField, useForm } from "../components/Form";
 import { NO_PLUGIN, PluginRefFields, targetNameProblem } from "../components/PluginRefFields";
@@ -246,6 +246,7 @@ function A2aAgentForm({ existing, zone, zoneLabel }: { existing?: A2aAgent; zone
 
   return (
     <EditPage
+      badge={<BetaBadge />}
       title={existing ? existing.name : `New agent in ${zoneLabel}`}
       description={existing ? `Zone ${zoneLabel}` : undefined}
       back="/a2a-agents"

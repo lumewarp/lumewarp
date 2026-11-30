@@ -3,7 +3,7 @@ import { useNavigate, useParams } from "@tanstack/react-router";
 import { useState } from "react";
 
 import { api, type McpDiscover, type McpServer, type Schemas } from "../api";
-import { Badge, CredentialMissingBadge } from "../components/Bits";
+import { Badge, BetaBadge, CredentialMissingBadge } from "../components/Bits";
 import { Dialog } from "../components/Dialog";
 import { EditPage, Section } from "../components/EditPage";
 import { CheckField, NumberField, SelectField, TextField, useForm } from "../components/Form";
@@ -186,6 +186,7 @@ function McpServerForm({ existing, zone, zoneLabel }: { existing?: McpServer; zo
 
   return (
     <EditPage
+      badge={<BetaBadge />}
       title={existing ? existing.name : `New MCP server in ${zoneLabel}`}
       description={existing ? `Zone ${zoneLabel}` : undefined}
       back="/mcp-servers"

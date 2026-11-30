@@ -1,5 +1,11 @@
 # MCP
 
+::: warning Beta
+The gateway's MCP proxy is in beta: its behaviour and API may change. It has no separate
+rate limit or budget ([What you see](#what-you-see) covers how `tools/call` counts), and
+MCP OAuth is not implemented: authenticate with `X-Lumewarp-Key`.
+:::
+
 The gateway proxies the MCP servers an administrator registered in the key's zone. A key
 cannot reach a server registered only in another zone. It speaks MCP revision 2025-11-25
 over Streamable HTTP, and passes through an upstream that negotiates 2025-06-18.

@@ -18,6 +18,7 @@ export function EditPage({
   title,
   description,
   hint,
+  badge,
   back,
   backLabel,
   dirty,
@@ -30,6 +31,8 @@ export function EditPage({
   /** Live subtitle (e.g. what the form currently points at); static help goes in `hint`. */
   description?: string;
   hint?: string;
+  /** Shown beside the title, outside the heading. */
+  badge?: ReactNode;
   back: string;
   backLabel: string;
   dirty: boolean;
@@ -74,6 +77,7 @@ export function EditPage({
         <div className="min-w-0">
           <div className="flex items-center gap-2">
             <h1>{title}</h1>
+            {badge}
             {hint && <HelpTip text={hint} label={title} />}
           </div>
           {description && <p className="mt-1 text-sm text-muted-foreground">{description}</p>}

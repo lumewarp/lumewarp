@@ -1,5 +1,12 @@
 # MCP servers and A2A agents
 
+::: warning Beta
+The gateway's MCP and A2A proxies are in beta: their behaviour and API may change. Neither
+has rate limits or budgets of its own: an MCP `tools/call` counts against the key's
+requests-per-minute limit, A2A is not rate limited, and MCP OAuth is not implemented
+(clients send `X-Lumewarp-Key`).
+:::
+
 An installation admin registers MCP servers and A2A agents in a chosen zone; the same
 server or agent name may exist in another zone. Team and org admins grant them through the
 global policy that grants models, but a key can use only the resources compiled into its own

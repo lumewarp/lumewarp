@@ -69,6 +69,10 @@ test("the MCP & A2A group holds the MCP pages, and Plugins lists every kind read
   const mcp = page.getByRole("group", { name: "MCP & A2A" });
   await expect(mcp.getByRole("link", { name: "MCP servers", exact: true })).toBeVisible();
   await expect(mcp.getByRole("link", { name: "A2A agents", exact: true })).toBeVisible();
+  // Both are beta: tagged in the sidebar beside the link (outside it) and beside the page heading.
+  await expect(mcp.getByRole("listitem").filter({ has: page.getByRole("link", { name: "MCP servers", exact: true }) }).getByText("Beta", { exact: true })).toBeVisible();
+  await expect(mcp.getByRole("listitem").filter({ has: page.getByRole("link", { name: "A2A agents", exact: true }) }).getByText("Beta", { exact: true })).toBeVisible();
+  await expect(page.locator("#main header").getByText("Beta", { exact: true })).toBeVisible();
   const dataPlane = page.getByRole("group", { name: "Data plane" });
   await expect(dataPlane.getByRole("link", { name: "Plugins", exact: true })).toBeVisible();
 

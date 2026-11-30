@@ -2,7 +2,7 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 
 import { api, type A2aAgent } from "../api";
-import { Badge, CredentialMissingBadge, PageHeader } from "../components/Bits";
+import { Badge, BetaBadge, CredentialMissingBadge, PageHeader } from "../components/Bits";
 import { ConfirmDialog } from "../components/Confirm";
 import { CreateButton, RowActions } from "../components/RowActions";
 import { DataTable } from "../components/Table";
@@ -34,6 +34,7 @@ export function A2aAgents() {
   return (
     <>
       <PageHeader
+        badge={<BetaBadge />}
         title="A2A agents"
         actions={
           <CreateButton can={perms.isInstallationAdmin} onClick={() => void navigate({ to: "/a2a-agents/new" })}>

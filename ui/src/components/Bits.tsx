@@ -36,6 +36,22 @@ export function CredentialMissingBadge({ gateways }: { gateways: string[] | unde
   );
 }
 
+const BETA_TEXT = "Behaviour and API may change; no rate limits or budgets of its own yet.";
+
+/** Marks a gateway feature still in beta; the caveat shows on hover and focus. */
+export function BetaBadge() {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <span tabIndex={0} aria-label={`Beta. ${BETA_TEXT}`} data-testid="beta-badge" className="inline-flex rounded-md focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none">
+          <ShadcnBadge variant="info">Beta</ShadcnBadge>
+        </span>
+      </TooltipTrigger>
+      <TooltipContent>{BETA_TEXT}</TooltipContent>
+    </Tooltip>
+  );
+}
+
 /** A model's type; nothing for an entry without one (an empty router). */
 export function TypeBadge({ type }: { type: Schemas["ModelType"] | null | undefined }) {
   if (!type) return <span className="text-muted-foreground">—</span>;
@@ -165,13 +181,14 @@ export function SecretOnce({ secret }: { secret: string }) {
   );
 }
 
-/** `hint` is static help behind a "?" next to the title. */
-export function PageHeader({ title, hint, actions }: { title: string; hint?: string; actions?: ReactNode }) {
+/** `hint` is static help behind a "?" next to the title; `badge` sits beside the heading, outside it. */
+export function PageHeader({ title, hint, badge, actions }: { title: string; hint?: string; badge?: ReactNode; actions?: ReactNode }) {
   return (
     <header className="mb-5 flex flex-wrap items-start justify-between gap-4">
       <div className="min-w-0">
         <div className="flex items-center gap-2">
           <h1>{title}</h1>
+          {badge}
           {hint && <HelpTip text={hint} label={title} />}
         </div>
       </div>
