@@ -88,8 +88,11 @@ lets the gateway fall through.
           gateway/plugins/router/priority-failover/testdata \
           gateway/plugins/router/<name>/
 
-This is the layout inside the Lumewarp repository. In the user's own repository,
-start from `.claude/skills/lumewarp-plugin-dev/templates/router-strategy` instead:
+This is the layout inside the Lumewarp repository, where `gateway/plugins` is the
+`lumewarp/lumewarp-plugins` submodule (`git submodule update --init` in a fresh
+clone); an example contributed there is a PR to that repository plus a submodule
+pointer bump here. In the user's own repository, start from
+`.claude/skills/lumewarp-plugin-dev/templates/router-strategy` instead:
 the same crate shape, with the SDK as a git dependency pinned to a release tag, a
 `rust-toolchain.toml`, and steps to verify the load against the released gateway
 image. The rest of this skill applies unchanged.

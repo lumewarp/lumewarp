@@ -22,6 +22,12 @@ control-plane/tests
 # Rust build output
 gateway/target
 
+# The plugins submodule: keep the sources for the plugins image target, drop its git
+# metadata and any per-crate build output.
+gateway/plugins/.git
+gateway/plugins/target
+gateway/plugins/**/target
+
 # UI dependencies and build output (the image builds these from source)
 ui/node_modules
 ui/dist

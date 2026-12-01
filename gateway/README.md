@@ -33,9 +33,12 @@ examples.
 | `lumewarp-proto` | Types generated from `proto/`: the snapshot, the config stream and usage clients. |
 | `lumewarp-router-api` | Candidate views and the built-in strategies, shared with the plugin host and the SDK. |
 | `lumewarp-plugin-host` | Loads WASM components at startup and adapts them (`wit/plugin.wit`); links no WASI. |
-| `lumewarp-plugin-sdk` | The SDK plugins are written with; example plugins are in `plugins/`. |
+| `lumewarp-plugin-sdk` | The SDK plugins are written with; example plugins are in `plugins/`, the `lumewarp/lumewarp-plugins` submodule. |
 
 ## Build and test
+
+`plugins/` is the `lumewarp/lumewarp-plugins` submodule; run `git submodule update --init` in
+a fresh clone.
 
 ```sh
 cargo fmt --all --check

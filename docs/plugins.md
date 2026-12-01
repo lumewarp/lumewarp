@@ -505,6 +505,10 @@ lumewarp_plugin_sdk::register! {
 
 ### Example and test components
 
+The examples and test fixtures are the `gateway/plugins` submodule, from
+[`lumewarp/lumewarp-plugins`](https://github.com/lumewarp/lumewarp-plugins); a clone without
+`--recurse-submodules` needs `git submodule update --init` first. The paths below are inside it.
+
 | Path | Kind |
 | --- | --- |
 | `gateway/plugins/router/priority-failover` | `router-strategy`; unit tests and boundary payloads |
@@ -540,7 +544,9 @@ cargo build --release --target wasm32-wasip2 \
 
 The example crates are their own Cargo workspace (`[workspace]` in `Cargo.toml`), so the build writes the component to the crate's target directory: `plugins/router/priority-failover/target/wasm32-wasip2/release/lumewarp_plugin_priority_failover.wasm` (the crate name with underscores). Copy it into the directory for its kind and restart the gateway; `lumewarp plugins --json` then shows the descriptor the gateway reports in `Hello`.
 
-`bash gateway/plugins/build.sh` builds the example components it lists (the two router strategies, `hmac-signature` and `strip-artifacts`) and copies them to `gateway/target/plugins/<kind>/<name>.wasm`; `--tests` also builds the six test fixtures into `gateway/target/plugins-test/<kind>/`. A new crate is built with the `cargo build` command above.
+`bash gateway/plugins/build.sh` builds the example components it lists (the two router strategies, `hmac-signature`, `strip-artifacts` and `pii-redact`) and copies them to `gateway/target/plugins/<kind>/<name>.wasm`; `--tests` also builds the seven test fixtures into `gateway/target/plugins-test/<kind>/`. A new crate is built with the `cargo build` command above.
+
+To install the examples without building them, use the `ghcr.io/lumewarp/lumewarp-plugins:<version>` image: it holds the five examples at `/plugins/<kind>/<name>.wasm`, and its entrypoint copies them into `/mnt/plugins`. Helm runs it as an init container when `gateway.plugins.image.repository` is set ([Gateway plugins](./operations/helm.md#gateway-plugins-wasm)).
 
 Deploy the plugin to every gateway first. A gateway without it NACKs every version that references it, and the control plane refuses a write that names it unless the write is forced; see [Control-plane validation](#control-plane-validation).
 

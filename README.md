@@ -72,6 +72,10 @@ Admin UI and a gateway that follows it. `make dev` starts the whole stack with a
 
 ## Repository
 
+Clone with the submodule: `git clone --recurse-submodules https://github.com/lumewarp/lumewarp.git`
+(in an existing checkout, `git submodule update --init`). `gateway/plugins` is the
+[`lumewarp/lumewarp-plugins`](https://github.com/lumewarp/lumewarp-plugins) repository.
+
 | Directory | What |
 | --- | --- |
 | `gateway/` | Data plane (Rust); [building and testing](gateway/README.md) |
@@ -86,10 +90,12 @@ Admin UI and a gateway that follows it. `make dev` starts the whole stack with a
 ## Container images
 
 Both Dockerfiles use the repository root as build context so the gateway can read
-`proto/` and the control-plane image can build `ui/`:
+`proto/` and the control-plane image can build `ui/`; the gateway Dockerfile's `plugins`
+target builds the example WASM plugins from the `gateway/plugins` submodule:
 
 ```sh
 docker build -f gateway/Dockerfile -t ghcr.io/lumewarp/lumewarp-gateway:0.1.0 .
+docker build -f gateway/Dockerfile --target plugins -t ghcr.io/lumewarp/lumewarp-plugins:0.1.0 .
 docker build -f control-plane/Dockerfile -t ghcr.io/lumewarp/lumewarp-control-plane:0.1.0 .
 ```
 
@@ -101,7 +107,8 @@ From v0.3.0 on, a release upgrades the database in place. Downgrades are not sup
 going back means restoring a database backup.
 
 ```sh
-scripts/release.sh 0.2.0                 # sets every version, commits "Release v0.2.0", tags it
+scripts/release.sh 0.2.0                 # sets every version, commits and tags in gateway/plugins and here
+git -C gateway/plugins push origin HEAD:main v0.2.0
 git push origin main && git push origin v0.2.0
 ```
 
@@ -113,9 +120,9 @@ git push origin main && git push origin v0.2.0
   skill's templates against the SDK and the control plane in the tree.
 - `release` (on the tag) reuses that full run, or runs `ci` itself when there is
   none, then runs load-e2e, the identity e2e and the bench, which never run on
-  push. Only when all pass does it push `ghcr.io/lumewarp/lumewarp-gateway` and
-  `lumewarp-control-plane` (`X.Y.Z`; stable releases also `X.Y` and `latest`),
-  the chart to `oci://ghcr.io/lumewarp/charts/lumewarp`, and create the GitHub
+  push. Only when all pass does it push `ghcr.io/lumewarp/lumewarp-gateway`,
+  `lumewarp-control-plane` and `lumewarp-plugins` (`X.Y.Z`; stable releases also `X.Y` and
+  `latest`), the chart to `oci://ghcr.io/lumewarp/charts/lumewarp`, and create the GitHub
   release with the example WASM plugins and both OpenAPI documents attached.
 - `bench` and `Identity e2e gate` also run by hand (`workflow_dispatch`).
 

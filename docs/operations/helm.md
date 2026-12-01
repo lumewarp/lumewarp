@@ -277,8 +277,8 @@ stored key is entered again.
 The gateway loads WASM components from four directories at startup and never reads them
 again. They are not in the gateway image: a plugin is one `.wasm` file in its kind's
 directory, so installing or replacing one is a file write plus a pod restart. The chart
-mounts the volume you give it at `/etc/lumewarp/plugins` and gives each kind a fixed
-subdirectory:
+mounts the volume you give it at `/etc/lumewarp/plugins`, or copies the published examples
+into an `emptyDir`, and gives each kind a fixed subdirectory:
 
 | Subdirectory | Variable | Advertised capability |
 | --- | --- | --- |
@@ -287,7 +287,8 @@ subdirectory:
 | `a2a-middleware` | `LUMEWARP_A2A_MIDDLEWARE_DIR` | `a2a_middleware:<name>` |
 | `llm-middleware` | `LUMEWARP_LLM_MIDDLEWARE_DIR` | `llm_middleware:<name>`, `guardrail` |
 
-Build the example components with `bash gateway/plugins/build.sh` (see
+Build the example components with `bash gateway/plugins/build.sh` (from the `gateway/plugins`
+submodule, so run `git submodule update --init` in a fresh clone; see
 [`docs/plugins.md`](../plugins.md) for the manifest, the sandbox and the
 build of a new crate) and put the files on a volume:
 
@@ -315,10 +316,28 @@ gateway:
           - {key: hmac-signature.wasm, path: auth/hmac-signature.wasm}
 ```
 
-The default `volume: {}` mounts nothing and sets no directory variable, which is valid:
-built-in strategies and built-in auth are native code. A directory that the variable
-names but that does not exist refuses to start the gateway, so create all three
-subdirectories on the volume even when one stays empty.
+The examples are also published as `ghcr.io/lumewarp/lumewarp-plugins:<version>`: the five
+examples at `/plugins/<kind>/<name>.wasm`, and an entrypoint that copies them into
+`/mnt/plugins`. Set `gateway.plugins.image.repository` to install them without a volume; the
+chart runs the image as an init container into an `emptyDir`:
+
+```yaml
+gateway:
+  plugins:
+    image:
+      repository: ghcr.io/lumewarp/lumewarp-plugins
+      # tag: empty uses global.imageTag, then the chart appVersion
+      # pullPolicy: IfNotPresent
+```
+
+`image` and `volume` are mutually exclusive: the image populates the emptyDir, while a
+volume is already populated. The image holds the examples only; your own plugin goes on a
+volume.
+
+The default `volume: {}` (and an empty `image.repository`) mounts nothing and sets no
+directory variable, which is valid: built-in strategies and built-in auth are native code. A
+directory that the variable names but that does not exist refuses to start the gateway, so
+create all four subdirectories on a volume even when one stays empty.
 
 `memoryLimitBytes` caps all plugin instances together; each instance is capped at 32 MiB
 on its own. Every key of every Secret in `secretEnvs` becomes an environment variable, so
@@ -472,6 +491,7 @@ the gateway take `extraEnv`. `nameOverride` and `fullnameOverride` are top-level
 | `gateway.persistence.size` / `.storageClass` / `.annotations` | `2Gi` / default class / `{}` | The claim of each pod; fixed once the StatefulSet exists (an upgrade keeps the existing claim size). It holds the snapshot, the usage spool and the budget ledger, so size it above `gateway.usageSpool.maxBytes`. |
 | `gateway.persistence.emptyDirSizeLimit` | `""` | Cap on the `emptyDir` state directory when persistence is off; exceeding it evicts the pod. Empty = no cap. |
 | `gateway.plugins.volume` | `{}` | Existing volume source mounted at `/etc/lumewarp/plugins`; empty loads no plugins. |
+| `gateway.plugins.image.repository` / `.tag` / `.pullPolicy` | empty / empty / `IfNotPresent` | Init container that copies this image's `/plugins` into an `emptyDir`, for example `ghcr.io/lumewarp/lumewarp-plugins`; empty `repository` leaves it off; empty `tag` uses `global.imageTag`, then the chart appVersion; exclusive with `gateway.plugins.volume`. |
 | `gateway.plugins.memoryLimitBytes` | `""` | `LUMEWARP_PLUGIN_MEMORY_LIMIT_BYTES`; empty = the gateway default, 1 GiB. |
 | `gateway.plugins.secretEnvs` | `[]` | Existing Secrets whose keys become `LUMEWARP_PLUGIN_SECRET_<NAME>` for `secret()`. |
 | `gateway.publicUrl` | `""` | `LUMEWARP_GATEWAY_PUBLIC_URL`: external base URL for agent cards; empty answers 503 on A2A. |

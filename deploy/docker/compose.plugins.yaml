@@ -1,0 +1,34 @@
+# Opt-in WASM plugins: copy the example components from the plugins image into a named volume,
+# then start the gateway with the four plugin directories. Use it with compose.yaml:
+#
+#   docker compose -f compose.yaml -f compose.plugins.yaml up -d
+#
+# The image owns /mnt/plugins as 65532, so a fresh volume takes that owner and the one-shot
+# copies without root; the gateway only reads the files. Rerun `up -d` after changing LUMEWARP_VERSION (the
+# copy overwrites the files); `down -v` also removes plugins that a release dropped.
+name: lumewarp
+
+services:
+  plugins:
+    image: ghcr.io/lumewarp/lumewarp-plugins:${LUMEWARP_VERSION:-0.1.0}
+    restart: "no"
+    read_only: true
+    cap_drop:
+      - ALL
+    volumes:
+      - gateway-plugins:/mnt/plugins
+
+  gateway:
+    environment:
+      LUMEWARP_ROUTER_PLUGIN_DIR: /etc/lumewarp/plugins/router
+      LUMEWARP_AUTH_PLUGIN_DIR: /etc/lumewarp/plugins/auth
+      LUMEWARP_A2A_MIDDLEWARE_DIR: /etc/lumewarp/plugins/a2a-middleware
+      LUMEWARP_LLM_MIDDLEWARE_DIR: /etc/lumewarp/plugins/llm-middleware
+    volumes:
+      - gateway-plugins:/etc/lumewarp/plugins:ro
+    depends_on:
+      plugins:
+        condition: service_completed_successfully
+
+volumes:
+  gateway-plugins:
