@@ -74,6 +74,9 @@ test("manual screenshots", async ({ page, request, browser }) => {
   await page.goto("/models");
   await expect(page.getByRole("cell", { name: "llama-3.1-8b", exact: true })).toBeVisible();
   await shot(page, "models");
+  await page.goto("/guardrails");
+  await expect(page.getByRole("cell", { name: "pii-redact", exact: true })).toBeVisible();
+  await shot(page, "guardrails");
   await page.goto(`/upstreams/${upstream.id}`);
   await expect(page.getByRole("heading", { name: "vllm-gpu-a", exact: true })).toBeVisible();
   await shot(page, "upstream-edit", 1400);

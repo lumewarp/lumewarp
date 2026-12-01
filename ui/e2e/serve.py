@@ -28,6 +28,9 @@ from lumewarp_control_plane.models import (
     UsageState,
     GatewayPlugin,
     GatewaySession,
+    Guardrail,
+    GuardrailAttachment,
+    GuardrailMode,
     User,
     UserIdentity,
     UserSession,
@@ -902,6 +905,42 @@ async def seed_docs(url: str) -> None:
                             last_seen_at=datetime.now(UTC),
                         )
                     )
+            await session.flush()
+            for zone, gateway_ids in gateways.items():
+                for gateway_id in gateway_ids:
+                    session.add(
+                        GatewayPlugin(
+                            zone=zone,
+                            gateway_id=gateway_id,
+                            kind=PluginKind.LLM_MIDDLEWARE,
+                            name="pii_redact",
+                            digest="docspiiredact",
+                            descriptor=plugin_descriptors()["pii_redact"],
+                            seen_at=now,
+                        )
+                    )
+            # Two guardrails for the Guardrails page and the Requests column: one redacting on
+            # the org in both zones, one only watching the team's traffic in the default zone.
+            redact = Guardrail(name="pii-redact", plugin="pii_redact", params={"action": "redact"})
+            watch = Guardrail(
+                name="no-contact-details",
+                mode=GuardrailMode.MONITOR,
+                plugin="pii_redact",
+                params={"action": "deny"},
+            )
+            session.add_all([redact, watch])
+            await session.flush()
+            for zone in gateways:
+                session.add(
+                    GuardrailAttachment(
+                        guardrail_id=redact.id, zone=zone, org_id=uuid.UUID(org["id"])
+                    )
+                )
+            session.add(
+                GuardrailAttachment(
+                    guardrail_id=watch.id, zone="default", team_id=uuid.UUID(team["id"])
+                )
+            )
             owner = uuid.UUID(ingest["id"])
             traffic_zones = [
                 ("default", default_key, "vllm-gpu-a", "gw-a-7f3c1d2e"),
@@ -920,6 +959,14 @@ async def seed_docs(url: str) -> None:
                             ts = (now - timedelta(days=day)).replace(hour=9 + n % 9)
                             prompt = 600 + (n * 37) % 900
                             completion = 0 if endpoint == "embeddings" else 150 + (n * 53) % 400
+                            chat = endpoint == "chat_completions"
+                            guardrail = (
+                                ("rewritten", "pii-redact")
+                                if chat and n % 7 == 3
+                                else ("monitor_denied", "no-contact-details")
+                                if chat and zone == "default" and n % 11 == 5
+                                else (None, None)
+                            )
                             session.add(
                                 UsageEvent(
                                     request_id=uuid.uuid4(),
@@ -953,6 +1000,8 @@ async def seed_docs(url: str) -> None:
                                     config_version=versions[zone],
                                     usage_state=UsageState.REPORTED,
                                     outcome=RequestOutcome.COMPLETED,
+                                    guardrail_action=guardrail[0],
+                                    guardrail_name=guardrail[1],
                                 )
                             )
     finally:

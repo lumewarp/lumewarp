@@ -11,6 +11,8 @@ and decision requests never run one.
 The page is under **Guardrails** in the Admin UI and is read-only for everyone
 but an installation admin; bindings live on the pages of the thing they protect.
 
+![The Guardrails page](/screenshots/guardrails.png)
+
 ## A guardrail
 
 | Setting | |
