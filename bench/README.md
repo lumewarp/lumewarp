@@ -335,6 +335,48 @@ The standalone YAML expresses the scopes with `keys[].scopes` (explicit ids and 
 which replaces the `teams[].rate_limits` / `keys[].rate_limits` shorthand for that key;
 the control plane emits the same `RateLimitScope`s.
 
+## Anthropic Messages overhead (`/v1/messages`)
+
+`bench/scripts/messages_overhead.py` measures the Messages endpoint against the
+same mock and CPU sets, next to the chat baseline. One standalone gateway
+(`bench/scripts/messages-config.yaml`) has two upstreams pointing at the mock:
+`vllm` for the native passthrough path and `openai_compatible` for translation
+(the gateway sends `/chat/completions` and transcodes the response, SSE
+included).
+
+| scenario | call | reference |
+| --- | --- | --- |
+| `chat-direct` | mock `/v1/chat/completions` | — |
+| `chat-gateway` | gateway `/v1/chat/completions`, model `mock` (fast path) | `chat-direct` |
+| `chat-renamed` | gateway `/v1/chat/completions`, model `chat-renamed` (response rewrite) | `chat-direct` |
+| `messages-direct` | mock `/v1/messages` | — |
+| `messages-passthrough` | gateway `/v1/messages`, vLLM upstream | `messages-direct` |
+| `messages-translate` | gateway `/v1/messages`, OpenAI-compatible upstream | `chat-direct` |
+
+Non-stream latency comes from oha (end-to-end) and stream latency from a small
+threaded SSE client (TTFT = first content delta, total = `message_stop` or
+`[DONE]`). The script reports p50/p99 and the overhead against the row's
+reference for both, plus rps/streams and errors. Overhead is the difference of
+the two medians at the same offered load; the rows share one mock, one gateway
+and the CPU sets. `messages-translate` includes translation and transcoding;
+`chat-renamed` is the same chat path with the response rewrite that a called
+name different from the upstream model triggers, so `messages-translate -
+chat-renamed` isolates the translation itself.
+
+```sh
+cargo build --release -p lumewarp-gateway
+(cd bench/mock-upstream && cargo build --release)
+# 9000 is MinIO here and 9100/4100 may be a dev stack
+MOCK_PORT=9200 GATEWAY_PORT=4200 bench/scripts/messages_overhead.py
+```
+
+Knobs: `--rate` (500), `--duration` (15 s), `--repeat` (1), `--warmup-secs` (3),
+`--stream-concurrency` (50), `--mock-latency-ms` (50), `--out-dir` (default
+`bench/results/<UTC>/messages`). Output is `messages_overhead.json` and
+`messages_overhead.md`. It exits non-zero above 1% errors. `BENCH_CPUSET_*`
+from `run.sh` pin the processes when set. This is not an A6 run; A6 remains
+`bench/scripts/run.sh --quick`.
+
 ## Prerequisites
 
 - Rust toolchain (asdf) for release builds.

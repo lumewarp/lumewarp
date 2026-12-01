@@ -1,0 +1,42 @@
+# Standalone Lumewarp config for bench/scripts/messages_overhead.py.
+#
+# Two upstreams point at the same mock: `openai_compatible` receives a translated
+# `/chat/completions` call for `/v1/messages`, `vllm` receives the client's
+# `/v1/messages` unchanged. The routers give each path a called name that differs
+# from the upstream model, except `mock`, which is the chat fast path (no response
+# rewrite) and the baseline the messages rows are measured against.
+#
+# The script rewrites the ports below to its own mock/gateway/admin ports.
+server:
+  listen: 127.0.0.1:4000
+
+upstreams:
+  - name: mock-openai
+    kind: openai_compatible
+    base_url: http://127.0.0.1:9000/v1
+  - name: mock-vllm
+    kind: vllm
+    base_url: http://127.0.0.1:9000/v1
+
+models:
+  - {name: chat-model, upstream: mock-openai, upstream_model: mock, type: llm}
+  - {name: translate-model, upstream: mock-openai, upstream_model: mock, type: llm}
+  - {name: passthrough-model, upstream: mock-vllm, upstream_model: mock, type: llm}
+
+routers:
+  # Called name == upstream_model: the chat fast path, exactly as in config.yaml.
+  - name: mock
+    members:
+      - {model: chat-model}
+  # The same chat pool under another name, so the response `model` is rewritten.
+  - name: chat-renamed
+    members:
+      - {model: chat-model}
+  # /v1/messages passed through to the vLLM upstream.
+  - name: messages-passthrough
+    members:
+      - {model: passthrough-model}
+  # /v1/messages translated to /chat/completions on the OpenAI-compatible upstream.
+  - name: messages-translate
+    members:
+      - {model: translate-model}
