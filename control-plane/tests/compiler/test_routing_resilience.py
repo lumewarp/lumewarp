@@ -85,6 +85,7 @@ def test_supported_capabilities_match_gateway() -> None:
         "model_types",
         "audio_price",
         "router_reasoning_default",
+        "guardrail",
         "mcp",
         "a2a",
         "strategy:weighted",
@@ -380,9 +381,10 @@ async def test_all_capabilities_together(factory) -> None:
             "rotation_grace",
             "model_types",
             "audio_price",
-            # MCP/A2A capabilities appear only when a server or agent exists.
+            # MCP/A2A and guardrail capabilities appear only when one exists.
             "mcp",
             "a2a",
+            "guardrail",
         }
     )
     assert router_of(snap, "main").reasoning_default_level == "high"
@@ -661,6 +663,7 @@ def test_validate_accepts_full_routing_snapshot() -> None:
             "audio_price",
             "mcp",
             "a2a",
+            "guardrail",
         }
     )
 

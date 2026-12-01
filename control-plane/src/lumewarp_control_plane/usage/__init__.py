@@ -59,7 +59,7 @@ from lumewarp_control_plane.windows import month_window
 log = logging.getLogger(__name__)
 _MAX_BIGINT = 2**63 - 1
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
-# asyncpg caps one statement at 32767 bind parameters; 38 columns per event row.
+# asyncpg caps one statement at 32767 bind parameters; 40 columns per event row.
 _INSERT_CHUNK_EVENTS = 800
 # Fields taken from the wire; the key owner is added from api_keys after validation.
 _EVENT_FIELDS = (
@@ -89,6 +89,8 @@ _EVENT_FIELDS = (
     "audio_ms",
     "error_code",
     "ttft_ms",
+    "guardrail_action",
+    "guardrail_name",
     "cost_nano_usd",
     "cost_known",
     "duration_ms",
@@ -109,6 +111,10 @@ _KIND = {
     usage_pb2.TRAFFIC_KIND_MCP: TrafficKind.MCP,
     usage_pb2.TRAFFIC_KIND_A2A: TrafficKind.A2A,
 }
+# usage.proto's guardrail decisions; a rejected request never carries one.
+_GUARDRAIL_ACTIONS = frozenset(
+    {"denied", "rewritten", "monitor_denied", "error_open", "error_closed"}
+)
 # `lumewarp_cp_usage_events_skipped_total{reason}`: a bounded set. Every other message comes
 # from `_prepare_event` (malformed fields) and maps to "invalid_event".
 SKIP_REASONS = ("invalid_event", "request_id_conflict", "key_mismatch")
@@ -239,6 +245,16 @@ def _prepare_event(gateway_id: str, zone: str, event: usage_pb2.UsageEvent) -> _
     error_code = event.error_code
     if len(error_code) > 64 or "\x00" in error_code:
         raise InvalidUsageBatch("invalid error_code")
+    guardrail_action = event.guardrail_action
+    if guardrail_action and guardrail_action not in _GUARDRAIL_ACTIONS:
+        raise InvalidUsageBatch("invalid guardrail_action")
+    guardrail_name = event.guardrail_name
+    if len(guardrail_name) > 200 or "\x00" in guardrail_name:
+        raise InvalidUsageBatch("invalid guardrail_name")
+    if guardrail_name and not guardrail_action:
+        raise InvalidUsageBatch("guardrail_name requires guardrail_action")
+    if not llm and (guardrail_action or guardrail_name):
+        raise InvalidUsageBatch("an MCP or A2A event carries no guardrail outcome")
     ttft_ms = _bounded_int(event.ttft_ms, "ttft_ms", maximum=2**31 - 1)
     if not llm and (prompt_tokens or completion_tokens or audio_ms or cost or event.cost_known):
         raise InvalidUsageBatch("an MCP or A2A event carries no tokens or cost")
@@ -280,6 +296,8 @@ def _prepare_event(gateway_id: str, zone: str, event: usage_pb2.UsageEvent) -> _
         "audio_ms": audio_ms,
         "error_code": error_code or None,
         "ttft_ms": ttft_ms or None,
+        "guardrail_action": guardrail_action or None,
+        "guardrail_name": guardrail_name or None,
         "cost_nano_usd": cost,
         "cost_known": event.cost_known,
         "duration_ms": event.duration_ms,

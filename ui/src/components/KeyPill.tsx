@@ -14,6 +14,8 @@ export type KeyLike = {
   service_account_name?: string | null;
   zone?: string | null;
   rule_violations?: string[] | null;
+  /** The guardrails the key runs, in order (a full key read only). */
+  guardrails?: string[] | null;
 };
 
 const VIOLATION_TEXT: Record<string, string> = {
@@ -102,6 +104,11 @@ export function KeyPill({
             )}
             <span className="text-[0.6875rem] text-background/60">{keyRef?.id ?? fallbackId}</span>
           </div>
+          {keyRef?.guardrails && keyRef.guardrails.length > 0 && (
+            <div className="text-xs text-background/80 [overflow-wrap:anywhere]" data-testid="key-pill-guardrails">
+              Guardrails {keyRef.guardrails.join(", ")}
+            </div>
+          )}
           {keyRef?.zone && (
             <div className="text-xs text-background/80" data-testid="key-pill-zone">
               Zone {keyRef.zone}

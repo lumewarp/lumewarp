@@ -48,7 +48,7 @@ flowchart TB
 | 元件 | 技術 | 理由 |
 | --- | --- | --- |
 | gateway | Rust：tokio、hyper、rustls、ArcSwap | 無 GC、p99 穩定、大量串流連線記憶體低 |
-| gateway plugin | WASM（wasmtime、Component Model、WIT，Rust SDK） | 換 plugin 不需重 build image，同一個沙箱介面涵蓋三種擴充點 |
+| gateway plugin | WASM（wasmtime、Component Model、WIT，Rust SDK） | 換 plugin 不需重 build image，同一個沙箱介面涵蓋四種擴充點 |
 | control plane | Python：FastAPI、SQLAlchemy + Alembic、Authlib、grpcio | plugin 門檻最低，OIDC 生態成熟 |
 | Admin UI | React + Vite 靜態 SPA、TanStack Query / Router、Tailwind v4、shadcn/ui（Radix primitives） | 編譯成靜態檔由 FastAPI 提供，部署不需 Node.js；型別由 OpenAPI 產生。可換 Preact 更輕 |
 | 合約 | protobuf（設定快照 schema） | 兩種語言各自產生型別，schema 是唯一定義 |
@@ -200,11 +200,20 @@ API key 建立時綁定一個 zone，rotate 不會更換 zone；compiler 只把�
 
 ### Gateway plugin（WASM）
 
-- 三種 gateway plugin 都是 WASM component（wasmtime + Component Model，WIT 介面在 `gateway/wit/`）：`router-strategy`、`upstream-auth`、`a2a-middleware`。開機時讀三個目錄：`LUMEWARP_ROUTER_PLUGIN_DIR`、`LUMEWARP_AUTH_PLUGIN_DIR`、`LUMEWARP_A2A_MIDDLEWARE_DIR`，每個 `.wasm` 呼叫一次它 export 的 `manifest()`（name、kind、title、description、params schema、ABI）。換 plugin 是換檔加上重啟，沒有熱載入；kind 不符、名稱重複、ABI 不符或 manifest 不合法都拒絕啟動。內建策略與內建認證（`none`、`static_bearer`、`passthrough`）是 native code；內建認證只給 MCP／A2A，LLM upstream 只接受 WASM `upstream-auth`（`Upstream.auth`，與 API key 擇一）。LLM 熱路徑只在 router 指名 WASM 策略或 upstream 有 WASM auth plugin（且 cache 未命中）時才進 WASM。
+- 四種 gateway plugin 都是 WASM component（wasmtime + Component Model，WIT 介面在 `gateway/wit/`）：`router-strategy`、`upstream-auth`、`a2a-middleware`、`llm-middleware`。開機時讀四個目錄：`LUMEWARP_ROUTER_PLUGIN_DIR`、`LUMEWARP_AUTH_PLUGIN_DIR`、`LUMEWARP_A2A_MIDDLEWARE_DIR`、`LUMEWARP_LLM_MIDDLEWARE_DIR`，每個 `.wasm` 呼叫一次它 export 的 `manifest()`（name、kind、title、description、params schema、ABI）。換 plugin 是換檔加上重啟，沒有熱載入；kind 不符、名稱重複、ABI 不符或 manifest 不合法都拒絕啟動。內建策略與內建認證（`none`、`static_bearer`、`passthrough`）是 native code；內建認證只給 MCP／A2A，LLM upstream 只接受 WASM `upstream-auth`（`Upstream.auth`，與 API key 擇一）。LLM 熱路徑只在 router 指名 WASM 策略或 upstream 有 WASM auth plugin（且 cache 未命中）時才進 WASM。
 - **LLM upstream auth：** 每次嘗試（retry、fallback）都對該 attempt 的 upstream 呼叫 `authorize`；upstream health check、vLLM metrics scrape 與已存的 Test now probe 也走同一個 authenticator。`cache-ms > 0` 時依（traffic、upstream、params digest）快取，cache hit 不進 sandbox；`needs_body`（manifest，預設 false）決定 LLM body 是否傳給 plugin，MCP／A2A 一律帶 body。WIT package 仍是 `lumewarp:plugin@1.0.0`，`traffic` 多了 `llm`。configure／plugin／trap／timeout／header 失敗回 502 `upstream_auth_failed`，並計入 `lumewarp_upstream_auth_total` 與 `upstream_auth` span。
-- **回報與 capability：** `Hello.plugins` 帶每個 plugin 的 descriptor（含 `builtin`、`wasm_sha256`、`digest`），`Hello.plugin_abi` 帶 ABI；gateway 為每個 plugin 廣告 `strategy:<name>`、`auth:<name>` 或 `a2a_middleware:<name>`。快照用到 gateway 沒有的 plugin → 該 gateway NACK `UNSUPPORTED_FEATURE`；control plane 對指名它的寫入回 422，帶 `force` 才能存；gateway 另廣告 `upstream_probe`，表示可代 control plane 執行已存的 Test now probe（只限與該 control plane process 有連線的 gateway）。
-- **沙箱與時限：** 每次呼叫有 timeout（`Router.plugin_timeout_ms`、`PluginRef.timeout_ms`、`Upstream.auth.plugin.timeout_ms`，0 = 60 s；WASM plugin 適用，內建 plugin 忽略），只有設定的 timeout 或 client 斷線會取消，慢的 plugin 只拖慢呼叫它的請求，不佔 tokio worker。每個 instance 上限 32 MiB，全部 instance 共用 1 GiB（`LUMEWARP_PLUGIN_MEMORY_LIMIT_BYTES`）。`upstream-auth` 另有 `http-fetch`（只限 `params.allowed_origins`）與 `secret()`（只讀 `LUMEWARP_PLUGIN_SECRET_*`）；router 與 middleware 沒有任何 host I/O。trap／timeout：router 走 fall-through，MCP／A2A 的 auth 與 middleware 回 502／504，串流中則以最後一個 JSON-RPC error event 結束；LLM upstream 的 auth 失敗一律 502 `upstream_auth_failed`。
+- **回報與 capability：** `Hello.plugins` 帶每個 plugin 的 descriptor（含 `builtin`、`wasm_sha256`、`digest`），`Hello.plugin_abi` 帶 ABI；gateway 為每個 plugin 廣告 `strategy:<name>`、`auth:<name>`、`a2a_middleware:<name>` 或 `llm_middleware:<name>`，有 `llm-middleware` plugin 時另廣告 `guardrail`。快照用到 gateway 沒有的 plugin → 該 gateway NACK `UNSUPPORTED_FEATURE`；control plane 對指名它的寫入回 422，帶 `force` 才能存；gateway 另廣告 `upstream_probe`，表示可代 control plane 執行已存的 Test now probe（只限與該 control plane process 有連線的 gateway）。
+- **沙箱與時限：**每次呼叫有 timeout（`Router.plugin_timeout_ms`、`PluginRef.timeout_ms`、`Upstream.auth.plugin.timeout_ms`，0 = 60 s；WASM plugin 適用，內建 plugin 忽略），只有設定的 timeout 或 client 斷線會取消，慢的 plugin 只拖慢呼叫它的請求，不佔 tokio worker。每個 instance 上限 32 MiB，全部 instance 共用 1 GiB（`LUMEWARP_PLUGIN_MEMORY_LIMIT_BYTES`）。`upstream-auth` 另有 `http-fetch`（只限 `params.allowed_origins`）與 `secret()`（只讀 `LUMEWARP_PLUGIN_SECRET_*`）；router 與 middleware 沒有任何 host I/O。trap／timeout：router 走 fall-through，MCP／A2A 的 auth 與 middleware 回 502／504，串流中則以最後一個 JSON-RPC error event 結束；LLM upstream 的 auth 失敗一律 502 `upstream_auth_failed`。
 - `lumewarp plugins [--json]` 只讀目錄、不連 control plane，列出這個 process 會有的 plugin（含 built-ins），是部署前的檢查。完整介面、manifest 與載入規則見 [gateway plugins](plugins.md)。
+
+### Guardrail（LLM middleware，G1）
+
+- 一個 guardrail 是一個 `llm-middleware` plugin 加它的 params：全域定義 `GuardrailPolicy { id, name, mode, plugin, on_error, max_body_bytes }`，`mode` 是 `enforce` 或 `monitor`，`on_error` 是 `fail_closed`（預設）或 `fail_open`，`max_body_bytes` 預設 4 MiB、上限 32 MiB。綁定分四層，都屬於 zone：org、team、key（`EffectivePolicy.guardrail_ids`）與 catalog name（`Model`／`Alias`／`Router` 的 `guardrail_ids`，alias 不繼承 target）；每層依名稱排序、跨層以 id 去重（先出現者勝），順序是 org → team → key → 呼叫的名字。一次請求最多 4 個，綁定時超過回 409 `guardrail_limit` 並回滾，快照超過則 gateway 以 `INVALID_CONFIG` 拒絕（不靜默丟棄）。能力 `guardrail` 加上 `llm_middleware:<plugin>`。
+- **位置：** 在 rpm 准入之後、路由之前，只限 `llm` model（embedding／transcription／decision 不跑）。被拒的請求計入 rpm，不計 token 與預算；已超預算或 rpm 的請求在 guardrail 之前就被拒。`tpm` 只在回應後計費，因此否決不會產生 token 費用。
+- **決策：** plugin 回 `allow`、`rewrite`（新 body）或 `deny`（category、message）。enforce 下 rewrite 換掉 body 後重新解析，不得改 `model`、`stream` 或 `stream_options.include_usage` 是否為 true，否則算失敗；後續 guardrail 與上游看到的是新 body。enforce 下 deny 回 400 `content_policy_violation`（type `invalid_request_error`），message 給 client；monitor 下 deny 記為 `monitor_denied` 並繼續送原請求，rewrite 忽略且不記錄。
+- **失敗：** timeout、trap、breaker 開啟、body 超過 `max_body_bytes`、rewrite 改動 `model`／`stream` 都是失敗；`fail_closed` 回 503 `guardrail_unavailable`（記 `error_closed`），`fail_open` 跳過該 guardrail 繼續（記 `error_open`）。deny 是決策不是失敗，不觸發 breaker。
+- **記錄：** usage 的 `guardrail_action`（`denied`／`error_closed`／`monitor_denied`／`error_open`／`rewritten`，多個時取最嚴重，同級先執行者）與 `guardrail_name`，`error_source=guardrail`，另有 `guardrail` span 與 `lumewarp_guardrail_decisions_total`／`lumewarp_guardrail_duration_seconds`；只有 allow 不記錄，body 永不記錄。
+- **限制：** WASM 沒有 I/O，只能做本機規則（無法呼叫 Presidio、Llama Guard 之類的分類器）；目前只有請求端，沒有回應／串流 hook；standalone YAML 不支援 guardrail。綁定權限：org 由安裝管理員（`org.manage` 是安裝層動作）、team 由 org admin 以上（非 team admin）、key 由 team admin、catalog name 由安裝管理員；定義本身需 `routing.manage`。詳見 [Guardrails](admin/guardrails.md)。
 
 ## Python plugin
 
@@ -278,6 +287,8 @@ gateway 原生輸出 Prometheus `/metrics` 與（選用）OTLP traces；control 
 | `lumewarp_a2a_upstream_duration_seconds` | agent | A2A 上游（含 card 抓取）回應標頭時間 |
 | `lumewarp_plugin_calls_total` | kind, plugin, result（ok／error／timeout／trap） | 請求路徑上的 plugin 呼叫；`manifest`／`configure` 與 built-ins 不計 |
 | `lumewarp_plugin_duration_seconds` | kind, plugin | 同一批呼叫的延遲直方圖 |
+| `lumewarp_guardrail_decisions_total` | guardrail, action（allow／denied／rewritten／monitor_denied／error_open／error_closed） | 每次 `llm-middleware` 呼叫的決策；monitor 模式後被忽略的也算 |
+| `lumewarp_guardrail_duration_seconds` | guardrail | 單次 guardrail 呼叫的延遲（含失敗） |
 | `lumewarp_upstream_auth_total` | upstream, result（ok／cached／plugin／timeout／trap／header／configure） | LLM upstream 出站認證；`cached` 未進 sandbox |
 | `lumewarp_shared_limits_sync_duration_seconds`、`lumewarp_shared_limits_sync_errors_total` | result；reason（connect／timeout／script） | 共享限流的 Redis 同步（只在設定 Redis 時存在） |
 | `lumewarp_shared_limits_fallback`、`lumewarp_shared_limits_last_sync_age_seconds`、`lumewarp_shared_limits_scopes`、`lumewarp_shared_limits_budget_scopes` | — | 是否退回本機計數、距上次成功同步的秒數、上次同步的 scope 數、上次預算同步的 budget scope 數 |
@@ -330,17 +341,17 @@ Lumewarp 自己不判斷「壅塞」或「掛了」；那是 Prometheus 規則�
 
 - 單一 Python 程序：FastAPI（HTTP 8091）＋ gRPC（50051）的 ConfigService／UsageService／health，加上 compiler loop 與月結 rollover；`/readyz` 檢查 DB、migration head 與背景服務，`/healthz` 為 liveness，gRPC 意外停止會讓程序結束。
 - Postgres schema 由 Alembic 管理，多個 zones 共用一套安裝層身分與目錄；每人 PAT；授權為安裝層管理員、org admin 與 team admin／member，成員關係在 `team_members`，每人例外 grants 在獨立的 `member_policies`，也可換成外部 `lumewarp.authz` 後端。
-- REST `/api/v1`：org（建立、改名與政策、封存、org admin、用量彙總）、team／member／service account／key（含撤銷與輪替）、預算／限流／模型 allowlist、upstream／model／router（含價格、upstream auth plugin、已存設定的 Test now）、MCP server（含定義清單、核准／拒絕、Discover now）與 A2A agent、`/plugins`（三種 kind 的唯讀 descriptor）、使用者、安裝層角色（`/installation-admins`）、usage 聚合、request log（`/requests`）、audit、gateway 狀態與刪除離線 gateway、config versions 與 routing rollback。
+- REST `/api/v1`：org（建立、改名與政策、封存、org admin、用量彙總）、team／member／service account／key（含撤銷與輪替）、預算／限流／模型 allowlist、upstream／model／router（含價格、upstream auth plugin、已存設定的 Test now）、MCP server（含定義清單、核准／拒絕、Discover now）與 A2A agent、guardrail（定義與 org／team／key／name 綁定）、`/plugins`（四種 kind 的唯讀 descriptor）、使用者、安裝層角色（`/installation-admins`）、usage 聚合、request log（`/requests`）、audit、gateway 狀態與刪除離線 gateway、config versions 與 routing rollback。
 - 設定發布：全域 hierarchy 寫入交易內為每個 live zone 更新 source revision 並寫各自 outbox，zone-bound 寫入只觸及其 zone；單一 compiler loop 逐 zone 以 advisory lock 序列化，產生不可變版本快照。gRPC 串流支援全量／delta、digest、ACK／NACK、base mismatch 重送全量、zone 內壞版本隔離與 persist 重試，舊版 payload 依保留策略壓縮。`settings.zone`（預設 `default`）與每個 `LUMEWARP_GATEWAY_ZONE_<ID>_TOKEN` 都會在 control plane 啟動時建立 zone；UI/API 不建立 zone。Gateway token 不再由 CLI 建立。
 - Test now 與 probe：沒有 plugin 的 upstream／model 由 control plane 直連（未存檔可測）；有 WASM auth plugin 的須先存檔，`POST /upstreams/{id}/test`、`POST /models/{model_id}/deployments/{zone}/test` 經 zone config stream 的 `ConfigUpdate.probe`（`ProbeRequest{request_id, upstream, model}`）交給一個已連線、廣告 `upstream_probe`（plugin upstream 另需 `auth:<plugin>`）的 gateway，對它當下的 snapshot 執行；gateway 回 `GatewayMessage.probe_result`（`ProbeResult{request_id, ok, status, latency_ms, error_class}`），不回 upstream body，probe 也不是版本、不 ACK／NACK。control plane 用 request_id 對應並自己計時（504 `probe_timeout`），沒有合適 gateway 回 409 `no_gateway_for_plugin`，gateway 斷線回 502 `probe_gateway_gone`；只涵蓋與該 process 有連線的 gateway。
 - 用量與預算：`UsageService.Report` 依 `x-lumewarp-zone` metadata 和 `request_id` 冪等寫入，同一交易在該 zone 累計 team 與 owner（member／service account）的 UTC 月總額並評估預算；gateway id 來自最近一次 `Welcome`，Welcome 前的 report 不歸屬 gateway。org 花費由該 zone 旗下 team 加總，只有該 zone 設了預算才檢查，超額寫該 zone 的 `org_budget_windows` 與 audit；調高或移除預算會清掉該 zone 當月 window。超額把 key 翻成 `BUDGET_EXCEEDED` 並推新版本（eventual，約 5 秒內；不切斷進行中的串流）。
-- Plugin：Python 的 `lumewarp.auth`（首次 SSO 登入的身分對應）與 `lumewarp.authz`（授權後端）已接上；gateway 端的 `router-strategy`、`upstream-auth`、`a2a-middleware` 是 WASM，由 gateway 自己載入，control plane 只驗證 gateway 在 `Hello.plugins` 回報的 schema。
+- Plugin：Python 的 `lumewarp.auth`（首次 SSO 登入的身分對應）與 `lumewarp.authz`（授權後端）已接上；gateway 端的 `router-strategy`、`upstream-auth`、`a2a-middleware`、`llm-middleware` 是 WASM，由 gateway 自己載入，control plane 只驗證 gateway 在 `Hello.plugins` 回報的 schema。
 - Admin UI：Vite 靜態檔由 control plane 掛在 `/`，用 SSO 或緊急登入；header zone switcher 切換 zone-aware pages，installation admins 可由選單編輯／封存 zones，zone 由啟動時的環境 token 宣告。API 文件在 `/docs`，OpenAPI 可離線輸出。UI 沒 build 時只有 API。MCP servers 與 A2A agents 各有列表與編輯頁（A2A 編輯頁有 card 預覽），Plugins 頁唯讀列出哪台 gateway 載了什麼；team／member 的政策編輯含 MCP server／tool 與 agent grant；Usage 有 LLM／MCP／A2A 三個分頁，Requests 頁一列一個請求並可依名字、狀態、team、key、owner 與時間篩選；My keys 的 team 展開列顯示 MCP server／tool 與 A2A agent grant，team admin 另有 service account key 表。
 
 **Gateway（`gateway/`）**
 
 - control-plane 模式使用 `--control-plane`、`--gateway-token-env`、`--state-dir`、`--zone`（`LUMEWARP_ZONE`）與選用的 `--local-config`；gateway 在 `Hello.hostname` 提供 hostname，control plane 在每條串流的第一個 `Welcome` 指派 gateway id。每次 reconnect 都會取得新 id。Standalone YAML 模式不變，`--config` 不建立 gRPC 連線，也不送 usage。
-- 開機先載入三種 plugin 目錄，再載入 `<state-dir>/snapshot.pb`（驗證 zone、長度與結尾 SHA-256）並立即服務，再背景連線；沒有可用快照時 `/v1/*` 與 `/readyz` 回 503，不會退回 open router。每次套用先持久化再 swap 再 ACK，重啟可回到最後 ACK 的版本。
+- 開機先載入四種 plugin 目錄，再載入 `<state-dir>/snapshot.pb`（驗證 zone、長度與結尾 SHA-256）並立即服務，再背景連線；沒有可用快照時 `/v1/*` 與 `/readyz` 回 503，不會退回 open router。每次套用先持久化再 swap 再 ACK，重啟可回到最後 ACK 的版本。
 - MCP／A2A 端點（`/mcp`、`/mcp/servers/*`、`/a2a`、`/a2a/*`）與 LLM 端點共用同一個 listener；它們只讀設定快照與 `LUMEWARP_GATEWAY_ID_KEY`／`LUMEWARP_GATEWAY_PUBLIC_URL`，不碰資料庫或 control plane。
 - CP 模式一律要求 key；status／expiry／allowlist 與預算狀態照舊（401／403／429）。rpm、tpm 在本機判斷（兩者為對齊牆鐘整分鐘的滑動窗口），設定 Redis 時跨 gateway 共享，429 帶 `Retry-After`。
 - 用量：串流在上游支援時注入 `stream_options.include_usage`，客戶端沒要求時剝除多出的 usage chunk；事件經有界佇列（100k）進入磁碟 spool（見下節），每 1 秒或 500 筆批次送出，佇列或 spool 滿了就丟並計數；token／spend 指標與 `model.price` 成本換算已接上。MCP／A2A 的請求也產生 usage event（`kind`、`target`、`method`、`tool`、`status`、duration），但不計成本、不進預算。
@@ -348,7 +359,7 @@ Lumewarp 自己不判斷「壅塞」或「掛了」；那是 Prometheus 規則�
 
 **部署**
 
-- `deploy/helm/lumewarp`：control plane 與 gateway 的 Deployment／Service、依 `LUMEWARP_GATEWAY_ZONE_<ID>_TOKEN` 環境契約提供各 zone 的同一個固定 secret、`/readyz`＋`/healthz` probes、gateway 多個 pod（同一 zone 共用 token、每條串流由 control plane 指派 gateway id；預設 Deployment＋每個 pod 的 emptyDir，開啟持久化時改為 StatefulSet 每 pod 一個 PVC；選用 PDB 與 HPA）、選用的 Valkey（`valkey.enabled`，供共享限流）、plugin 目錄的 volume 掛載（三個子目錄與 `LUMEWARP_PLUGIN_MEMORY_LIMIT_BYTES`、`LUMEWARP_GATEWAY_ID_KEY`、`LUMEWARP_GATEWAY_PUBLIC_URL`）、migration hook Job、可選 ServiceMonitor。部署環境的設定方式見 [Docker](./operations/docker.md)、[Helm](./operations/helm.md) 與 [Kubernetes](./operations/kubernetes.md)。
+- `deploy/helm/lumewarp`：control plane 與 gateway 的 Deployment／Service、依 `LUMEWARP_GATEWAY_ZONE_<ID>_TOKEN` 環境契約提供各 zone 的同一個固定 secret、`/readyz`＋`/healthz` probes、gateway 多個 pod（同一 zone 共用 token、每條串流由 control plane 指派 gateway id；預設 Deployment＋每個 pod 的 emptyDir，開啟持久化時改為 StatefulSet 每 pod 一個 PVC；選用 PDB 與 HPA）、選用的 Valkey（`valkey.enabled`，供共享限流）、plugin 目錄的 volume 掛載（四個子目錄與 `LUMEWARP_PLUGIN_MEMORY_LIMIT_BYTES`、`LUMEWARP_GATEWAY_ID_KEY`、`LUMEWARP_GATEWAY_PUBLIC_URL`）、migration hook Job、可選 ServiceMonitor。部署環境的設定方式見 [Docker](./operations/docker.md)、[Helm](./operations/helm.md) 與 [Kubernetes](./operations/kubernetes.md)。
 - `deploy/dev/compose.yaml` 提供本機 Postgres 16。
 
 **已知限制**
@@ -388,7 +399,7 @@ Lumewarp 自己不判斷「壅塞」或「掛了」；那是 Prometheus 規則�
 
 **路由（gateway + control plane）**
 
-- 快照與 standalone YAML 支援 `retry`、`fallbacks`、`health_check`、`circuit_breaker`、`traffic_split`、`session_affinity`、`vllm_load`、`rotation_grace`、`encrypted_api_key`、`model_limits`、`default_body`、`reasoning_effort`、`router_reasoning_default`、`model_chat_check`、`model_types`、`audio_price`、`mcp`、`a2a` 與三種 plugin capability（`strategy:`、`auth:`、`a2a_middleware:`）；control plane 只在欄位有用到時列出對應 capability，驗證規則與 gateway 一致（含 URI 文法）。非 LLM model 需要 `model_types`，非零音訊價格需要 `audio_price`。fallback 只能是同型別的 model，需要至少 2 次 attempt 的 retry policy。
+- 快照與 standalone YAML 支援 `retry`、`fallbacks`、`health_check`、`circuit_breaker`、`traffic_split`、`session_affinity`、`vllm_load`、`rotation_grace`、`encrypted_api_key`、`model_limits`、`default_body`、`reasoning_effort`、`router_reasoning_default`、`model_chat_check`、`model_types`、`audio_price`、`mcp`、`a2a`、`guardrail` 與四種 plugin capability（`strategy:`、`auth:`、`a2a_middleware:`、`llm_middleware:`）；control plane 只在欄位有用到時列出對應 capability，驗證規則與 gateway 一致（含 URI 文法）。非 LLM model 需要 `model_types`，非零音訊價格需要 `audio_price`。fallback 只能是同型別的 model，需要至少 2 次 attempt 的 retry policy。
 - 重試僅限回應送出前，串流僅限收到上游 headers 前；最多五次，
   共用原路由 timeout 與全域重試額度（預設 20%，低流量允許三次 burst；
   只有設定 `retry` 的路由請求會存入額度）。`Retry-After` 使用 model
@@ -500,7 +511,7 @@ Lumewarp 自己不判斷「壅塞」或「掛了」；那是 Prometheus 規則�
 
 ## Roadmap
 
-MCP 與 A2A 代理、工具級 grant、定義審核（TOFU／manual／off）、Agent Card 改寫、A2A middleware、三種 WASM plugin 與 control plane 的使用者 MCP server（見「Control plane MCP server」）已實作。刻意延後、這一期不做的：
+MCP 與 A2A 代理、工具級 grant、定義審核（TOFU／manual／off）、Agent Card 改寫、A2A middleware、四種 WASM plugin、LLM 請求端 guardrail（G1）與 control plane 的使用者 MCP server（見「Control plane MCP server」）已實作。刻意延後、這一期不做的：
 
 - MCP resources、subscriptions 與 `completion`；聚合端點的 `GET` 串流（回 405）與跨 gateway 的取消／進度路由；人工核准高風險 tool；stdio sidecar（由部署方自行包裝）；MCP OAuth resource server 與代管上游使用者 token。
 - A2A gRPC／REST binding、push notification、Agent Card 簽章、上游使用者 token 代管；非 `passthrough` agent 的 `ListTasks`。
@@ -511,6 +522,6 @@ MCP 與 A2A 代理、工具級 grant、定義審核（TOFU／manual／off）、A
 其他尚未實作的項目：
 
 - JWT／mTLS 呼叫 gateway、SCIM、IdP→IAM 人員同步、讀 IdP claims 做 team 授權、比這五個更細的角色。
-- Redis Cluster／Sentinel、ClickHouse、設定版本 canary、cache 親和、依 header／token 數條件分流、逐請求外部 hook、LoRA 自動探索。
+- Redis Cluster／Sentinel、ClickHouse、設定版本 canary、cache 親和、依 header／token 數條件分流、逐請求外部 hook（呼叫外部服務；本機 guardrail 已實作）、guardrail 的回應與串流 hook、LoRA 自動探索。
 - control plane 的 OTLP metrics／traces（Prometheus `lumewarp_cp_*` 已有）；gateway 只有選用的 OTLP traces，沒有 metrics exporter。
 - `gateway/Dockerfile`、`control-plane/Dockerfile` 可建置映像，但尚未有發佈映像的 CI；Helm chart 需自行指定 repository/tag。

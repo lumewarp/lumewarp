@@ -40,6 +40,7 @@ const sidebar = [
       { text: "Keys, limits and budgets", link: "/admin/keys-and-limits" },
       { text: "Upstreams, models and aliases", link: "/admin/catalog" },
       { text: "Routers", link: "/admin/routers" },
+      { text: "Guardrails", link: "/admin/guardrails" },
       { text: "MCP servers and A2A agents", link: "/admin/mcp-a2a" },
       { text: "Usage and audit", link: "/admin/usage-and-audit" },
       { text: "Requests", link: "/admin/requests" },

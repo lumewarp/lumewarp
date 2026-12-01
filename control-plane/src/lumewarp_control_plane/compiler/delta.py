@@ -14,6 +14,9 @@ ENTITIES = (
     # so the old name is removed and the new one upserted, exactly like an upstream).
     ("mcp_servers", "upsert_mcp_servers", "remove_mcp_servers", "name"),
     ("a2a_agents", "upsert_a2a_agents", "remove_a2a_agents", "name"),
+    # Guardrails are keyed by id: their name is only a label, and the ids on keys and
+    # catalog names reference the id.
+    ("guardrails", "upsert_guardrails", "remove_guardrails", "id"),
 )
 
 

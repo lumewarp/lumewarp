@@ -42,6 +42,7 @@ fn counts(id: &str, minute: u64) -> ScopeCounts {
 
 fn caller(rpm: u32) -> Caller {
     Caller::Key(Arc::new(KeyContext {
+        guardrails: Default::default(),
         key_id: "k".into(),
         team_id: "".into(),
         status: KeyStatus::Active,

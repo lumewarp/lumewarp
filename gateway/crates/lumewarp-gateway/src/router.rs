@@ -106,6 +106,9 @@ pub struct KeyContext {
     /// empty for a key without a hard budget (the request path then does
     /// nothing for it).
     pub budget: Vec<crate::budget::BudgetRef>,
+    /// Guardrails of this key's org, team and key bindings in that order
+    /// (`EffectivePolicy.guardrail_ids`); empty for a key without any.
+    pub guardrails: Arc<[Arc<crate::guardrail::Compiled>]>,
 }
 
 /// The models of one traffic split (or of the whole router without one).
@@ -345,6 +348,9 @@ pub struct Callable {
     pub alias: Option<Arc<str>>,
     /// The router behind `name`; `None` for a model, directly or via an alias.
     pub router: Option<Arc<str>>,
+    /// Guardrails attached to this name, in execution order (already resolved
+    /// to the snapshot's policies). Empty for a name without any.
+    pub guardrails: Arc<[Arc<crate::guardrail::Compiled>]>,
     pub target: Arc<Router>,
     /// `lumewarp_upstream_attempts_total{outcome="circuit_open"}` labelled with
     /// this name, for every breaker-guarded model of the target and of its
@@ -637,6 +643,8 @@ pub struct RoutingTable {
     staged_auth: Option<lumewarp_plugin_host::authenticator::Staged>,
     /// The same for the A2A middleware plugins.
     staged_middleware: Option<lumewarp_plugin_host::a2a_middleware::Staged>,
+    /// The same for the pre-request guardrails (`guardrail.rs`).
+    staged_guardrails: Option<lumewarp_plugin_host::llm_middleware::Staged>,
     /// Pre-routing rejections and local endpoints (model "", team "").
     pub rejected: [Arc<RequestMetrics>; API_ENDPOINTS.len()],
     /// Every callable name, sorted, for filtered `/v1/models`.
@@ -741,6 +749,7 @@ impl RoutingTable {
         // later step leaves the previous plugins serving (m1, M4).
         let staged_auth = Some(crate::upstream_auth::precompile(&mcp_targets, snapshot)?);
         let staged_middleware = Some(crate::a2a::precompile(&mcp_targets)?);
+        let staged_guardrails = Some(crate::guardrail::precompile(snapshot)?);
         let mut upstreams = HashMap::new();
         let mut probes = Vec::new();
         let mut unprobed = Vec::new();
@@ -918,6 +927,19 @@ impl RoutingTable {
             );
         }
         let metrics = &runtime.metrics;
+        // Guardrails: compile every policy once, then resolve the key lists and
+        // each callable name's list to these entries. `precompile` above has
+        // configured the plugins into a set published only on activation.
+        let compiled_guardrails: HashMap<&str, Arc<crate::guardrail::Compiled>> = snapshot
+            .guardrails
+            .iter()
+            .map(|policy| {
+                Ok((
+                    policy.id.as_str(),
+                    Arc::new(crate::guardrail::Compiled::new(policy, metrics)?),
+                ))
+            })
+            .collect::<Result<_, ApplyError>>()?;
         let mut models = HashMap::new();
         for d in &snapshot.models {
             let (
@@ -1138,25 +1160,44 @@ impl RoutingTable {
             );
         }
 
-        let callable = |name: &str, alias: bool, target: &str| -> Arc<Callable> {
-            let (pool, router) = &targets[target];
-            let name: Arc<str> = name.into();
-            Arc::new(Callable {
-                model_type: pool.models().next().expect("nonempty pool").model_type,
-                label: metrics.label_id(&name),
-                alias: alias.then(|| name.clone()),
-                router: router.clone(),
-                target: pool.clone(),
-                circuit_open: pool.preregister(&name, metrics),
-                name,
-            })
-        };
+        let mut name_guardrails: HashMap<&str, &[String]> = snapshot
+            .models
+            .iter()
+            .map(|d| (d.name.as_str(), d.guardrail_ids.as_slice()))
+            .collect();
+        for r in &snapshot.routers {
+            name_guardrails.insert(r.name.as_str(), r.guardrail_ids.as_slice());
+        }
+        let callable =
+            |name: &str, alias: bool, target: &str, guardrails: &[String]| -> Arc<Callable> {
+                let (pool, router) = &targets[target];
+                let name: Arc<str> = name.into();
+                Arc::new(Callable {
+                    model_type: pool.models().next().expect("nonempty pool").model_type,
+                    label: metrics.label_id(&name),
+                    alias: alias.then(|| name.clone()),
+                    router: router.clone(),
+                    guardrails: guardrails
+                        .iter()
+                        .map(|id| compiled_guardrails[id.as_str()].clone())
+                        .collect(),
+                    target: pool.clone(),
+                    circuit_open: pool.preregister(&name, metrics),
+                    name,
+                })
+            };
         let mut names = HashMap::with_capacity(targets.len() + snapshot.aliases.len());
         for name in targets.keys() {
-            names.insert((*name).into(), callable(name, false, name));
+            names.insert(
+                (*name).into(),
+                callable(name, false, name, name_guardrails[*name]),
+            );
         }
         for a in &snapshot.aliases {
-            names.insert(a.name.as_str().into(), callable(&a.name, true, &a.target));
+            names.insert(
+                a.name.as_str().into(),
+                callable(&a.name, true, &a.target, &a.guardrail_ids),
+            );
         }
 
         let mut teams: HashMap<&str, (LabelId, Arc<str>)> = HashMap::new();
@@ -1205,6 +1246,11 @@ impl RoutingTable {
                         .collect(),
                     team_label,
                     grants: crate::grants::Grants::compile(policy),
+                    guardrails: policy
+                        .guardrail_ids
+                        .iter()
+                        .map(|id| compiled_guardrails[id.as_str()].clone())
+                        .collect(),
                     budget: if snapshot.budget_as_of_unix_ms > 0 {
                         policy
                             .budget_scopes
@@ -1279,6 +1325,7 @@ impl RoutingTable {
             targets: mcp_targets,
             staged_auth,
             staged_middleware,
+            staged_guardrails,
             listed,
             unknown_label: metrics.label_id("unknown"),
             probes,
@@ -1656,6 +1703,9 @@ impl RoutingTable {
         }
         if let Some(staged) = self.staged_middleware.take() {
             crate::a2a::publish(staged);
+        }
+        if let Some(staged) = self.staged_guardrails.take() {
+            crate::guardrail::publish(staged);
         }
     }
 
@@ -3613,10 +3663,12 @@ mod tests {
         s.routers[1].members = vec![member("a", 1), member("b", 9)];
         s.aliases = vec![
             pb::Alias {
+                guardrail_ids: Vec::new(),
                 name: "to-router".into(),
                 target: "mostly-a".into(),
             },
             pb::Alias {
+                guardrail_ids: Vec::new(),
                 name: "to-model".into(),
                 target: "b".into(),
             },
@@ -3739,6 +3791,7 @@ mod tests {
         s.routers[0].fallbacks = vec!["b".into()];
         s.required_capabilities.push("fallbacks".into());
         s.aliases = vec![pb::Alias {
+            guardrail_ids: Vec::new(),
             name: "nick".into(),
             target: "public".into(),
         }];

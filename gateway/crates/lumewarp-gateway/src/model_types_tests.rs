@@ -22,6 +22,7 @@ fn snapshot(kind: pb::ModelType) -> pb::Snapshot {
         upstreams: vec![upstream("u")],
         routers: vec![router("r", &["m"])],
         aliases: vec![pb::Alias {
+            guardrail_ids: Vec::new(),
             name: "a".into(),
             target: "r".into(),
         }],

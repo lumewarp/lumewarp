@@ -1830,6 +1830,7 @@ mod tests {
         drop(rx);
         let runtime = crate::runtime::Runtime::new();
         let key = Arc::new(KeyContext {
+            guardrails: Default::default(),
             key_id: "key".into(),
             team_id: "team".into(),
             status: KeyStatus::Active,

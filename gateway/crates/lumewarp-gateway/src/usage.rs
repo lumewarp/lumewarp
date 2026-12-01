@@ -861,6 +861,12 @@ pub struct UsageCapture {
     /// itself; empty otherwise (a passed-through status or a cancellation is
     /// named from `status` in `finalize`).
     pub error_code: &'static str,
+    /// The guardrail decision that affected the request (`denied`,
+    /// `rewritten`, `monitor_denied`, `error_open`, `error_closed`); empty when
+    /// no guardrail acted.
+    pub guardrail_action: &'static str,
+    /// The guardrail that produced it; empty with no action.
+    pub guardrail_name: Arc<str>,
     /// Milliseconds to the first forwarded data frame of a stream; 0 if none.
     pub ttft_ms: u32,
 }
@@ -951,6 +957,8 @@ impl UsageCapture {
             } else {
                 self.error_code.into()
             },
+            guardrail_action: self.guardrail_action.into(),
+            guardrail_name: self.guardrail_name.as_ref().into(),
             ttft_ms: self.ttft_ms,
             ..Default::default()
         });
@@ -1801,6 +1809,7 @@ data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\
     /// A key context for traffic events; only the id and team are read.
     fn traffic_key(id: &str, team: &str) -> Arc<crate::router::KeyContext> {
         Arc::new(crate::router::KeyContext {
+            guardrails: Default::default(),
             key_id: id.into(),
             team_id: team.into(),
             status: lumewarp_proto::config::v1::KeyStatus::Active,
@@ -2137,6 +2146,8 @@ data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\
         let (sink, mut rx) = UsageSink::for_test();
         let runtime = Runtime::with_usage(Arc::new(Metrics::new()), sink);
         let capture = || UsageCapture {
+            guardrail_action: "",
+            guardrail_name: Default::default(),
             runtime: runtime.clone(),
             caller: Caller::Anonymous,
             request: RequestCtx::new(Instant::now()),

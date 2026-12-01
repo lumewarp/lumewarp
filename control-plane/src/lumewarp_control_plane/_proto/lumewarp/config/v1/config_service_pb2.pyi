@@ -14,6 +14,7 @@ class PluginKind(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     PLUGIN_KIND_ROUTER_STRATEGY: _ClassVar[PluginKind]
     PLUGIN_KIND_UPSTREAM_AUTH: _ClassVar[PluginKind]
     PLUGIN_KIND_A2A_MIDDLEWARE: _ClassVar[PluginKind]
+    PLUGIN_KIND_LLM_MIDDLEWARE: _ClassVar[PluginKind]
 
 class NackCode(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     __slots__ = ()
@@ -26,6 +27,7 @@ PLUGIN_KIND_UNSPECIFIED: PluginKind
 PLUGIN_KIND_ROUTER_STRATEGY: PluginKind
 PLUGIN_KIND_UPSTREAM_AUTH: PluginKind
 PLUGIN_KIND_A2A_MIDDLEWARE: PluginKind
+PLUGIN_KIND_LLM_MIDDLEWARE: PluginKind
 NACK_CODE_UNSPECIFIED: NackCode
 NACK_CODE_BASE_MISMATCH: NackCode
 NACK_CODE_INVALID_CONFIG: NackCode
@@ -253,7 +255,7 @@ class ConfigUpdate(_message.Message):
     def __init__(self, full: _Optional[_Union[_snapshot_pb2.Snapshot, _Mapping]] = ..., delta: _Optional[_Union[Delta, _Mapping]] = ..., probe: _Optional[_Union[ProbeRequest, _Mapping]] = ..., welcome: _Optional[_Union[Welcome, _Mapping]] = ..., target_digest: _Optional[bytes] = ...) -> None: ...
 
 class Delta(_message.Message):
-    __slots__ = ("base_version", "version", "upsert_upstreams", "remove_upstreams", "upsert_models", "remove_models", "upsert_routers", "remove_routers", "upsert_api_keys", "remove_api_keys", "upsert_teams", "remove_teams", "created_at_unix_ms", "required_capabilities", "upsert_aliases", "remove_aliases", "upsert_mcp_servers", "remove_mcp_servers", "upsert_a2a_agents", "remove_a2a_agents", "budget_as_of_unix_ms")
+    __slots__ = ("base_version", "version", "upsert_upstreams", "remove_upstreams", "upsert_models", "remove_models", "upsert_routers", "remove_routers", "upsert_api_keys", "remove_api_keys", "upsert_teams", "remove_teams", "created_at_unix_ms", "required_capabilities", "upsert_aliases", "remove_aliases", "upsert_mcp_servers", "remove_mcp_servers", "upsert_a2a_agents", "remove_a2a_agents", "budget_as_of_unix_ms", "upsert_guardrails", "remove_guardrails")
     BASE_VERSION_FIELD_NUMBER: _ClassVar[int]
     VERSION_FIELD_NUMBER: _ClassVar[int]
     UPSERT_UPSTREAMS_FIELD_NUMBER: _ClassVar[int]
@@ -275,6 +277,8 @@ class Delta(_message.Message):
     UPSERT_A2A_AGENTS_FIELD_NUMBER: _ClassVar[int]
     REMOVE_A2A_AGENTS_FIELD_NUMBER: _ClassVar[int]
     BUDGET_AS_OF_UNIX_MS_FIELD_NUMBER: _ClassVar[int]
+    UPSERT_GUARDRAILS_FIELD_NUMBER: _ClassVar[int]
+    REMOVE_GUARDRAILS_FIELD_NUMBER: _ClassVar[int]
     base_version: int
     version: int
     upsert_upstreams: _containers.RepeatedCompositeFieldContainer[_snapshot_pb2.Upstream]
@@ -296,4 +300,6 @@ class Delta(_message.Message):
     upsert_a2a_agents: _containers.RepeatedCompositeFieldContainer[_snapshot_pb2.A2aAgent]
     remove_a2a_agents: _containers.RepeatedScalarFieldContainer[str]
     budget_as_of_unix_ms: int
-    def __init__(self, base_version: _Optional[int] = ..., version: _Optional[int] = ..., upsert_upstreams: _Optional[_Iterable[_Union[_snapshot_pb2.Upstream, _Mapping]]] = ..., remove_upstreams: _Optional[_Iterable[str]] = ..., upsert_models: _Optional[_Iterable[_Union[_snapshot_pb2.Model, _Mapping]]] = ..., remove_models: _Optional[_Iterable[str]] = ..., upsert_routers: _Optional[_Iterable[_Union[_snapshot_pb2.Router, _Mapping]]] = ..., remove_routers: _Optional[_Iterable[str]] = ..., upsert_api_keys: _Optional[_Iterable[_Union[_snapshot_pb2.ApiKey, _Mapping]]] = ..., remove_api_keys: _Optional[_Iterable[str]] = ..., upsert_teams: _Optional[_Iterable[_Union[_snapshot_pb2.Team, _Mapping]]] = ..., remove_teams: _Optional[_Iterable[str]] = ..., created_at_unix_ms: _Optional[int] = ..., required_capabilities: _Optional[_Iterable[str]] = ..., upsert_aliases: _Optional[_Iterable[_Union[_snapshot_pb2.Alias, _Mapping]]] = ..., remove_aliases: _Optional[_Iterable[str]] = ..., upsert_mcp_servers: _Optional[_Iterable[_Union[_snapshot_pb2.McpServer, _Mapping]]] = ..., remove_mcp_servers: _Optional[_Iterable[str]] = ..., upsert_a2a_agents: _Optional[_Iterable[_Union[_snapshot_pb2.A2aAgent, _Mapping]]] = ..., remove_a2a_agents: _Optional[_Iterable[str]] = ..., budget_as_of_unix_ms: _Optional[int] = ...) -> None: ...
+    upsert_guardrails: _containers.RepeatedCompositeFieldContainer[_snapshot_pb2.GuardrailPolicy]
+    remove_guardrails: _containers.RepeatedScalarFieldContainer[str]
+    def __init__(self, base_version: _Optional[int] = ..., version: _Optional[int] = ..., upsert_upstreams: _Optional[_Iterable[_Union[_snapshot_pb2.Upstream, _Mapping]]] = ..., remove_upstreams: _Optional[_Iterable[str]] = ..., upsert_models: _Optional[_Iterable[_Union[_snapshot_pb2.Model, _Mapping]]] = ..., remove_models: _Optional[_Iterable[str]] = ..., upsert_routers: _Optional[_Iterable[_Union[_snapshot_pb2.Router, _Mapping]]] = ..., remove_routers: _Optional[_Iterable[str]] = ..., upsert_api_keys: _Optional[_Iterable[_Union[_snapshot_pb2.ApiKey, _Mapping]]] = ..., remove_api_keys: _Optional[_Iterable[str]] = ..., upsert_teams: _Optional[_Iterable[_Union[_snapshot_pb2.Team, _Mapping]]] = ..., remove_teams: _Optional[_Iterable[str]] = ..., created_at_unix_ms: _Optional[int] = ..., required_capabilities: _Optional[_Iterable[str]] = ..., upsert_aliases: _Optional[_Iterable[_Union[_snapshot_pb2.Alias, _Mapping]]] = ..., remove_aliases: _Optional[_Iterable[str]] = ..., upsert_mcp_servers: _Optional[_Iterable[_Union[_snapshot_pb2.McpServer, _Mapping]]] = ..., remove_mcp_servers: _Optional[_Iterable[str]] = ..., upsert_a2a_agents: _Optional[_Iterable[_Union[_snapshot_pb2.A2aAgent, _Mapping]]] = ..., remove_a2a_agents: _Optional[_Iterable[str]] = ..., budget_as_of_unix_ms: _Optional[int] = ..., upsert_guardrails: _Optional[_Iterable[_Union[_snapshot_pb2.GuardrailPolicy, _Mapping]]] = ..., remove_guardrails: _Optional[_Iterable[str]] = ...) -> None: ...

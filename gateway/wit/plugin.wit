@@ -5,7 +5,8 @@ package lumewarp:plugin@1.0.0;
 
 interface types {
   // Returned by `manifest`: a JSON object
-  //   {"abi": 1, "kind": "router-strategy" | "upstream-auth" | "a2a-middleware",
+  //   {"abi": 1, "kind": "router-strategy" | "upstream-auth" | "a2a-middleware" |
+  //    "llm-middleware",
   //    "name": "...", "title": "...", "description": "...",
   //    "params_schema": {...},
   //    "needs_body": bool,                       // upstream-auth only
@@ -219,4 +220,66 @@ interface a2a-middleware {
 
 world middleware {
   export a2a-middleware;
+}
+
+// ---------------------------------------------------------- LLM middleware
+
+// A guardrail: inspects one LLM request body before routing and allows it or
+// replaces it. Like A2A middleware there is no I/O; the gateway never exposes
+// prompts or responses anywhere but to this call.
+interface llm-middleware {
+  use types.{manifest-json, config-error};
+
+  manifest: func() -> manifest-json;
+
+  record policy-info {
+    // GuardrailPolicy.id and GuardrailPolicy.name.
+    id: string,
+    name: string,
+    // GuardrailPolicy.plugin.params_json.
+    params-json: string,
+  }
+
+  record request-info {
+    // The name the client called (model, alias or router).
+    requested: string,
+    // The model the request was routed to; none before routing, so always
+    // none for a pre-request hook.
+    served-model: option<string>,
+    // Empty for an anonymous caller.
+    team-id: string,
+    key-id: string,
+    // Endpoint name ("chat_completions", ...).
+    endpoint: string,
+    // Escaped: `stream` is a WIT keyword; the field is `stream`.
+    %stream: bool,
+  }
+
+  variant request-action {
+    // Forward the body unchanged.
+    allow,
+    // Forward this body instead. The gateway re-parses it; a changed model or
+    // stream field is a failed call.
+    rewrite(list<u8>),
+  }
+
+  // The request is denied. The gateway decides whether the client sees
+  // `message` (enforce) or the request continues (monitor, fail-open) from the
+  // guardrail's mode and on_error; `category` is for telemetry.
+  record deny {
+    category: string,
+    message: string,
+  }
+
+  // One configured guardrail, created when a snapshot is applied and dropped
+  // when the policy changes or disappears. Memory, timeout and the circuit
+  // breaker are the gateway's.
+  resource policy {
+    configure: static func(info: policy-info) -> result<policy, config-error>;
+    on-request: func(meta: request-info, body: list<u8>) -> result<request-action, deny>;
+  }
+}
+
+world llm {
+  export llm-middleware;
 }

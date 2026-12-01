@@ -621,10 +621,12 @@ fn catalog(good: SocketAddr, held: SocketAddr, dead: SocketAddr) -> Snapshot {
         ..Default::default()
     };
     let alias = |name: &str, target: &str| Alias {
+        guardrail_ids: Vec::new(),
         name: name.into(),
         target: target.into(),
     };
     Snapshot {
+        guardrails: Vec::new(),
         mcp_servers: vec![],
         a2a_agents: vec![],
         version: 7,

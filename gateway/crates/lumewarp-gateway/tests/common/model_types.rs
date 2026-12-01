@@ -62,6 +62,7 @@ fn typed_snapshot(addr: SocketAddr) -> Snapshot {
             ..Default::default()
         });
         s.aliases.push(Alias {
+            guardrail_ids: Vec::new(),
             name: format!("{name}-alias"),
             target: format!("{name}-router"),
         });

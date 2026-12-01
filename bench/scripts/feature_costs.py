@@ -12,14 +12,15 @@ same CPU sets, for:
     cp-10kkeys        control plane, one key + 10,000 bulk keys
     cp-key-limit      control plane, one key with the shared-limit rpm, no Redis
     cp-shared-limits  control plane + Redis shared limits, same key rpm
+    wasm-guardrail    control plane, one key, one enforcing `pii-redact` guardrail on its team
 
 Reported per variant: p50/p99 latency, Δ against the row's `reference`
 (`native-router` vs `baseline`, `wasm-router` vs `native-router`,
-`cp-10kkeys` vs `cp-1key`, `cp-shared-limits` vs `cp-key-limit`, ...), CPU%
-and PSS of the gateway (proc_sampler.py), achieved RPS and errors. Δ is a
-difference of the two median latencies; repetitions are not interleaved, so it
-is not a paired difference. Output: `feature_costs.json` and
-`feature_costs.md` in --out-dir. Stdlib only.
+`cp-10kkeys` vs `cp-1key`, `cp-shared-limits` vs `cp-key-limit`,
+`wasm-guardrail` vs `cp-1key`, ...), CPU% and PSS of the gateway
+(proc_sampler.py), achieved RPS and errors. Δ is a difference of the two median
+latencies; repetitions are not interleaved, so it is not a paired difference.
+Output: `feature_costs.json` and `feature_costs.md` in --out-dir. Stdlib only.
 
 BENCH_RUNTIME=container runs every gateway from LUMEWARP_GATEWAY_IMAGE (the
 standalone variants as `docker run --network host`, each with its own config
@@ -84,6 +85,7 @@ VARIANTS = (
     "wasm-router",
     "rewrite",
     "cp-1key",
+    "wasm-guardrail",
     "cp-10kkeys",
     "cp-key-limit",
     "cp-shared-limits",
@@ -95,6 +97,7 @@ REFERENCES = {
     "rewrite": "baseline",
     "cp-1key": "baseline",
     "cp-10kkeys": "cp-1key",
+    "wasm-guardrail": "cp-1key",
     "cp-key-limit": "cp-1key",
     "cp-shared-limits": "cp-key-limit",
 }
@@ -418,6 +421,28 @@ class FeatureCosts:
                 )
         return plugin_dir
 
+    def ensure_llm_plugin(self) -> Path:
+        """The `pii-redact` llm-middleware component, built with build.sh when missing."""
+        wasm = ROOT / "gateway/target/plugins/llm-middleware/pii-redact.wasm"
+        if not wasm.is_file():
+            print("feature_costs: building the WASM llm-middleware plugins")
+            result = subprocess.run(
+                ["bash", "gateway/plugins/build.sh"],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                timeout=900,
+            )
+            (self.out_dir / "logs/plugin-build.log").write_text(
+                result.stdout + result.stderr, encoding="utf-8"
+            )
+            if result.returncode != 0 or not wasm.is_file():
+                raise RuntimeError(
+                    "gateway/plugins/build.sh did not produce pii-redact.wasm; "
+                    f"see {self.out_dir / 'logs/plugin-build.log'}"
+                )
+        return wasm.parent
+
     def start_standalone(
         self, name: str, config_src: Path, model: str, plugin_dir: Path | None = None
     ) -> Variant:
@@ -558,7 +583,13 @@ class FeatureCosts:
         self.redis_container = ""
         self.redis_url = ""
 
-    def up_harness(self, name: str, keys: int, shared_url: str | None) -> dict:
+    def up_harness(
+        self,
+        name: str,
+        keys: int,
+        shared_url: str | None,
+        llm_middleware_dir: Path | None = None,
+    ) -> dict:
         state = self.out_dir / f"harness-{name}"
         shutil.rmtree(state, ignore_errors=True)
         argv = [
@@ -585,6 +616,8 @@ class FeatureCosts:
             if value:
                 argv += [flag, value]
         argv += ["--runtime", self.runtime]
+        if llm_middleware_dir is not None:
+            argv += ["--llm-middleware-dir", str(llm_middleware_dir)]
         if self.runtime == "container":
             argv += ["--gateway-image", self.gateway_image, "--cp-image", self.cp_image]
         env = dict(os.environ)
@@ -618,9 +651,12 @@ class FeatureCosts:
         keys: int,
         shared_url: str | None = None,
         key_rpm: int | None = None,
+        llm_middleware_dir: Path | None = None,
     ) -> tuple[Variant, dict]:
-        data = self.up_harness(name, keys, shared_url)
+        data = self.up_harness(name, keys, shared_url, llm_middleware_dir)
         admin_url = data["admin_url"]
+        if llm_middleware_dir is not None:
+            self.attach_guardrail(data)
         if key_rpm is not None:
             session = AdminSession.from_harness(data)
             key_id = (data.get("seeded") or {}).get("key_ids", [None])[0]
@@ -666,6 +702,54 @@ class FeatureCosts:
                 api_key=data["api_keys"][0],
             )
         return variant, data
+
+    def attach_guardrail(self, data: dict) -> None:
+        """One enforcing `pii-redact` bound to the seeded team, and prove it runs.
+
+        The definition is accepted only once a connected gateway reports the plugin, and
+        the benchmark is meaningful only when the gateway has applied the version that
+        carries the binding: both are awaited, then one chat must record an `allow`
+        decision for it (the load's body has no PII, so every request takes that path).
+        """
+        session = AdminSession.from_harness(data)
+        admin_url = data["admin_url"]
+
+        def reported() -> bool:
+            items = session.get("/plugins", params={"kind": "llm-middleware"})["items"]
+            return any(
+                item["name"] == "pii_redact"
+                and any(gateway["connected"] for gateway in item["gateways"])
+                for item in items
+            )
+
+        wait_until(reported, 60, "a gateway to report pii_redact", interval=0.1)
+        before = gateway_version(admin_url) or 0
+        rule = session.post(
+            "/guardrails",
+            {
+                "name": "pii-redact",
+                "mode": "enforce",
+                "plugin": "pii_redact",
+                "params": {"action": "redact"},
+                "on_error": "fail_closed",
+            },
+        )
+        session.post(
+            f"/guardrails/{rule['id']}/attachments",
+            {"zone": data["zone"], "team_id": data["seeded"]["team_id"]},
+        )
+        wait_until(
+            lambda: (gateway_version(admin_url) or 0) > before,
+            60,
+            "the gateway to apply the guardrail binding",
+            interval=0.05,
+        )
+        used = self._chat_ok(data["gateway_url"], "mock", data["api_keys"][0])
+        if not used:
+            raise RuntimeError("wasm-guardrail: warmup chat through the guardrail failed")
+        metrics = http_text(f"{admin_url}/metrics", timeout=3)
+        if "lumewarp_guardrail_decisions_total" not in metrics:
+            raise RuntimeError("wasm-guardrail: the gateway recorded no guardrail decision")
 
     # load ------------------------------------------------------------------
 
@@ -898,7 +982,9 @@ class FeatureCosts:
             "Δ isolates the router implementation; `cp-10kkeys` is compared with `cp-1key` and",
             "`cp-shared-limits` with `cp-key-limit` (same rpm limit, with and without Redis),",
             "so the CP/auth/usage baseline cancels. `rewrite` calls `baseline` under",
-            "`mock-renamed` so every response is scanned.",
+            "`mock-renamed` so every response is scanned. `wasm-guardrail` runs the same",
+            "control-plane setup as `cp-1key` with one enforcing `pii-redact` guardrail bound",
+            "to the key's team, so its Δ isolates the WASM request hook.",
         ]
         return "\n".join(lines) + "\n"
 
@@ -984,6 +1070,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         bench.start_mock()
         plugin_dir = bench.ensure_plugin() if "wasm-router" in selected else None
+        llm_plugin_dir = bench.ensure_llm_plugin() if "wasm-guardrail" in selected else None
         rows: dict[str, dict] = {}
         if "baseline" in selected or "rewrite" in selected:
             baseline_variant = bench.start_standalone(
@@ -1026,6 +1113,14 @@ def main(argv: list[str] | None = None) -> int:
             variant, _data = bench.cp_variant("cp-1key", 0)
             rows["cp-1key"] = bench.measure(variant)
             bench.down_harness(bench.out_dir / "harness-cp-1key")
+        if "wasm-guardrail" in selected:
+            assert llm_plugin_dir is not None
+            print("feature_costs: wasm-guardrail")
+            variant, _data = bench.cp_variant(
+                "wasm-guardrail", 0, llm_middleware_dir=llm_plugin_dir
+            )
+            rows["wasm-guardrail"] = bench.measure(variant)
+            bench.down_harness(bench.out_dir / "harness-wasm-guardrail")
         if "cp-10kkeys" in selected:
             print("feature_costs: cp-10kkeys")
             variant, _data = bench.cp_variant("cp-10kkeys", 10_000)

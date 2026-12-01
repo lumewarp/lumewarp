@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 
 import { api, ApiError, type Model, type ModelTest } from "../api";
 import { Badge, nanoToUsd, usdToNano } from "../components/Bits";
+import { GuardrailSection } from "../components/Guardrails";
 import { EditPage, Section } from "../components/EditPage";
 import { DataTable } from "../components/Table";
 import { CheckField, Field, NumberField, required, SelectField, SwitchField, TextField, useForm } from "../components/Form";
@@ -506,6 +507,7 @@ function ModelForm({ existing, zone, zoneLabel }: { existing?: Model; zone: stri
       </Section>}
 
       {existing && <UsedBy model={existing} />}
+      {existing && <GuardrailSection zone={zone} zoneLabel={zoneLabel} nameId={existing.id} />}
     </EditPage>
   );
 }

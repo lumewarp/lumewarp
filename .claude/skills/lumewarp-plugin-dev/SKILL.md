@@ -1,11 +1,11 @@
 ---
 name: lumewarp-plugin-dev
-description: Write, test, build and install a Lumewarp plugin, in the user's own repository or in this one. Use when the user wants a custom router strategy (how a router picks its member model), a custom credential for an MCP server or A2A agent (token exchange, request signing), an A2A middleware that inspects or rewrites agent messages, a control-plane identity mapping (`lumewarp.auth`), or an authorization backend that reads team and org roles from their own IAM (`lumewarp.authz`); or when they ask what a Lumewarp plugin can do, which kind they need, or why one does not load. Starts from tested templates that depend on the SDK or the control plane by release tag. To port an existing Python router policy, use port-router-to-rust instead.
+description: Write, test, build and install a Lumewarp plugin, in the user's own repository or in this one. Use when the user wants a custom router strategy (how a router picks its member model), a custom credential for an MCP server or A2A agent (token exchange, request signing), an A2A middleware that inspects or rewrites agent messages, an LLM guardrail that inspects, rewrites or refuses a request body before routing, a control-plane identity mapping (`lumewarp.auth`), or an authorization backend that reads team and org roles from their own IAM (`lumewarp.authz`); or when they ask what a Lumewarp plugin can do, which kind they need, or why one does not load. Starts from tested templates that depend on the SDK or the control plane by release tag. To port an existing Python router policy, use port-router-to-rust instead.
 ---
 
 # Lumewarp plugin development
 
-Lumewarp has five extension points. Three are WebAssembly components the gateway loads at
+Lumewarp has six extension points. Four are WebAssembly components the gateway loads at
 startup; two are Python packages the control plane loads through entry points. This skill
 picks the right one, starts from a template in `templates/` that is known to build and pass
 its tests outside this repository, and carries it through to a verified install.
@@ -13,8 +13,8 @@ its tests outside this repository, and carries it through to a verified install.
 References, loaded when needed (each is the manual's page, linked rather than copied):
 
 - `references/plugins.md`: manifest, schema subset, sandbox, failure behaviour, metrics,
-  control-plane validation, compatible changes, and the upstream-auth and A2A middleware
-  contracts.
+  control-plane validation, compatible changes, and the upstream-auth, A2A middleware and
+  LLM guardrail contracts.
 - `references/router-strategies.md`: the router strategy contract and its test table.
 - `references/python-plugins.md`: `lumewarp.auth` and `lumewarp.authz`.
 
@@ -28,6 +28,7 @@ comparison method and a worked example; the template here is the same crate shap
 | Choose which member of a router serves a request | `router-strategy` | `templates/router-strategy` | Gateway, every LLM request on that router |
 | Compute the credential sent to an MCP server, A2A agent or LLM upstream | `upstream-auth` | `templates/upstream-auth` | Gateway, per outbound MCP/A2A/LLM request unless cached |
 | Inspect, rewrite or filter A2A JSON-RPC messages | `a2a-middleware` | `templates/a2a-middleware` | Gateway, per A2A request, response and stream event |
+| Inspect, rewrite or refuse an LLM request body before routing | `llm-middleware` | `templates/llm-middleware` | Gateway, per LLM request, before routing |
 | Decide who a first-time SSO login is (email, display name) or refuse it | `lumewarp.auth` | `templates/python-auth` | Control plane, first login only |
 | Answer "is this user an admin or member of this team or org?" from their IAM | `lumewarp.authz` | `templates/python-authz` | Control plane, admin API and the key reconciler |
 
@@ -39,9 +40,11 @@ Say no, and explain why, when the request needs any of these; no plugin kind can
   never per request. Per-request decisions are WASM.
 - **Retries, fallbacks, traffic splits, stickiness, circuit breaking, health.** The gateway
   owns them. A strategy picks among the candidates it is given, which are already eligible.
-- **I/O from a router strategy or a middleware.** They have no network, file, clock, entropy
-  or environment access, and no host imports. Only `upstream-auth` has `http-fetch` (to
-  origins listed in `allowed_origins`), `secret()` and `now-unix-ms()`.
+- **I/O from a router strategy, a middleware or a guardrail.** They have no network, file,
+  clock, entropy or environment access, and no host imports. Only `upstream-auth` has
+  `http-fetch` (to origins listed in `allowed_origins`), `secret()` and `now-unix-ms()`.
+- **Inspecting the model's response in a guardrail.** `llm-middleware` runs before routing
+  and sees the request body only; there is no response hook.
 - **Reading prompts or responses in a router strategy.** It sees the called name, team and
   key ids, opted-in headers, and per-candidate signals (in flight, latency EWMA, vLLM load).
 - **Granting roles from identity claims.** `lumewarp.auth` says who the user is; it grants
@@ -136,6 +139,18 @@ Replace the example behaviour; keep the structure. What every kind has to get ri
 - `on_stream_event` may return `None` only for a `TaskArtifactUpdateEvent`.
 - Errors are `RpcError { code, message }`, sent to the client as a JSON-RPC error.
 
+**`llm-middleware`** (`references/plugins.md#llm-middleware`)
+
+- `on_request` sees the request body and returns `allow` or a full replacement body. The body
+  must keep `model` and `stream`: the gateway re-parses a rewrite and treats a changed value
+  as a failed call.
+- A `deny` is a decision, not a failure: `category` (`[a-z0-9_-]`, at most 64 bytes) and
+  `message` (at most 1 KiB) are bounded by the host, and the guardrail's `mode` and
+  `on_error` decide whether the client sees the message, the request continues, or the
+  gateway answers 503.
+- No I/O, like A2A middleware. A request body over the guardrail's `max_body_bytes` never
+  reaches `on_request`.
+
 **`lumewarp.auth`** (`references/python-plugins.md`)
 
 - A class (instantiated once), an instance or a zero-argument factory with
@@ -194,12 +209,13 @@ Put the file in a directory for its kind and ask the gateway what it would load,
 control plane:
 
 ```sh
-mkdir -p plugins/router plugins/auth plugins/a2a-middleware
+mkdir -p plugins/router plugins/auth plugins/a2a-middleware plugins/llm-middleware
 cp target/wasm32-wasip2/release/lumewarp_plugin_my_strategy.wasm plugins/router/
 docker run --rm -v "$PWD/plugins:/plugins:ro" \
   -e LUMEWARP_ROUTER_PLUGIN_DIR=/plugins/router \
   -e LUMEWARP_AUTH_PLUGIN_DIR=/plugins/auth \
   -e LUMEWARP_A2A_MIDDLEWARE_DIR=/plugins/a2a-middleware \
+  -e LUMEWARP_LLM_MIDDLEWARE_DIR=/plugins/llm-middleware \
   ghcr.io/lumewarp/lumewarp-gateway:<release> plugins --json
 ```
 
@@ -225,7 +241,9 @@ curl -s http://127.0.0.1:9464/metrics | grep lumewarp_plugin_calls_total
 
 Standalone YAML has no MCP servers or A2A agents, so `upstream-auth` and `a2a-middleware`
 are verified end to end with a control plane: select the plugin under Auth on an MCP server
-or A2A agent, or under Middleware on an agent, in the Admin UI.
+or A2A agent, or under Middleware on an agent, in the Admin UI. Standalone YAML also has no
+guardrails; an `llm-middleware` plugin is verified with a control plane, bound to an org,
+team, key or catalog name.
 
 ## 6. Install
 
@@ -234,14 +252,16 @@ gateway without it rejects the whole config version, and the control plane refus
 that names a plugin a connected gateway lacks unless the save is forced.
 
 - Helm: put the files in the volume `gateway.plugins.volume` mounts (`router/`, `auth/`,
-  `a2a-middleware/` at the volume's root, mounted at `/etc/lumewarp/plugins`; all three present even if empty), add
-  plugin secrets as `LUMEWARP_PLUGIN_SECRET_*` keys of a Secret listed in
-  `gateway.plugins.secretEnvs`, then `kubectl rollout restart` the gateway.
+  `a2a-middleware/`, `llm-middleware/` at the volume's root, mounted at
+  `/etc/lumewarp/plugins`; all four present even if empty), add plugin secrets as
+  `LUMEWARP_PLUGIN_SECRET_*` keys of a Secret listed in `gateway.plugins.secretEnvs`, then
+  `kubectl rollout restart` the gateway.
 - Elsewhere: set `LUMEWARP_ROUTER_PLUGIN_DIR`, `LUMEWARP_AUTH_PLUGIN_DIR`,
-  `LUMEWARP_A2A_MIDDLEWARE_DIR`, and restart.
+  `LUMEWARP_A2A_MIDDLEWARE_DIR` and `LUMEWARP_LLM_MIDDLEWARE_DIR`, and restart.
 
 Once the gateways report it, the plugin appears in the Admin UI's strategy, auth or
-middleware picker with a form rendered from its schema.
+middleware picker with a form rendered from its schema (an `llm-middleware` guardrail is
+picked under Guardrails and bound to an org, team, key or catalog name).
 
 To change a published plugin, only add optional fields under the same name. Removing or
 renaming a field, making one required, or narrowing a type or range needs a new `name`

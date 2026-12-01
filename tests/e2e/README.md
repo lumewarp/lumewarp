@@ -15,7 +15,24 @@ shared-limits gate, `test_shared_limits.py`; `scripts/e2e-core.sh` starts a thro
 `scripts/e2e-core.sh` builds the WASM router plugins with `gateway/plugins/build.sh` into
 `gateway/target/plugins/router`; the strategy tests (`test_strategy_plugin.py`,
 `test_strategy_cheapest_first.py`) start their own gateway with `LUMEWARP_ROUTER_PLUGIN_DIR`
-pointing there, so no special gateway build is needed. Failing tests print every process log.
+pointing there, so no special gateway build is needed. The same build (`--tests`) produces
+`gateway/target/plugins/llm-middleware/pii-redact.wasm` and
+`gateway/target/plugins-test/llm-middleware/misbehave.wasm` for the guardrail gate. Failing
+tests print every process log.
+
+## Guardrails
+
+`test_guardrails.py` (collected by `scripts/e2e-core.sh`; no IdP) is the acceptance of the
+pre-request guardrails: the `pii-redact` example and the trapping `misbehave` fixture are
+copied into one directory and the gateway starts with `LUMEWARP_LLM_MIDDLEWARE_DIR` pointing
+at it. The definitions and bindings are made through the REST API and the tests prove: a
+team-bound redaction rewrite reaches the mock upstream as `[EMAIL]` and the `/requests` row
+says `rewritten`; a key-bound enforcing deny answers 400 `content_policy_violation`, with no
+upstream attempt, and the row says `denied`; a monitor deny answers 200 and the row says
+`monitor_denied`; a trapping guardrail on a catalog name fails closed (503
+`guardrail_unavailable`, `error_closed`) or open (200, `error_open`); a fifth binding on one
+key is refused with 409 `guardrail_limit`; unbinding takes effect on the same gateway
+process through the next config version (delta), after which the body is no longer rewritten.
 
 `test_routing_resilience.py` (collected by `scripts/e2e-core.sh` and `scripts/e2e-identity.sh`; no IdP) configures
 routing resilience over the admin API against a second mock started with `--fail-every 1` (always 503)

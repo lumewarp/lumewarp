@@ -34,6 +34,10 @@ message Snapshot {
   // spend is counted twice. 0 = the snapshot carries no budget scopes.
   // Capability "budget_guard".
   int64 budget_as_of_unix_ms = 13;
+  // Guardrail definitions, referenced by id from EffectivePolicy.guardrail_ids
+  // and the Model, Alias and Router guardrail_ids. Capability "guardrail";
+  // each policy's plugin additionally requires "llm_middleware:<plugin>".
+  repeated GuardrailPolicy guardrails = 14;
 }
 
 // An OpenAI-compatible endpoint (vLLM, OpenAI, or anything speaking the API).
@@ -149,6 +153,10 @@ message Model {
   // capability "model_types". max_output_tokens and reasoning_effort are
   // LLM-only; default_body_json is not allowed on TRANSCRIPTION.
   ModelType type = 10;
+  // Guardrails attached to this name, run before routing in addition to the
+  // key's own list (at most 4 per request, deduplicated). Ids reference
+  // Snapshot.guardrails. Required capability "guardrail".
+  repeated string guardrail_ids = 11;
 }
 
 // What a model serves. An alias or a router has the type of its target or
@@ -225,6 +233,9 @@ message Alias {
   string name = 1;
   // Name of a Model or a Router in this snapshot.
   string target = 2;
+  // Guardrails attached to this name; the target's list is not inherited.
+  // Ids reference Snapshot.guardrails. Required capability "guardrail".
+  repeated string guardrail_ids = 3;
 }
 
 // One model of a router (or of a traffic split), with this router's settings.
@@ -294,6 +305,10 @@ message Router {
   // "x-lumewarp-id" and the body field. Only valid with session_affinity.
   // Capability "session_affinity".
   string session_affinity_header = 17;
+  // Guardrails attached to this name; the members' and fallbacks' lists are
+  // not inherited. Ids reference Snapshot.guardrails. Required capability
+  // "guardrail".
+  repeated string guardrail_ids = 18;
 }
 
 // Retries happen only before any response byte is sent to the client: on
@@ -407,6 +422,14 @@ message EffectivePolicy {
   // Remaining hard budget per level that sets one (org, then team, then the
   // key's owner), already resolved by the compiler. Capability "budget_guard".
   repeated BudgetScope budget_scopes = 9;
+  // Guardrails that apply to this key, already resolved by the compiler: its
+  // org, team and key bindings in that order, each level in name order,
+  // deduplicated. At request time
+  // these run first, then the called name's own list; the two together are at
+  // most 4 entries (a binding that would exceed that is refused when written,
+  // never dropped here). Ids reference Snapshot.guardrails. Required
+  // capability "guardrail".
+  repeated string guardrail_ids = 10;
 }
 
 message McpGrant {
@@ -446,6 +469,52 @@ message UpstreamAuth {
   // info "lumewarp/upstream-auth-secret/v1". Opened when the snapshot is
   // applied, never per request.
   bytes secret_ciphertext = 3;
+}
+
+// A request-path guardrail: a WASM `llm-middleware` plugin the gateway runs on
+// an LLM request before routing. Guardrails are attached to a callable name
+// (Model, Alias or Router) and, through EffectivePolicy.guardrail_ids, to an
+// org, a team or a key. Standalone YAML mode does not support guardrails.
+message GuardrailPolicy {
+  // Stable id; Model, Alias, Router and EffectivePolicy.guardrail_ids name it
+  // here.
+  string id = 1;
+  // User-facing name, unique among guardrails; the `guardrail` metric label
+  // and UsageEvent.guardrail_name.
+  string name = 2;
+  GuardrailMode mode = 3;
+  // The WASM `llm-middleware` plugin and its settings. Required capability
+  // "llm_middleware:<plugin>"; PluginRef.timeout_ms bounds one on-request call
+  // (0 = 60 s).
+  PluginRef plugin = 4;
+  GuardrailOnError on_error = 5;
+  // Request bodies larger than this are not passed to the plugin and count
+  // as a failed call (on_error). The control plane defaults it to 4 MiB and
+  // caps it at 32 MiB; 0 means the 4 MiB default.
+  uint32 max_body_bytes = 6;
+}
+
+enum GuardrailMode {
+  // Invalid: every guardrail names its mode.
+  GUARDRAIL_MODE_UNSPECIFIED = 0;
+  // A deny answers the client 400 content_policy_violation and a rewrite
+  // replaces the request body.
+  GUARDRAIL_MODE_ENFORCE = 1;
+  // The decision is recorded in usage and metrics and the request continues
+  // unchanged; a rewrite is not applied.
+  GUARDRAIL_MODE_MONITOR = 2;
+}
+
+// What a failed guardrail call means: a timeout, a trap, an open circuit
+// breaker, a body over max_body_bytes, or a rewrite that changes the model or
+// stream field.
+enum GuardrailOnError {
+  // Invalid: every guardrail names its behavior.
+  GUARDRAIL_ON_ERROR_UNSPECIFIED = 0;
+  // Answer the client 503 guardrail_unavailable.
+  GUARDRAIL_ON_ERROR_FAIL_CLOSED = 1;
+  // Record the failure and continue without this guardrail.
+  GUARDRAIL_ON_ERROR_FAIL_OPEN = 2;
 }
 
 enum McpReviewMode {

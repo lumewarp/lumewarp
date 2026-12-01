@@ -7,6 +7,7 @@ import { api, type RequestRow, type RequestsQuery, type Schemas } from "../api";
 import { Badge, fmtUsd, PageHeader } from "../components/Bits";
 import { NumberField, SelectField, TextField } from "../components/Form";
 import { FilterBar } from "../components/FilterBar";
+import { GUARDRAIL_ACTIONS, GuardrailActionBadge, guardrailActionLabel } from "../components/Guardrails";
 import { DataTable, useCursorPaging } from "../components/Table";
 import { Button } from "../components/ui/button";
 import { CatalogFilter } from "../components/CatalogPicker";
@@ -33,6 +34,12 @@ const OUTCOMES: { value: Schemas["RequestOutcome"] | ""; label: string }[] = [
   { value: "unspecified", label: "Unspecified" },
 ];
 
+const GUARDRAIL_FILTERS: { value: string; label: string }[] = [
+  { value: "", label: "Any" },
+  { value: "any", label: "Any guardrail action" },
+  ...GUARDRAIL_ACTIONS.map((action) => ({ value: action, label: guardrailActionLabel(action) })),
+];
+
 /** A short local timestamp. */
 const fmtWhen = (iso: string) => new Date(iso).toLocaleString(undefined, { dateStyle: "short", timeStyle: "short" });
 
@@ -49,6 +56,7 @@ interface Filters {
   status: number | null;
   outcome: Schemas["RequestOutcome"] | "";
   errorCode: string;
+  guardrail: string;
   from: string;
   to: string;
   requestId: string;
@@ -77,6 +85,7 @@ const initialFilters = (search: RequestsSearch): Filters => ({
   status: search.status && /^\d+$/.test(search.status) ? Number(search.status) : null,
   outcome: OUTCOMES.some((item) => item.value !== "" && item.value === search.outcome) ? (search.outcome as Schemas["RequestOutcome"]) : "",
   errorCode: search.error_code ?? "",
+  guardrail: GUARDRAIL_FILTERS.some((item) => item.value !== "" && item.value === search.guardrail) ? search.guardrail! : "",
   from: inputOf(search.from, "from"),
   to: inputOf(search.to, "to"),
   requestId: search.request_id ?? "",
@@ -106,6 +115,7 @@ function queryOf(filters: Filters, cursor: string | undefined, routing: boolean,
     status: filters.status ?? undefined,
     outcome: filters.outcome || undefined,
     error_code: trimmed(filters.errorCode),
+    guardrail: filters.guardrail || undefined,
     request_id: trimmed(filters.requestId),
     from: fromLocalInput(filters.from) || undefined,
     to: endOf(filters.to),
@@ -204,10 +214,11 @@ export function Requests() {
     filters.status !== null,
     !!filters.outcome,
     !!filters.errorCode,
+    !!filters.guardrail,
     !!filters.requestId,
   ].filter(Boolean).length;
   const clearExtra = () =>
-    change({ kind: "llm", owner: "", alias: "", router: "", status: null, outcome: "", errorCode: "", requestId: "" });
+    change({ kind: "llm", owner: "", alias: "", router: "", status: null, outcome: "", errorCode: "", guardrail: "", requestId: "" });
 
   return (
     <>
@@ -232,7 +243,10 @@ export function Requests() {
                 <NumberField label="Status" value={filters.status} onChange={(value) => change({ status: value })} min={100} placeholder="Any" />
                 <SelectField label="Outcome" value={filters.outcome} onChange={(value) => change({ outcome: value as Filters["outcome"] })} options={OUTCOMES} />
               </div>
-              <TextField label="Error code" value={filters.errorCode} onChange={(value) => change({ errorCode: value })} placeholder="Any code" hint="The gateway's own error code, or upstream_ and the status of an error the upstream answered with." />
+              <div className="grid grid-cols-2 gap-3">
+                <TextField label="Error code" value={filters.errorCode} onChange={(value) => change({ errorCode: value })} placeholder="Any code" hint="The gateway's own error code, or upstream_ and the status of an error the upstream answered with." />
+                <SelectField label="Guardrail" value={filters.guardrail} onChange={(value) => change({ guardrail: value })} options={GUARDRAIL_FILTERS} />
+              </div>
               <TextField label="Request id" value={filters.requestId} onChange={(value) => change({ requestId: value })} placeholder="Full request id" />
             </>
           ),
@@ -330,6 +344,20 @@ export function Requests() {
             cell: (row) => (
               <KeyPill keyRef={row.key} fallbackId={row.key_id} owner={row.owner_kind === "user" ? ownerLabel(row) : undefined} />
             ),
+          },
+          {
+            key: "guardrail",
+            header: "Guardrail",
+            hideBelow: "md",
+            cell: (row) =>
+              row.guardrail_action ? (
+                <span className="flex min-w-0 flex-wrap items-center gap-1.5">
+                  <GuardrailActionBadge action={row.guardrail_action} />
+                  {row.guardrail_name && <span className="[overflow-wrap:anywhere]">{row.guardrail_name}</span>}
+                </span>
+              ) : (
+                <span className="text-muted-foreground">—</span>
+              ),
           },
           {
             key: "tokens",

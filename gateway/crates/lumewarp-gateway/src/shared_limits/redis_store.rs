@@ -715,6 +715,7 @@ mod tests {
         ready(&store_a).await;
         ready(&store_b).await;
         let key = Caller::Key(Arc::new(KeyContext {
+            guardrails: Default::default(),
             key_id: "k".into(),
             team_id: "".into(),
             status: KeyStatus::Active,

@@ -51,6 +51,11 @@ from lumewarp_control_plane.models import (
 
 router = APIRouter(tags=["usage"])
 
+# usage.proto's guardrail decisions, the values `?guardrail=` accepts besides `any`.
+_GUARDRAIL_ACTIONS = frozenset(
+    {"denied", "rewritten", "monitor_denied", "error_open", "error_closed"}
+)
+
 FromQuery = Annotated[
     datetime | None,
     Query(alias="from", description="Start of the range (inclusive); defaults to 24 hours ago."),
@@ -93,6 +98,8 @@ class RequestOut(ReadModel):
     audio_ms: int
     error_code: str | None = None
     ttft_ms: int | None = None
+    guardrail_action: str | None = None
+    guardrail_name: str | None = None
     cost_nano_usd: int
     usage_state: UsageState
     duration_ms: int
@@ -199,6 +206,15 @@ async def list_requests(
         str | None,
         Query(description="Only requests that ended with this gateway error code."),
     ] = None,
+    guardrail: Annotated[
+        str | None,
+        Query(
+            description=(
+                "Only requests a guardrail decided: `any`, or one action (`denied`,"
+                " `rewritten`, `monitor_denied`, `error_open`, `error_closed`)."
+            )
+        ),
+    ] = None,
     request_id: Annotated[
         uuid.UUID | None, Query(description="Only the request with this gateway request id.")
     ] = None,
@@ -223,7 +239,8 @@ async def list_requests(
     for every other caller the `model`, `alias`, `router`, `upstream`, `upstream_model`,
     `fallback` and `attempts` fields are null, and those name filters answer 403
     `routing_detail_forbidden`. `playground_user_id` is set when the request came from the
-    Admin UI Playground.
+    Admin UI Playground. `guardrail_action`/`guardrail_name` are the decision that affected
+    the request, if any; `guardrail=any` or one action filters on it.
     """
     now = datetime.now(UTC)
     start = (aware(from_, "from") or now - timedelta(hours=24)).astimezone(UTC)
@@ -272,6 +289,13 @@ async def list_requests(
     ):
         if value is not None:
             filters.append(column == value)
+    if guardrail is not None:
+        if guardrail == "any":
+            filters.append(UsageEvent.guardrail_action.is_not(None))
+        elif guardrail in _GUARDRAIL_ACTIONS:
+            filters.append(UsageEvent.guardrail_action == guardrail)
+        else:
+            raise validation_error("guardrail", "must be `any` or one guardrail action")
     if scoped_team is not None:
         filters.append(UsageEvent.team_id == scoped_team)
     if user_id is not None:
@@ -345,6 +369,8 @@ async def list_requests(
             audio_ms=event.audio_ms,
             error_code=event.error_code,
             ttft_ms=event.ttft_ms,
+            guardrail_action=event.guardrail_action,
+            guardrail_name=event.guardrail_name,
             cost_nano_usd=event.cost_nano_usd,
             usage_state=event.usage_state,
             duration_ms=event.duration_ms,

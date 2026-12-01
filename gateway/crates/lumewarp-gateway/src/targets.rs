@@ -462,9 +462,10 @@ impl Targets {
     }
 }
 
-/// Capabilities these entities require: `mcp`, `a2a`, and one `auth:<plugin>`
-/// or `a2a_middleware:<plugin>` per plugin they name, sorted and deduplicated.
-/// LLM upstreams contribute `auth:<plugin>` too.
+/// Capabilities these entities require: `mcp`, `a2a`, one `auth:<plugin>`
+/// or `a2a_middleware:<plugin>` per plugin they name, and one
+/// `llm_middleware:<plugin>` per guardrail. Sorted and deduplicated. LLM
+/// upstreams contribute `auth:<plugin>` too.
 /// The caller feeds each of them to the `require(used, cap)` check in
 /// `snapshot::validate`.
 pub fn capabilities(snapshot: &Snapshot) -> Vec<String> {
@@ -491,6 +492,11 @@ pub fn capabilities(snapshot: &Snapshot) -> Vec<String> {
         }
         if let Some(middleware) = &agent.middleware {
             caps.push(format!("a2a_middleware:{}", middleware.plugin));
+        }
+    }
+    for guardrail in &snapshot.guardrails {
+        if let Some(plugin) = guardrail.plugin.as_ref().filter(|p| !p.plugin.is_empty()) {
+            caps.push(format!("llm_middleware:{}", plugin.plugin));
         }
     }
     caps.sort();

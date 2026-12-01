@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { api, type Key, type Schemas } from "../api";
 import { Dialog } from "../components/Dialog";
 import { FormDialog, required, SelectField, TextField, useForm } from "../components/Form";
+import { GuardrailBindings } from "../components/Guardrails";
 import { KeyLimitFields, keyLimitsBody, keyLimitsFrom, type KeyLimitCap, type KeyLimitValues } from "../components/KeyLimits";
 import { KeyModelPicker, keyModelsBody, keyModelsFrom, type KeyModelState } from "../components/PermissionPicker";
 import { Alert, AlertDescription } from "../components/ui/alert";
@@ -38,6 +39,9 @@ export function KeyEditDialog({
   const initial: EditValues = { name: target.name, expires: initialExpiry, models: keyModelsFrom(target), ...keyLimitsFrom(target) };
   const form = useForm<EditValues>(initial, { name: required("Name") });
   const qc = useQueryClient();
+  const perms = useCan();
+  // A key's guardrails are its team admin's to bind; the owner sees them read-only.
+  const canBind = perms.teamAdmin(target.team_id);
   const update = useMut((values: EditValues) => {
     const { models, ...rest } = values;
     const body: Schemas["KeyUpdate"] = { name: values.name.trim(), ...keyLimitsBody(rest) };
@@ -86,6 +90,9 @@ export function KeyEditDialog({
         scope={target.owner_models ?? null}
         error={form.errors.models}
       />
+      <div className="border-t pt-3">
+        <GuardrailBindings zone={target.zone} scope={{ key_id: target.id }} canEdit={canBind} />
+      </div>
     </FormDialog>
   );
 }

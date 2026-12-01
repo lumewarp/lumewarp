@@ -353,7 +353,7 @@ test("a team admin's tables carry no routing column, and a request with null rou
     await expect(page.getByRole("link", { name: "View" }).first()).not.toHaveAttribute("href", /(model|alias|router)=/);
 
     await page.goto("/requests");
-    await expect(page.getByRole("columnheader")).toHaveText(["Date", "Status", "Requested", "Key", "Tokens", "Cost"]);
+    await expect(page.getByRole("columnheader")).toHaveText(["Date", "Status", "Requested", "Key", "Guardrail", "Tokens", "Cost"]);
     await page.getByTestId("request-requested").getByText("shared-chat", { exact: true }).click();
     const timeline = page.getByTestId("request-detail").getByTestId("request-timeline");
     await expect(timeline.locator("li")).toHaveText([/Received\s*shared-chat/, /Response\s*HTTP\s*200/]);

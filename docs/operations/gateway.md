@@ -355,7 +355,7 @@ limits and the local budget guard are per gateway (see above).
 MCP and A2A are served on the same listener: `POST /mcp`, `POST /mcp/servers/<name>`,
 `POST /a2a/<agent>`, the agent-card endpoint and `GET /a2a`. They authenticate only
 `X-Lumewarp-Key`, read the snapshot, and need `LUMEWARP_GATEWAY_ID_KEY` (both) and
-`LUMEWARP_GATEWAY_PUBLIC_URL` (A2A). Their settings, routes and the three WASM plugin
+`LUMEWARP_GATEWAY_PUBLIC_URL` (A2A). Their settings, routes and the four WASM plugin
 directories are documented in [gateway plugins](../plugins.md).
 
 See the [architecture](../architecture.md) for planned capabilities, not a

@@ -1,11 +1,12 @@
 # Extension points
 
-Lumewarp can be extended in five places. Which one you need depends on where the decision
+Lumewarp can be extended in six places. Which one you need depends on where the decision
 has to be made.
 
 | You want to | Extension point | Runs in | Written in |
 | --- | --- | --- | --- |
 | Choose which member model serves a request | [Router strategy](../router-strategies.md) | Gateway, on the request path | Rust → WASM |
+| Inspect, rewrite or refuse an LLM request before routing | [LLM middleware](../plugins.md#llm-middleware) (a guardrail) | Gateway, on the request path | Rust → WASM |
 | Compute the credential sent to an MCP server, A2A agent or LLM upstream | [Upstream auth](../plugins.md#upstream-auth) | Gateway | Rust → WASM |
 | Inspect or change A2A messages | [A2A middleware](../plugins.md#a2a-middleware) | Gateway | Rust → WASM |
 | Decide who a signed-in identity is | [`lumewarp.auth`](./python-plugins.md) | Control plane | Python |

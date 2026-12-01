@@ -273,6 +273,7 @@ fn report_rejection(
     stream: bool,
     status: StatusCode,
     code: &'static str,
+    guardrail: Option<&crate::guardrail::Decision>,
 ) {
     if matches!(caller, Caller::Key(_)) && routing_table.runtime.usage.enabled() {
         let called = routing_table.lookup(requested);
@@ -292,6 +293,8 @@ fn report_rejection(
             stream,
             status: status.as_u16(),
             error_code: code,
+            guardrail_action: guardrail.map_or("", |d| d.action),
+            guardrail_name: guardrail.map_or_else(|| Arc::from(""), |d| d.guardrail.clone()),
             ttft_ms: 0,
         }
         .finalize(RequestOutcome::Rejected, UsageState::Missing, None);
@@ -435,6 +438,7 @@ pub async fn forward(
             stream,
             err.status(),
             err.code(),
+            None,
         );
         return err.into();
     }
@@ -451,6 +455,7 @@ pub async fn forward(
             stream,
             StatusCode::NOT_FOUND,
             "model_not_found",
+            None,
         );
         return error::json(StatusCode::NOT_FOUND, "model_not_found", "Model not found");
     };
@@ -472,6 +477,7 @@ pub async fn forward(
             stream,
             StatusCode::BAD_REQUEST,
             "model_type_mismatch",
+            None,
         );
         return error::json(
             StatusCode::BAD_REQUEST,
@@ -512,6 +518,7 @@ pub async fn forward(
                 stream,
                 err.status(),
                 err.code(),
+                None,
             );
             return err.into();
         }
@@ -529,10 +536,145 @@ pub async fn forward(
             stream,
             StatusCode::TOO_MANY_REQUESTS,
             "rate_limit_exceeded",
+            None,
         );
         routing_table.runtime.metrics.rate_limited(limited.scope);
         return error::rate_limited(limited.retry_after_secs);
     }
+    // Pre-request guardrails (G1), after the request counted against rpm and
+    // before any token is charged or spent: a denied request keeps its rpm
+    // count, spends no budget and reaches no upstream. LLM model types only;
+    // the called name, stream and include_usage stay those of the original
+    // body (a rewrite that changed model/stream is refused by `guardrail`).
+    let mut guardrail_decision = None;
+    // The body a guardrail replaced; `body` stays the original so the fields
+    // parsed from it (model/stream/include_usage/affinity) keep their spans.
+    let mut rewritten_body: Option<Bytes> = None;
+    if called.model_type == ModelType::Llm {
+        let key_guardrails: &[Arc<crate::guardrail::Compiled>] = match &caller {
+            Caller::Key(key) => &key.guardrails,
+            Caller::Anonymous => &[],
+        };
+        if !(key_guardrails.is_empty() && called.guardrails.is_empty()) {
+            let (team_id, key_id) = match &caller {
+                Caller::Key(key) => (key.team_id.to_string(), key.key_id.to_string()),
+                Caller::Anonymous => (String::new(), String::new()),
+            };
+            let info = lumewarp_plugin_host::llm_middleware::RequestInfo {
+                requested: called.name.to_string(),
+                served_model: None,
+                team_id,
+                key_id,
+                endpoint: crate::metrics::API_ENDPOINTS[endpoint].to_string(),
+                stream,
+            };
+            match crate::guardrail::run(
+                key_guardrails,
+                &called.guardrails,
+                &info,
+                include_usage.requested(),
+                body.clone(),
+            )
+            .await
+            {
+                crate::guardrail::Verdict::Allow {
+                    body: new_body,
+                    decision,
+                } => {
+                    if let Some(decision) = &decision {
+                        observation
+                            .span
+                            .record("lumewarp.guardrail", decision.guardrail.as_ref());
+                        observation
+                            .span
+                            .record("lumewarp.guardrail_action", decision.action);
+                        if decision.action == "rewritten" {
+                            rewritten_body = Some(new_body);
+                        }
+                    }
+                    guardrail_decision = decision;
+                }
+                crate::guardrail::Verdict::Deny {
+                    message,
+                    category,
+                    decision,
+                } => {
+                    let handles = routing_table.rejected_model(&caller, &model, endpoint);
+                    observation.routed(handles.clone(), stream);
+                    observation
+                        .span
+                        .record("lumewarp.guardrail", decision.guardrail.as_ref());
+                    observation
+                        .span
+                        .record("lumewarp.guardrail_action", decision.action);
+                    observation
+                        .span
+                        .record("lumewarp.guardrail_category", category.as_ref());
+                    routing_table
+                        .runtime
+                        .metrics
+                        .request_rejected(&called.name, "content_policy_violation");
+                    report_rejection(
+                        routing_table,
+                        &caller,
+                        request,
+                        handles,
+                        &model,
+                        endpoint,
+                        stream,
+                        StatusCode::BAD_REQUEST,
+                        "content_policy_violation",
+                        Some(&decision),
+                    );
+                    return error::json(
+                        StatusCode::BAD_REQUEST,
+                        "content_policy_violation",
+                        &message,
+                    );
+                }
+                crate::guardrail::Verdict::Unavailable { decision } => {
+                    routing_table
+                        .runtime
+                        .metrics
+                        .request_rejected(&called.name, "guardrail_unavailable");
+                    let handles = routing_table.rejected_model(&caller, &model, endpoint);
+                    observation.routed(handles.clone(), stream);
+                    observation
+                        .span
+                        .record("lumewarp.guardrail", decision.guardrail.as_ref());
+                    observation
+                        .span
+                        .record("lumewarp.guardrail_action", decision.action);
+                    report_rejection(
+                        routing_table,
+                        &caller,
+                        request,
+                        handles,
+                        &model,
+                        endpoint,
+                        stream,
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "guardrail_unavailable",
+                        Some(&decision),
+                    );
+                    return error::json(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "guardrail_unavailable",
+                        "A guardrail could not be applied",
+                    );
+                }
+            }
+        }
+    }
+    // A rewritten body is parsed once: its model token and include_usage spans
+    // point into the rewritten bytes, never into the original `body`.
+    let guarded = rewritten_body.as_ref().map(|new_body| {
+        let fields = RequestFields::parse(new_body).expect("the guardrail validated the rewrite");
+        let usage = fields
+            .include_usage()
+            .expect("the guardrail validated the rewrite");
+        (new_body, fields, usage)
+    });
     // Only requests that may retry fund the global retry budget; routers
     // without a retry policy never touch its shared state.
     if router.retry.is_some() {
@@ -575,6 +717,7 @@ pub async fn forward(
             stream,
             StatusCode::SERVICE_UNAVAILABLE,
             code,
+            None,
         );
         return error::json(StatusCode::SERVICE_UNAVAILABLE, code, message);
     };
@@ -631,6 +774,10 @@ pub async fn forward(
         stream,
         status: 499,
         error_code: "",
+        guardrail_action: guardrail_decision.as_ref().map_or("", |d| d.action),
+        guardrail_name: guardrail_decision
+            .as_ref()
+            .map_or_else(|| Arc::<str>::from(""), |d| d.guardrail.clone()),
         ttft_ms: 0,
     });
     let mut tried = [0; 5];
@@ -652,11 +799,20 @@ pub async fn forward(
         let rewritten = if let Some(fields) = &multipart {
             fields.rewrite(&body, &model.upstream_model)
         } else {
-            let rewritten = fields.as_ref().expect("JSON").rewrite(
-                &body,
-                &model.upstream_model_json,
-                inject.then_some(&include_usage),
-            );
+            let rewritten = match &guarded {
+                // A guardrail replaced the body: splice into the rewritten bytes
+                // with spans taken from them.
+                Some((new_body, new_fields, new_usage)) => new_fields.rewrite(
+                    new_body,
+                    &model.upstream_model_json,
+                    inject.then_some(new_usage),
+                ),
+                None => fields.as_ref().expect("JSON").rewrite(
+                    &body,
+                    &model.upstream_model_json,
+                    inject.then_some(&include_usage),
+                ),
+            };
             // The called router's default level goes in before the member's own
             // transform, so a mapped member maps it, strip removes it and
             // passthrough forwards it. The client's own value always wins.
@@ -1658,6 +1814,8 @@ mod tests {
         let endpoint = crate::endpoint::endpoint_index("/v1/chat/completions");
         let handles = runtime.metrics.handles("public", "d", endpoint, "");
         let capture = UsageCapture {
+            guardrail_action: "",
+            guardrail_name: Default::default(),
             runtime: runtime.clone(),
             caller: Caller::Anonymous,
             request: RequestCtx::new(Instant::now()),

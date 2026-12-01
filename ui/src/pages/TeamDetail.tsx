@@ -16,6 +16,7 @@ import { Card } from "../components/ui/card";
 import { ComboboxField } from "../components/ui/combobox-field";
 import { DescriptionDetails, DescriptionList, DescriptionTerm } from "../components/ui/description-list";
 import { HelpTip } from "../components/ui/help-tip";
+import { GuardrailBindings } from "../components/Guardrails";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../components/ui/tabs";
 import { useAction, useCan, useMe, useMut, useOrgLayer, useSecretMut } from "../hooks";
 import { useShowSecret } from "../components/SecretProvider";
@@ -974,6 +975,14 @@ function TeamSettings({ team }: { team: TeamAny }) {
           <DescriptionTerm>Created</DescriptionTerm>
           <DescriptionDetails>{fmtDate(team.created_at)}</DescriptionDetails>
         </DescriptionList>
+      </Card>
+      <Card className="mb-4 gap-3 p-4 shadow-none" data-testid="team-guardrails">
+        <GuardrailBindings
+          zone={zone}
+          scope={{ team_id: team.id }}
+          canEdit={canSetQuota}
+          label={`Guardrails in ${zoneLabel}`}
+        />
       </Card>
       <FormDialog open={editing} title="Edit team settings" onClose={() => setEditing(false)} onSubmit={submit}>
         <TextField label="Name" value={form.values.name} onChange={(value) => form.set("name", value)} error={form.errors.name} autoFocus />

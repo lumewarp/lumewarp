@@ -134,10 +134,12 @@ PY
   fi
 fi
 
-echo "== build WASM router plugins"
+echo "== build WASM plugins (examples and test fixtures)"
 # The strategy e2e tests start their own gateway with LUMEWARP_ROUTER_PLUGIN_DIR pointing at
-# gateway/target/plugins/router; the routine builds below leave the usual binary in place.
-bash "$root/gateway/plugins/build.sh"
+# gateway/target/plugins/router, and the guardrail tests need the llm-middleware example
+# plus the misbehave fixture (plugins-test/llm-middleware). The routine builds below leave
+# the usual binary in place.
+bash "$root/gateway/plugins/build.sh" --tests
 
 echo "== build gateway ($profile) and mock upstream"
 if [[ "$profile" == release ]]; then

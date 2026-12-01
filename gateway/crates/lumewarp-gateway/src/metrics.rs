@@ -109,10 +109,11 @@ pub const MAX_TOOL_LABEL: usize = 256;
 /// `lumewarp_plugin_calls_total{kind}`; `other` for a kind this gateway does
 /// not know keeps the label set bounded.
 #[allow(dead_code)] // wired by the MCP/A2A proxy (W2)
-pub const PLUGIN_KINDS: [&str; 4] = [
+pub const PLUGIN_KINDS: [&str; 5] = [
     "router-strategy",
     "upstream-auth",
     "a2a-middleware",
+    "llm-middleware",
     "other",
 ];
 
@@ -185,13 +186,14 @@ pub fn tool_label(approved: bool, tool: &str) -> &str {
     }
 }
 
-/// A bounded `kind` label value for the three plugin kinds.
+/// A bounded `kind` label value for the four plugin kinds.
 #[allow(dead_code)] // wired by the MCP/A2A proxy (W2)
 pub fn plugin_kind_label(kind: &str) -> &'static str {
     match kind {
         "router-strategy" => "router-strategy",
         "upstream-auth" => "upstream-auth",
         "a2a-middleware" => "a2a-middleware",
+        "llm-middleware" => "llm-middleware",
         _ => "other",
     }
 }
@@ -294,6 +296,54 @@ struct SharedLimitsResultLabels {
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
 struct SharedLimitsReasonLabels {
     reason: &'static str,
+}
+
+/// `lumewarp_guardrail_decisions_total{guardrail,action}` values; also the
+/// values recorded in `UsageEvent.guardrail_action`.
+pub const GUARDRAIL_ACTIONS: [&str; 6] = [
+    "allow",
+    "denied",
+    "rewritten",
+    "monitor_denied",
+    "error_open",
+    "error_closed",
+];
+
+/// Index of `action` in [`GUARDRAIL_ACTIONS`]; unknown actions count as
+/// `allow`.
+pub fn guardrail_action_index(action: &str) -> usize {
+    GUARDRAIL_ACTIONS
+        .iter()
+        .position(|known| *known == action)
+        .unwrap_or(0)
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct GuardrailDecisionLabels {
+    guardrail: String,
+    action: &'static str,
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct GuardrailLabels {
+    guardrail: String,
+}
+
+/// `lumewarp_guardrail_decisions_total` and
+/// `lumewarp_guardrail_duration_seconds` for one guardrail: fetched once when a
+/// snapshot compiles it, recorded per call with no label allocation.
+pub struct GuardrailHandles {
+    decisions: [Counter; GUARDRAIL_ACTIONS.len()],
+    duration: Histogram,
+}
+
+impl GuardrailHandles {
+    /// Records one decision (`action` is one of [`GUARDRAIL_ACTIONS`]) and how
+    /// long the call took.
+    pub fn record(&self, action: &str, elapsed: Duration) {
+        self.decisions[guardrail_action_index(action)].inc();
+        self.duration.observe(elapsed.as_secs_f64());
+    }
 }
 
 /// The Redis-sync series, registered only when shared limits are configured
@@ -598,6 +648,8 @@ pub struct Metrics {
     catalog_drops: Family<CatalogDropLabels, Counter>,
     plugin_calls: Family<PluginResultLabels, Counter>,
     plugin_durations: Family<PluginLabels, Histogram>,
+    guardrail_decisions: Family<GuardrailDecisionLabels, Counter>,
+    guardrail_durations: Family<GuardrailLabels, Histogram>,
     upstream_auth: Family<UpstreamAuthLabels, Counter>,
     shared_limits: Option<SharedLimitsMetrics>,
 }
@@ -926,6 +978,19 @@ impl Metrics {
             "Time to the upstream response headers of an A2A request",
             a2a_durations.clone(),
         );
+        let guardrail_decisions = Family::default();
+        registry.register(
+            "lumewarp_guardrail_decisions",
+            "Guardrail decisions by guardrail and action (allow, denied, rewritten, monitor_denied, error_open, error_closed)",
+            guardrail_decisions.clone(),
+        );
+        let guardrail_durations =
+            Family::new_with_constructor(duration_histogram as fn() -> Histogram);
+        registry.register(
+            "lumewarp_guardrail_duration_seconds",
+            "Time spent in one guardrail call, by guardrail",
+            guardrail_durations.clone(),
+        );
         let catalog_drops = Family::default();
         for reason in CATALOG_DROP_REASONS {
             drop(catalog_drops.get_or_create(&CatalogDropLabels { reason }));
@@ -1074,6 +1139,8 @@ impl Metrics {
             mcp_durations,
             a2a_requests,
             a2a_durations,
+            guardrail_decisions,
+            guardrail_durations,
             catalog_drops,
             plugin_calls,
             plugin_durations,
@@ -1663,6 +1730,27 @@ impl Metrics {
         }
     }
 
+    /// The decision counter and duration histogram of one guardrail, fetched
+    /// when a snapshot compiles it (the name is bounded configuration).
+    pub fn guardrail_handles(&self, guardrail: &str) -> GuardrailHandles {
+        GuardrailHandles {
+            decisions: GUARDRAIL_ACTIONS.map(|action| {
+                self.guardrail_decisions
+                    .get_or_create(&GuardrailDecisionLabels {
+                        guardrail: guardrail.into(),
+                        action,
+                    })
+                    .clone()
+            }),
+            duration: self
+                .guardrail_durations
+                .get_or_create(&GuardrailLabels {
+                    guardrail: guardrail.into(),
+                })
+                .clone(),
+        }
+    }
+
     /// One `lumewarp_upstream_auth_total` counter per [`UPSTREAM_AUTH_RESULTS`]
     /// entry for this upstream. Called while compiling a snapshot, so an LLM
     /// attempt only indexes the array.
@@ -2245,13 +2333,14 @@ routers:
         assert_eq!(plugin_kind_label("router-strategy"), "router-strategy");
         assert_eq!(plugin_kind_label("upstream-auth"), "upstream-auth");
         assert_eq!(plugin_kind_label("a2a-middleware"), "a2a-middleware");
+        assert_eq!(plugin_kind_label("llm-middleware"), "llm-middleware");
         assert_eq!(plugin_kind_label("something-new"), "other");
         assert_eq!(plugin_kind_label(""), "other");
         for (i, result) in PLUGIN_RESULTS.iter().enumerate() {
             assert_eq!(plugin_result_index(result), Some(i));
         }
         assert_eq!(plugin_result_index("panicked"), None);
-        assert_eq!(PLUGIN_KINDS.len(), 4);
+        assert_eq!(PLUGIN_KINDS.len(), 5);
     }
 
     #[test]
@@ -2280,6 +2369,9 @@ routers:
         plugins.record("ok", Duration::from_micros(50));
         plugins.record("timeout", Duration::from_millis(50));
         plugins.record("panicked", Duration::from_millis(1));
+        let guardrail = metrics.guardrail_handles("pii");
+        guardrail.record("rewritten", Duration::from_micros(25));
+        guardrail.record("denied", Duration::from_millis(10));
         let text = metrics.encode(&InFlightRegistry::default()).unwrap();
         for line in [
             "lumewarp_mcp_requests_total{server=\"s1\",method=\"tools_call\",status=\"200\"} 2",
@@ -2297,6 +2389,9 @@ routers:
             // An unknown result is counted as an error.
             "lumewarp_plugin_calls_total{kind=\"a2a-middleware\",plugin=\"strip_artifacts\",result=\"error\"} 1",
             "lumewarp_plugin_duration_seconds_count{kind=\"a2a-middleware\",plugin=\"strip_artifacts\"} 3",
+            "lumewarp_guardrail_decisions_total{guardrail=\"pii\",action=\"rewritten\"} 1",
+            "lumewarp_guardrail_decisions_total{guardrail=\"pii\",action=\"denied\"} 1",
+            "lumewarp_guardrail_duration_seconds_count{guardrail=\"pii\"} 2",
         ] {
             assert!(text.contains(line), "missing {line}:\n{text}");
         }

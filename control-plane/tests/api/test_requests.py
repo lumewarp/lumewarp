@@ -462,3 +462,38 @@ async def test_error_code_and_ttft_are_returned_and_filterable(client, committed
     assert (rows["fine"]["error_code"], rows["fine"]["ttft_ms"]) == (None, 120)
     assert names(client, auth(token), error_code="no_healthy_upstream") == {"coded"}
     assert names(client, auth(token), error_code="rate_limited") == set()
+
+
+async def test_guardrails_are_returned_and_filterable(client, committed) -> None:
+    team = await make_team(committed)
+    user, token = await user_with_token(committed)
+    await make_member(committed, team, user)
+    key = await make_key(committed, team, user)
+    committed.add_all(
+        [
+            usage_event(key, ts=TS, requested="plain"),
+            usage_event(
+                key,
+                ts=TS,
+                requested="denied",
+                guardrail_action="denied",
+                guardrail_name="pii-redact",
+            ),
+            usage_event(
+                key,
+                ts=TS,
+                requested="rewritten",
+                guardrail_action="rewritten",
+                guardrail_name="pii-redact",
+            ),
+        ]
+    )
+    await committed.commit()
+
+    decided = items(client, auth(token), key_id=str(key.id), guardrail="any")
+    assert {row["requested"] for row in decided} == {"denied", "rewritten"}
+    denied = next(row for row in decided if row["requested"] == "denied")
+    assert (denied["guardrail_action"], denied["guardrail_name"]) == ("denied", "pii-redact")
+    assert names(client, auth(token), key_id=str(key.id), guardrail="rewritten") == {"rewritten"}
+    assert names(client, auth(token), key_id=str(key.id)) == {"plain", "denied", "rewritten"}
+    assert query(client, auth(token), guardrail="nope").status_code == 422
