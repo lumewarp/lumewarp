@@ -163,6 +163,11 @@ def _elapsed(started: float) -> int:
     return round((time.monotonic() - started) * 1000)
 
 
+def root_url(base_url: str) -> str:
+    """`base_url` without a trailing slash or `/v1`, for vLLM's root endpoints."""
+    return base_url.rstrip("/").removesuffix("/v1")
+
+
 CHAT_CHECK_PROMPT = "1 + 1 = ?"
 MAX_REPLY_CHARS = 200
 
@@ -201,6 +206,10 @@ async def chat_check(
         }
     elif model_type == "transcription":
         url = f"{base_url.rstrip('/')}/audio/transcriptions"
+    elif model_type == "passthrough":
+        # The cheapest check that the model exists; root endpoints live beside `/v1`.
+        url = f"{root_url(base_url)}/tokenize"
+        body = {"model": upstream_model, "prompt": "ping"}
     started = time.monotonic()
     try:
         async with _client() as client:

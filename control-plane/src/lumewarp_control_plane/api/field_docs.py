@@ -119,8 +119,8 @@ BY_NAME: dict[str, str] = {
     "interval_ms": "Time between probes in ms, at least 1000.",
     # Models
     "model_type": (
-        "`llm`, `embedding`, `transcription` or `decision`. It decides which endpoints may"
-        " call the name."
+        "`llm`, `embedding`, `transcription`, `decision` or `passthrough`. It decides"
+        " which endpoints may call the name."
     ),
     "upstream_id": "The upstream that serves the model.",
     "upstream_model": "The model name sent to the upstream.",
@@ -130,6 +130,9 @@ BY_NAME: dict[str, str] = {
     ),
     "price_nano_usd_per_audio_second": (
         "Transcription models only: price of one second of audio in nano-USD."
+    ),
+    "price_nano_usd_per_request": (
+        "Passthrough models only: price of one request in nano-USD, added to the token prices."
     ),
     "default_body": "Merged under the request body, as on a saved model.",
     # Routers

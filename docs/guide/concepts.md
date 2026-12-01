@@ -47,7 +47,9 @@ receives it natively; every other kind gets it translated to chat completions in
 gateway. The upstream itself stays OpenAI-compatible.
 
 Every name has a **model type** that decides which endpoints may call it: `llm`,
-`embedding`, `transcription` or `decision`.
+`embedding`, `transcription`, `decision` or `passthrough`. A `passthrough` name serves
+vLLM's root rerank, score, pooling, classify, tokenize and detokenize endpoints and can be
+deployed only on a `vllm` or `openai_compatible` upstream.
 
 Names can be renamed without breaking anything, because grants, aliases and routers refer
 to them by id. The response's `model` field is always the name the client called, whatever

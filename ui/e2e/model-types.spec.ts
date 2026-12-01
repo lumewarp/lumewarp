@@ -45,6 +45,7 @@ async function seed(request: APIRequestContext) {
     emb: await make("mt-emb", "embedding"),
     asr: await make("mt-asr", "transcription"),
     dec: await make("mt-dec", "decision"),
+    pass: await make("mt-pass", "passthrough"),
   };
 }
 
@@ -94,6 +95,16 @@ test("the type is required and decides which settings the model page shows", asy
   await expect(main.getByLabel("JSON object")).toBeVisible();
   await expect(price("Output price (USD / 1M tokens)")).toBeVisible();
   await expect(price("Audio price (USD / second)")).toHaveCount(0);
+  await expect(price("Price per request (USD)")).toHaveCount(0);
+
+  await pick(main, "Type", "Passthrough (vLLM)");
+  await expect(main.getByLabel("Max output (tokens)")).toHaveCount(0);
+  await expect(main.getByText("Reasoning effort", { exact: true })).toHaveCount(0);
+  await expect(main.getByLabel("JSON object")).toHaveCount(0);
+  await expect(price("Input price (USD / 1M tokens)")).toBeVisible();
+  await expect(price("Output price (USD / 1M tokens)")).toHaveCount(0);
+  await expect(price("Audio price (USD / second)")).toHaveCount(0);
+  await expect(price("Price per request (USD)")).toBeVisible();
 
   // Test now carries the type; a transcription model saves its audio price in nano-USD per second.
   const sent: any[] = [];
@@ -114,6 +125,31 @@ test("the type is required and decides which settings the model page shows", asy
   expect(stored.default_body).toBeNull();
 });
 
+test("a passthrough model saves a per-request price, the list shows it, and an openai upstream is refused", async ({ page, request }) => {
+  const m = await seed(request);
+  const openai = await post(request, "/upstreams", { name: "mt-openai", kind: "openai", base_url: "http://127.0.0.1:9/v1" });
+  await page.route("**/api/v1/upstreams/*/models", (route) => route.fulfill({ json: { models: [] } }));
+  await signIn(page, request, `/models/${m.pass.id}`);
+  const main = page.locator("#main");
+  await expect(main.getByRole("combobox", { name: "Type", exact: true })).toHaveText(/Passthrough \(vLLM\)/);
+  await main.getByLabel("Price per request (USD)").fill("0.002");
+  await main.getByRole("button", { name: "Save" }).click();
+  await expect(page).toHaveURL(/\/models$/);
+  const stored = ((await (await request.get("/api/v1/models?limit=200", { headers: admin })).json()).items as any[]).find((x) => x.name === "mt-pass");
+  expect(stored.price_nano_usd_per_request).toBe(2_000_000);
+  expect(stored.price_output_nano_usd_per_mtok).toBeNull();
+  await expect(page.getByRole("row").filter({ hasText: "mt-pass" })).toContainText("/ request");
+
+  // Deploying it on an openai upstream is refused on the upstream field, and the page stays.
+  await page.goto(`/models/${m.pass.id}`);
+  await main.getByRole("combobox", { name: "Upstream", exact: true }).click();
+  await page.getByRole("option", { name: "mt-openai" }).click();
+  await main.getByRole("button", { name: "Save" }).click();
+  await expect(main.getByText(/vllm or openai_compatible/)).toBeVisible();
+  await expect(page).toHaveURL(new RegExp(`/models/${m.pass.id}$`));
+  expect(openai.kind).toBe("openai");
+});
+
 test("the models list shows the type, filters by it and searches it", async ({ page, request }) => {
   await seed(request);
   await signIn(page, request, "/models");
@@ -124,6 +160,10 @@ test("the models list shows the type, filters by it and searches it", async ({ p
   await pick(page, "Filter by type", "Embedding");
   await expect(rows.filter({ hasText: "mt-emb" })).toHaveCount(1);
   await expect(rows.filter({ hasText: "mt-llm" })).toHaveCount(0);
+
+  await pick(page, "Filter by type", "Passthrough (vLLM)");
+  await expect(rows.filter({ hasText: "mt-pass" })).toHaveCount(1);
+  await expect(rows.filter({ hasText: "mt-emb" })).toHaveCount(0);
 
   await pick(page, "Filter by type", "All types");
   await page.getByLabel("Search models").fill("decision");
@@ -188,6 +228,11 @@ test("usage groups and filters by endpoint and model type", async ({ page, reque
   await moreFilters(page);
   await pick(page, "Endpoint", "Messages");
   await messages;
+
+  const rerank = page.waitForRequest((r) => r.url().includes("/api/v1/usage") && r.url().includes("endpoint=vllm_rerank"));
+  await moreFilters(page);
+  await pick(page, "Endpoint", "vLLM rerank");
+  await rerank;
   await pick(page, "Group by", "Model type");
   await expect(page.getByRole("combobox", { name: "Group by" })).toHaveText("Model type");
 });

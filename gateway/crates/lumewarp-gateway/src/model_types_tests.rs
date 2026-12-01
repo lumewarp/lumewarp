@@ -29,6 +29,7 @@ fn snapshot(kind: pb::ModelType) -> pb::Snapshot {
         required_capabilities: vec![
             "model_types".into(),
             "audio_price".into(),
+            "passthrough".into(),
             "strategy:weighted".into(),
         ],
         ..Default::default()
@@ -42,6 +43,7 @@ fn every_name_inherits_type_and_models_list_includes_it() {
         pb::ModelType::Embedding,
         pb::ModelType::Transcription,
         pb::ModelType::Decision,
+        pb::ModelType::Passthrough,
     ] {
         let table =
             RoutingTable::compile(&snapshot(kind), AuthMode::Open, &Runtime::new()).unwrap();
@@ -74,6 +76,31 @@ fn preregistered_model_metrics_only_include_its_type_endpoints() {
     assert!(requests
         .iter()
         .all(|line| line.contains("endpoint=\"embeddings\"")));
+}
+
+#[test]
+fn passthrough_preregisters_all_its_endpoints() {
+    let runtime = Runtime::new();
+    let _table = RoutingTable::compile(
+        &snapshot(pb::ModelType::Passthrough),
+        AuthMode::Open,
+        &runtime,
+    )
+    .unwrap();
+    let text = runtime.encode_metrics().unwrap();
+    for label in [
+        "vllm_rerank",
+        "vllm_v1_rerank",
+        "vllm_v2_rerank",
+        "vllm_score",
+        "vllm_v1_score",
+        "vllm_pooling",
+        "vllm_classify",
+        "vllm_tokenize",
+        "vllm_detokenize",
+    ] {
+        assert!(text.contains(&format!("endpoint=\"{label}\"")), "{label}");
+    }
 }
 
 #[test]
@@ -137,6 +164,7 @@ fn snapshot_rejects_invalid_types_settings_and_mixed_pools() {
         pb::ModelType::Embedding,
         pb::ModelType::Decision,
         pb::ModelType::Transcription,
+        pb::ModelType::Passthrough,
     ] {
         let mut s = snapshot(kind);
         s.models[0].max_output_tokens = 10;
@@ -258,6 +286,7 @@ fn new_usage_shapes_and_audio_cost() {
         input_nano_usd_per_mtok: 1_000_000_000,
         output_nano_usd_per_mtok: 2_000_000_000,
         nano_usd_per_audio_second: 6_000_000,
+        nano_usd_per_request: 0,
     };
     assert_eq!(
         crate::usage::cost_nano_usd(
@@ -328,6 +357,7 @@ fn probes_have_their_types_body() {
         pb::ModelType::Embedding,
         pb::ModelType::Decision,
         pb::ModelType::Transcription,
+        pb::ModelType::Passthrough,
     ] {
         let s = snapshot(kind);
         let m = &s.models[0];
@@ -345,8 +375,99 @@ fn probes_have_their_types_body() {
                 pb::ModelType::Llm => assert_eq!(body["messages"][0]["content"], "1 + 1 = ?"),
                 pb::ModelType::Embedding => assert_eq!(body["input"], "ping"),
                 pb::ModelType::Decision => assert_eq!(body["questions"][0]["type"], "predicate"),
+                pb::ModelType::Passthrough => assert_eq!(body["prompt"], "ping"),
                 _ => unreachable!(),
             }
         }
     }
+}
+
+#[test]
+fn passthrough_root_uris_and_probe_row() {
+    let s = snapshot(pb::ModelType::Passthrough);
+    let table = RoutingTable::compile(&s, AuthMode::Open, &Runtime::new()).unwrap();
+    let held = table.acquire(&table.names["m"], 0, &Caller::Anonymous);
+    let index = |label: &str| {
+        crate::endpoint::ENDPOINTS
+            .iter()
+            .position(|endpoint| endpoint.label == label)
+            .unwrap()
+    };
+    assert_eq!(
+        held.model.endpoints[index("vllm_rerank")].to_string(),
+        "http://localhost:8000/rerank"
+    );
+    assert_eq!(
+        held.model.endpoints[index("vllm_v1_score")].to_string(),
+        "http://localhost:8000/v1/score"
+    );
+    let probe = crate::probe::endpoint(pb::ModelType::Passthrough as i32);
+    assert_eq!(crate::endpoint::ENDPOINTS[probe].label, "vllm_tokenize");
+    assert_eq!(
+        crate::endpoint::ENDPOINTS[probe].upstream_suffix,
+        "/tokenize"
+    );
+}
+
+#[test]
+fn passthrough_rules_and_capabilities() {
+    let validate = |s: &pb::Snapshot| snapshot::validate(s, snapshot::SUPPORTED_CAPABILITIES);
+    let mut s = snapshot(pb::ModelType::Passthrough);
+    validate(&s).unwrap();
+
+    let old: Vec<&str> = snapshot::SUPPORTED_CAPABILITIES
+        .iter()
+        .copied()
+        .filter(|cap| *cap != "passthrough")
+        .collect();
+    assert_eq!(
+        snapshot::validate(&s, &old).unwrap_err().code,
+        pb::NackCode::UnsupportedFeature
+    );
+    s.required_capabilities.retain(|cap| cap != "passthrough");
+    assert_eq!(validate(&s).unwrap_err().code, pb::NackCode::InvalidConfig);
+    s.required_capabilities.push("passthrough".into());
+
+    s.upstreams[0].kind = pb::UpstreamKind::Openai as i32;
+    assert_eq!(validate(&s).unwrap_err().code, pb::NackCode::InvalidConfig);
+    s.upstreams[0].kind = pb::UpstreamKind::Vllm as i32;
+
+    s.models[0].default_body_json = r#"{"a":1}"#.into();
+    s.required_capabilities.push("default_body".into());
+    assert!(validate(&s).is_err());
+    s.models[0].default_body_json.clear();
+
+    s.models[0].max_output_tokens = 1;
+    s.required_capabilities.push("model_limits".into());
+    assert!(validate(&s).is_err());
+    s.models[0].max_output_tokens = 0;
+
+    s.models[0].reasoning_effort = Some(pb::ReasoningEffort::default());
+    s.required_capabilities.push("reasoning_effort".into());
+    assert!(validate(&s).is_err());
+    s.models[0].reasoning_effort = None;
+
+    s.models[0].price = Some(pb::Price {
+        output_nano_usd_per_mtok: 1,
+        ..Default::default()
+    });
+    assert!(validate(&s).is_err());
+    s.models[0].price = Some(pb::Price {
+        nano_usd_per_audio_second: 1,
+        ..Default::default()
+    });
+    assert!(validate(&s).is_err());
+    s.models[0].price = Some(pb::Price {
+        input_nano_usd_per_mtok: 1,
+        nano_usd_per_request: 1,
+        ..Default::default()
+    });
+    validate(&s).unwrap();
+
+    let mut llm = snapshot(pb::ModelType::Llm);
+    llm.models[0].price = Some(pb::Price {
+        nano_usd_per_request: 1,
+        ..Default::default()
+    });
+    assert!(validate(&llm).is_err());
 }

@@ -4355,7 +4355,7 @@ export interface components {
             reasoning?: components["schemas"]["ReasoningIn"] | null;
             /** @description Periodic type-specific probe sent by every gateway through this model; while it fails the model gets no traffic. null = not probed (Test now still works). Probes may incur upstream charges. */
             chat_check?: components["schemas"]["ChatCheckIn"] | null;
-            /** @description `llm`, `embedding`, `transcription` or `decision`. It decides which endpoints may call the name. */
+            /** @description `llm`, `embedding`, `transcription`, `decision` or `passthrough`. It decides which endpoints may call the name. */
             model_type: components["schemas"]["ModelType"];
             /**
              * Price Nano Usd Per Audio Second
@@ -4372,6 +4372,11 @@ export interface components {
              * @description Price of a million input tokens in nano-USD. Set the input and output prices together, or leave both null (cost unknown).
              */
             price_input_nano_usd_per_mtok?: number | null;
+            /**
+             * Price Nano Usd Per Request
+             * @description Passthrough models only: price of one request in nano-USD, added to the token prices.
+             */
+            price_nano_usd_per_request?: number | null;
             /**
              * Price Output Nano Usd Per Mtok
              * @description Price of a million output tokens in nano-USD. Set the input and output prices together, or leave both null (cost unknown).
@@ -4539,6 +4544,8 @@ export interface components {
             name: string;
             /** Price Input Nano Usd Per Mtok */
             price_input_nano_usd_per_mtok: number | null;
+            /** Price Nano Usd Per Request */
+            price_nano_usd_per_request: number | null;
             /** Price Output Nano Usd Per Mtok */
             price_output_nano_usd_per_mtok: number | null;
             /** Max Input Tokens */
@@ -4571,7 +4578,7 @@ export interface components {
          * @description The model form as it stands, saved or not.
          */
         ModelTestIn: {
-            /** @description `llm`, `embedding`, `transcription` or `decision`. It decides which endpoints may call the name. */
+            /** @description `llm`, `embedding`, `transcription`, `decision` or `passthrough`. It decides which endpoints may call the name. */
             model_type: components["schemas"]["ModelType"];
             /**
              * Upstream Id
@@ -4621,7 +4628,7 @@ export interface components {
          * ModelType
          * @enum {string}
          */
-        ModelType: "llm" | "embedding" | "transcription" | "decision";
+        ModelType: "llm" | "embedding" | "transcription" | "decision" | "passthrough";
         /**
          * ModelUpdate
          * @description PATCH: omitted fields are unchanged; the limits, default_body and reasoning accept
@@ -4649,7 +4656,7 @@ export interface components {
             reasoning?: components["schemas"]["ReasoningIn"] | null;
             /** @description Periodic type-specific probe sent by every gateway through this model; while it fails the model gets no traffic. null = not probed (Test now still works). Probes may incur upstream charges. */
             chat_check?: components["schemas"]["ChatCheckIn"] | null;
-            /** @description `llm`, `embedding`, `transcription` or `decision`. It decides which endpoints may call the name. */
+            /** @description `llm`, `embedding`, `transcription`, `decision` or `passthrough`. It decides which endpoints may call the name. */
             model_type?: components["schemas"]["ModelType"] | null;
             /**
              * Price Nano Usd Per Audio Second
@@ -4666,6 +4673,11 @@ export interface components {
              * @description Price of a million input tokens in nano-USD. Set the input and output prices together, or leave both null (cost unknown).
              */
             price_input_nano_usd_per_mtok?: number | null;
+            /**
+             * Price Nano Usd Per Request
+             * @description Passthrough models only: price of one request in nano-USD, added to the token prices.
+             */
+            price_nano_usd_per_request?: number | null;
             /**
              * Price Output Nano Usd Per Mtok
              * @description Price of a million output tokens in nano-USD. Set the input and output prices together, or leave both null (cost unknown).

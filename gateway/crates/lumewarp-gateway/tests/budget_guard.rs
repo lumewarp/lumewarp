@@ -41,6 +41,7 @@ const PRICE: Price = Price {
     input_nano_usd_per_mtok: 1_000_000_000,
     output_nano_usd_per_mtok: 2_000_000_000,
     nano_usd_per_audio_second: 0,
+    nano_usd_per_request: 0,
 };
 
 async fn upstream() -> SocketAddr {

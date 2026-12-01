@@ -367,7 +367,11 @@ impl RawUsage {
         match (self.input_tokens, cache) {
             (Some(input), _) => Some(input.saturating_add(cached)),
             (None, true) => Some(cached),
-            (None, false) => None,
+            // vLLM rerank reports only `total_tokens`: with no input and no
+            // output field, all of it is input.
+            (None, false) => self
+                .total_tokens
+                .filter(|_| self.completion_tokens.is_none() && self.output_tokens.is_none()),
         }
     }
 
@@ -1019,6 +1023,29 @@ pub fn cost_nano_usd(price: &Price, tokens: Tokens) -> Option<u64> {
     u64::try_from(total).ok()
 }
 
+/// Cost of one request: the per-request price when the endpoint is billable,
+/// plus the token cost when usage was reported. A missing usage still yields a
+/// known per-request cost; a non-billable endpoint (tokenize/detokenize) is
+/// free and known to be free.
+pub fn cost_nano_usd_with_request(
+    price: &Price,
+    tokens: Option<Tokens>,
+    billable: bool,
+) -> Option<u64> {
+    if !billable {
+        return Some(0);
+    }
+    let request = u128::from(price.nano_usd_per_request);
+    match tokens {
+        Some(tokens) => {
+            let token_cost = u128::from(cost_nano_usd(price, tokens)?);
+            u64::try_from(token_cost.checked_add(request)?).ok()
+        }
+        None if price.nano_usd_per_request > 0 => Some(price.nano_usd_per_request),
+        None => None,
+    }
+}
+
 /// Everything needed to account one request once it ends. Holds only `Arc`
 /// clones; nothing is allocated until `finalize`.
 pub struct UsageCapture {
@@ -1062,11 +1089,35 @@ impl UsageCapture {
     /// Records tokens/spend metrics and the tpm charge (only for REPORTED
     /// usage) and emits the event. Consumes the capture: exactly once.
     pub fn finalize(self, outcome: RequestOutcome, state: UsageState, tokens: Option<Tokens>) {
-        let tokens = tokens.filter(|_| state == UsageState::Reported);
-        let cost = tokens.and_then(|tokens| {
-            let price = self.model.as_ref()?.price.as_ref()?;
-            cost_nano_usd(price, tokens)
-        });
+        let billable = crate::endpoint::ENDPOINTS
+            .get(self.endpoint)
+            .is_none_or(|endpoint| endpoint.billable);
+        let tokens = if billable {
+            tokens.filter(|_| state == UsageState::Reported)
+        } else {
+            None
+        };
+        // The per-request price is charged only for a completed 2xx answer:
+        // an upstream error, a cancellation or a refusal costs tokens at most.
+        let served = outcome == RequestOutcome::Completed && (200..300).contains(&self.status);
+        let cost = if billable {
+            self.model.as_ref().and_then(|model| {
+                let price = model.price.as_ref()?;
+                if served || price.nano_usd_per_request == 0 {
+                    cost_nano_usd_with_request(price, tokens, true)
+                } else {
+                    let price = Price {
+                        nano_usd_per_request: 0,
+                        ..*price
+                    };
+                    cost_nano_usd_with_request(&price, tokens, true)
+                }
+            })
+        } else {
+            // Non-billable passthrough endpoints are free by construction;
+            // a rejected request has no model and keeps today's unknown cost.
+            self.model.as_ref().map(|_| 0)
+        };
         let metrics = &self.runtime.metrics;
         if outcome != RequestOutcome::Rejected {
             metrics.usage_captured(state);
@@ -1081,11 +1132,11 @@ impl UsageCapture {
                 &self.caller,
                 tokens.prompt.saturating_add(tokens.completion),
             );
-            if let Some(nano_usd) = cost.filter(|&nano_usd| nano_usd > 0) {
-                metrics.spend(team, nano_usd);
-                if let Caller::Key(key) = &self.caller {
-                    crate::budget::charge(&key.budget, nano_usd);
-                }
+        }
+        if let Some(nano_usd) = cost.filter(|&nano_usd| nano_usd > 0) {
+            metrics.spend(team, nano_usd);
+            if let Caller::Key(key) = &self.caller {
+                crate::budget::charge(&key.budget, nano_usd);
             }
         }
         if !self.runtime.usage.enabled() {
@@ -2832,6 +2883,24 @@ data: {"type":"message_stop"}
     }
 
     #[test]
+    fn total_tokens_alone_counts_as_prompt() {
+        // vLLM rerank: `usage` carries only `total_tokens`.
+        assert_eq!(
+            parse_response_usage(br#"{"usage":{"total_tokens":9}}"#),
+            Captured::Reported(Tokens {
+                prompt: 9,
+                completion: 0,
+                audio_ms: 0,
+            })
+        );
+        // With an output field and no input field the usage stays unusable.
+        assert_eq!(
+            parse_response_usage(br#"{"usage":{"completion_tokens":2,"total_tokens":9}}"#),
+            parse_response_usage(br#"{"usage":{"completion_tokens":2}}"#)
+        );
+    }
+
+    #[test]
     fn both_token_naming_conventions_are_accepted() {
         assert_eq!(parse_response_usage(br#"{"usage":{"prompt_tokens":3,"input_tokens":7,"completion_tokens":4,"output_tokens":8}}"#),
             Captured::Reported(Tokens { prompt: 3, completion: 4, audio_ms: 0 }));
@@ -3043,6 +3112,7 @@ data: {"type":"message_delta","usage":{}}
             input_nano_usd_per_mtok: 150_000_000,     // $0.15 / Mtok
             output_nano_usd_per_mtok: 12_000_000_000, // $12 / Mtok
             nano_usd_per_audio_second: 0,
+            nano_usd_per_request: 0,
         };
         let t = |prompt, completion| Tokens {
             prompt,
@@ -3056,6 +3126,7 @@ data: {"type":"message_delta","usage":{}}
             input_nano_usd_per_mtok: 1,
             output_nano_usd_per_mtok: 499_999,
             nano_usd_per_audio_second: 0,
+            nano_usd_per_request: 0,
         };
         assert_eq!(cost_nano_usd(&tiny, t(0, 1)), Some(0));
         assert_eq!(cost_nano_usd(&tiny, t(1, 1)), Some(1));
@@ -3064,6 +3135,7 @@ data: {"type":"message_delta","usage":{}}
             input_nano_usd_per_mtok: u64::MAX,
             output_nano_usd_per_mtok: u64::MAX,
             nano_usd_per_audio_second: 0,
+            nano_usd_per_request: 0,
         };
         assert_eq!(cost_nano_usd(&max, t(u64::MAX, u64::MAX)), None);
         assert_eq!(cost_nano_usd(&max, t(1_000_000, 0)), Some(u64::MAX));

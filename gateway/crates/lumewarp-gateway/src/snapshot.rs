@@ -34,6 +34,7 @@ pub const SUPPORTED_CAPABILITIES: &[&str] = &[
     "model_chat_check",
     "model_types",
     "audio_price",
+    "passthrough",
     "strategy:weighted",
     "strategy:least_in_flight",
     "strategy:lowest_latency",
@@ -331,10 +332,39 @@ pub fn validate(snapshot: &Snapshot, supported_caps: &[&str]) -> Result<(), Appl
         )?;
         crate::targets::check_upstream_auth(u)?;
     }
+    let upstream_kinds: HashMap<&str, pb::UpstreamKind> = snapshot
+        .upstreams
+        .iter()
+        .map(|u| {
+            (
+                u.name.as_str(),
+                pb::UpstreamKind::try_from(u.kind).expect("validated upstream kind"),
+            )
+        })
+        .collect();
     let models = unique(snapshot.models.iter().map(|d| d.name.as_str()), "model")?;
     for d in &snapshot.models {
         let kind = known::<pb::ModelType>(d.r#type, false, "model type")?;
+        let passthrough = kind == pb::ModelType::Passthrough;
         require(kind != pb::ModelType::Llm, "model_types")?;
+        require(passthrough, "passthrough")?;
+        if passthrough && upstream_kinds.get(d.upstream.as_str()) == Some(&pb::UpstreamKind::Openai)
+        {
+            return Err(ApplyError::invalid(format!(
+                "model {:?}: passthrough requires a vllm or openai_compatible upstream",
+                d.name
+            )));
+        }
+        if d.price
+            .as_ref()
+            .is_some_and(|p| p.nano_usd_per_request != 0)
+            && !passthrough
+        {
+            return Err(ApplyError::invalid(format!(
+                "model {:?}: per-request prices are passthrough-only",
+                d.name
+            )));
+        }
         let audio = d
             .price
             .as_ref()
@@ -345,9 +375,14 @@ pub fn validate(snapshot: &Snapshot, supported_caps: &[&str]) -> Result<(), Appl
                 && d.price
                     .as_ref()
                     .is_some_and(|p| p.output_nano_usd_per_mtok != 0))
+            || (passthrough
+                && d.price
+                    .as_ref()
+                    .is_some_and(|p| p.output_nano_usd_per_mtok != 0))
             || (kind != pb::ModelType::Llm
                 && (d.max_output_tokens != 0 || d.reasoning_effort.is_some()))
-            || (kind == pb::ModelType::Transcription && !d.default_body_json.is_empty())
+            || ((kind == pb::ModelType::Transcription || passthrough)
+                && !d.default_body_json.is_empty())
         {
             return Err(ApplyError::invalid(
                 "model settings do not apply to its type",
@@ -1314,6 +1349,8 @@ pub(crate) mod tests {
                 | "upstream_probe"
                 | "budget_guard"
                 | "config_warnings"
+                // Required by a model type, not by a field:
+                | "passthrough"
                 // Covered by `guardrail_ids_are_resolved_and_capabilities_required`:
                 // a guardrail also names its plugin's capability.
                 | "guardrail" => continue,

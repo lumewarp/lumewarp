@@ -45,6 +45,7 @@ SUPPORTED_CAPABILITIES: frozenset[str] = frozenset(
         "reasoning_effort",
         "model_chat_check",
         "model_types",
+        "passthrough",
         "audio_price",
         "router_reasoning_default",
         "guardrail",
@@ -249,6 +250,8 @@ def capabilities_used(snap: pb.Snapshot) -> list[str]:
     for d in snap.models:
         if d.type != pb.MODEL_TYPE_LLM:
             used.add("model_types")
+        if d.type == pb.MODEL_TYPE_PASSTHROUGH:
+            used.add("passthrough")
         if d.price.nano_usd_per_audio_second:
             used.add("audio_price")
         if d.max_output_tokens:
@@ -554,22 +557,37 @@ def validate_snapshot(snap: pb.Snapshot, *, max_bytes: int, max_keys: int) -> No
                 raise SnapshotInvalid(problem)
 
     models = _unique([d.name for d in snap.models], "model")
+    upstream_kinds = {u.name: u.kind for u in snap.upstreams}
     for d in snap.models:
         if d.type not in (
             pb.MODEL_TYPE_LLM,
             pb.MODEL_TYPE_EMBEDDING,
             pb.MODEL_TYPE_TRANSCRIPTION,
             pb.MODEL_TYPE_DECISION,
+            pb.MODEL_TYPE_PASSTHROUGH,
         ):
             raise SnapshotInvalid(f"model {d.name!r}: model type is required")
         if d.type != pb.MODEL_TYPE_LLM and (d.max_output_tokens or d.HasField("reasoning_effort")):
             raise SnapshotInvalid(f"model {d.name!r}: reasoning and output limits require llm")
         if d.type == pb.MODEL_TYPE_TRANSCRIPTION and d.default_body_json:
             raise SnapshotInvalid(f"model {d.name!r}: transcription cannot set default_body")
+        if d.type == pb.MODEL_TYPE_PASSTHROUGH and d.default_body_json:
+            raise SnapshotInvalid(f"model {d.name!r}: passthrough cannot set default_body")
         if d.type != pb.MODEL_TYPE_TRANSCRIPTION and d.price.nano_usd_per_audio_second:
             raise SnapshotInvalid(f"model {d.name!r}: audio price requires transcription")
         if d.type == pb.MODEL_TYPE_EMBEDDING and d.price.output_nano_usd_per_mtok:
             raise SnapshotInvalid(f"model {d.name!r}: embedding cannot set output price")
+        if d.type == pb.MODEL_TYPE_PASSTHROUGH and d.price.output_nano_usd_per_mtok:
+            raise SnapshotInvalid(f"model {d.name!r}: passthrough cannot set output price")
+        if d.type != pb.MODEL_TYPE_PASSTHROUGH and d.price.nano_usd_per_request:
+            raise SnapshotInvalid(f"model {d.name!r}: per-request price requires passthrough")
+        if (
+            d.type == pb.MODEL_TYPE_PASSTHROUGH
+            and upstream_kinds.get(d.upstream) == pb.UPSTREAM_KIND_OPENAI
+        ):
+            raise SnapshotInvalid(
+                f"model {d.name!r}: passthrough requires a vllm or openai_compatible upstream"
+            )
         if d.HasField("chat_check") and (problem := chat_check_problem(d.chat_check)):
             raise SnapshotInvalid(f"model {d.name!r}: {problem}")
         if d.default_body_json and (

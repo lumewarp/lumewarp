@@ -277,6 +277,7 @@ pub enum ModelType {
     Embedding,
     Transcription,
     Decision,
+    Passthrough,
 }
 
 fn default_weight() -> u32 {
@@ -295,6 +296,9 @@ pub struct Price {
     pub output_usd_per_mtok: Option<u64>,
     #[serde(default, deserialize_with = "usd")]
     pub audio_usd_per_second: u64,
+    /// Added to token prices; passthrough models only.
+    #[serde(default, deserialize_with = "usd")]
+    pub request_usd: u64,
 }
 
 /// Another callable name for a model or a router.
@@ -871,6 +875,7 @@ impl Config {
                     ModelType::Llm | ModelType::Decision => input && output,
                     ModelType::Embedding => input && price.output_usd_per_mtok.unwrap_or(0) == 0,
                     ModelType::Transcription => input == output,
+                    ModelType::Passthrough => price.output_usd_per_mtok.unwrap_or(0) == 0,
                 };
                 if !valid {
                     return Err(ConfigError::Invalid(
@@ -878,12 +883,31 @@ impl Config {
                     ));
                 }
             }
+            if model.price.as_ref().is_some_and(|p| p.request_usd != 0)
+                && model.r#type != ModelType::Passthrough
+            {
+                return Err(ConfigError::Invalid(
+                    "per-request prices are passthrough-only".into(),
+                ));
+            }
+            if model.r#type == ModelType::Passthrough
+                && self
+                    .upstreams
+                    .iter()
+                    .find(|u| u.name == model.upstream)
+                    .is_some_and(|u| u.kind == UpstreamKind::Openai)
+            {
+                return Err(ConfigError::Invalid(
+                    "passthrough requires a vllm or openai_compatible upstream".into(),
+                ));
+            }
             let audio = model
                 .price
                 .as_ref()
                 .is_some_and(|p| p.audio_usd_per_second != 0);
             if (audio && model.r#type != ModelType::Transcription)
-                || (model.r#type == ModelType::Embedding
+                || ((model.r#type == ModelType::Embedding
+                    || model.r#type == ModelType::Passthrough)
                     && model
                         .price
                         .as_ref()
@@ -891,7 +915,9 @@ impl Config {
                 || (model.r#type != ModelType::Llm
                     && (model.max_output_tokens.unwrap_or(0) != 0
                         || model.reasoning_effort.is_some()))
-                || (model.r#type == ModelType::Transcription && !model.default_body.is_empty())
+                || ((model.r#type == ModelType::Transcription
+                    || model.r#type == ModelType::Passthrough)
+                    && !model.default_body.is_empty())
             {
                 return Err(ConfigError::Invalid(
                     "model settings do not apply to its type".into(),
@@ -969,11 +995,13 @@ impl Config {
                     ModelType::Embedding => pb::ModelType::Embedding,
                     ModelType::Transcription => pb::ModelType::Transcription,
                     ModelType::Decision => pb::ModelType::Decision,
+                    ModelType::Passthrough => pb::ModelType::Passthrough,
                 } as i32,
                 price: d.price.as_ref().map(|p| pb::Price {
                     input_nano_usd_per_mtok: p.input_usd_per_mtok.unwrap_or(0),
                     output_nano_usd_per_mtok: p.output_usd_per_mtok.unwrap_or(0),
                     nano_usd_per_audio_second: p.audio_usd_per_second,
+                    nano_usd_per_request: p.request_usd,
                 }),
                 max_output_tokens: d.max_output_tokens.unwrap_or(0),
                 default_body_json: params_json(&d.default_body),
@@ -1167,6 +1195,12 @@ impl Config {
                     (
                         "model_types",
                         self.models.iter().any(|d| d.r#type != ModelType::Llm),
+                    ),
+                    (
+                        "passthrough",
+                        self.models
+                            .iter()
+                            .any(|d| d.r#type == ModelType::Passthrough),
                     ),
                     (
                         "audio_price",
@@ -1449,6 +1483,37 @@ routers:
     }
 
     #[test]
+    fn passthrough_type_request_price_and_upstream_kind() {
+        let yaml = r#"
+upstreams:
+  - {name: u, kind: vllm, base_url: 'http://localhost/v1'}
+models:
+  - {type: passthrough, name: m, upstream: u, upstream_model: actual, price: {input_usd_per_mtok: '1', request_usd: '0.5'}}
+"#;
+        let (_, s) = Config::parse(yaml).unwrap();
+        assert_eq!(s.models[0].r#type, pb::ModelType::Passthrough as i32);
+        let price = s.models[0].price.unwrap();
+        assert_eq!(price.input_nano_usd_per_mtok, 1_000_000_000);
+        assert_eq!(price.nano_usd_per_request, 500_000_000);
+        for cap in ["model_types", "passthrough"] {
+            assert!(s.required_capabilities.iter().any(|c| c == cap), "{cap}");
+        }
+
+        for fields in [
+            "type: passthrough, price: {output_usd_per_mtok: '1'}",
+            "type: passthrough, default_body: {a: 1}",
+            "type: llm, price: {request_usd: '1'}",
+        ] {
+            let yaml = format!(
+                "upstreams:\n  - {{name: u, kind: vllm, base_url: 'http://localhost/v1'}}\nmodels: [{{name: m, upstream: u, upstream_model: actual, {fields}}}]"
+            );
+            assert!(Config::parse(&yaml).is_err(), "{fields}");
+        }
+        let openai = yaml.replace("kind: vllm", "kind: openai");
+        assert!(Config::parse(&openai).is_err());
+    }
+
+    #[test]
     fn example_and_bench_configs_convert() {
         let quickstart = include_str!("../../../../docs/guide/quickstart-standalone.md")
             .split_once("```yaml\n")
@@ -1514,6 +1579,7 @@ aliases:
                 input_nano_usd_per_mtok: 150_000_000,
                 output_nano_usd_per_mtok: 12_000_000_000,
                 nano_usd_per_audio_second: 0,
+                nano_usd_per_request: 0,
             })
         );
         assert_eq!(s.models[1].price, None);
@@ -1840,6 +1906,7 @@ models:
                 input_nano_usd_per_mtok: 100_000_000,
                 output_nano_usd_per_mtok: 1_000_000_001,
                 nano_usd_per_audio_second: 0,
+                nano_usd_per_request: 0,
             })
         );
         for bad in ["1e-3", "-1", "true", "[1]"] {

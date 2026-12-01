@@ -6,7 +6,7 @@ plugin](../plugins.md#llm-middleware) plus its settings: an administrator binds
 the same guardrail to an org, a team, a key or a catalog name, and every request
 those bindings reach runs it. Guardrails apply only to `llm` models — the
 chat-completions, completions, responses and messages endpoints. Embedding,
-transcription and decision requests never run one.
+transcription, decision and passthrough requests never run one.
 
 On `POST /v1/messages` the guardrail receives the client's original Anthropic body, not a
 translated chat body: `system` is a top-level string or text blocks, and prompt text is

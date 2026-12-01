@@ -1157,6 +1157,7 @@ class ModelCreate(_ModelSettings):
     price_nano_usd_per_audio_second: int | None = Field(default=None, ge=0)
     name: ModelName
     price_input_nano_usd_per_mtok: int | None = Field(default=None, ge=0)
+    price_nano_usd_per_request: int | None = Field(default=None, ge=0)
     price_output_nano_usd_per_mtok: int | None = Field(default=None, ge=0)
 
     @model_validator(mode="after")
@@ -1169,20 +1170,23 @@ def validate_model_settings(value: Any) -> None:
     """Validate the complete desired state, including merged PATCH values.
 
     Unknown pricing is all NULL. Transcription allows a token pair, audio pricing,
-    both, or neither; embedding allows input alone (or an explicit zero output).
+    both, or neither; embedding and passthrough allow input alone (or an explicit zero
+    output), and passthrough may add a per-request price.
     """
     kind = value.model_type
     pi = value.price_input_nano_usd_per_mtok
     po = value.price_output_nano_usd_per_mtok
-    if kind == "embedding":
+    if kind in ("embedding", "passthrough"):
         if po not in (None, 0) or (pi is None and po is not None):
-            raise ValueError("embedding pricing needs input and output must be null or zero")
+            raise ValueError(f"{kind} pricing needs input and output must be null or zero")
     elif (pi is None) != (po is None):
         raise ValueError("price input and output must both be set or both be null")
     if kind != "transcription" and value.price_nano_usd_per_audio_second is not None:
         raise ValueError("audio price is only allowed on transcription models")
-    if kind == "transcription" and value.default_body is not None:
-        raise ValueError("default_body is not allowed on transcription models")
+    if kind != "passthrough" and value.price_nano_usd_per_request is not None:
+        raise ValueError("per-request price is only allowed on passthrough models")
+    if kind in ("transcription", "passthrough") and value.default_body is not None:
+        raise ValueError(f"default_body is not allowed on {kind} models")
     reasoning = getattr(value, "reasoning", None)
     mode = reasoning.mode if reasoning else getattr(value, "reasoning_mode", "passthrough")
     fragments = reasoning.fragments if reasoning else getattr(value, "reasoning_fragments", None)
@@ -1204,6 +1208,7 @@ class ModelUpdate(_ModelSettings):
     price_nano_usd_per_audio_second: int | None = Field(default=None, ge=0)
     name: ModelName | None = None
     price_input_nano_usd_per_mtok: int | None = Field(default=None, ge=0)
+    price_nano_usd_per_request: int | None = Field(default=None, ge=0)
     price_output_nano_usd_per_mtok: int | None = Field(default=None, ge=0)
     keep_old_name_as_alias: bool = Field(
         default=False,
@@ -1260,6 +1265,7 @@ class ModelOut(ReadModel):
     id: uuid.UUID
     name: str
     price_input_nano_usd_per_mtok: int | None
+    price_nano_usd_per_request: int | None
     price_output_nano_usd_per_mtok: int | None
     max_input_tokens: int | None
     max_output_tokens: int | None
@@ -1286,6 +1292,7 @@ class ModelOut(ReadModel):
             "model_type": data.model_type,
             "price_nano_usd_per_audio_second": data.price_nano_usd_per_audio_second,
             "price_input_nano_usd_per_mtok": data.price_input_nano_usd_per_mtok,
+            "price_nano_usd_per_request": data.price_nano_usd_per_request,
             "price_output_nano_usd_per_mtok": data.price_output_nano_usd_per_mtok,
             "max_input_tokens": data.max_input_tokens,
             "max_output_tokens": data.max_output_tokens,
@@ -2456,8 +2463,10 @@ class ModelTestIn(ApiModel):
 
     @model_validator(mode="after")
     def _type_settings(self) -> ModelTestIn:
-        if self.model_type == ModelType.TRANSCRIPTION and self.default_body is not None:
-            raise ValueError("default_body is not allowed on transcription models")
+        if self.model_type in (ModelType.TRANSCRIPTION, ModelType.PASSTHROUGH) and (
+            self.default_body is not None
+        ):
+            raise ValueError(f"default_body is not allowed on {self.model_type.value} models")
         return self
 
 

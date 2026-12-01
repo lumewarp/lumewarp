@@ -7,9 +7,9 @@ import wave
 from collections import defaultdict
 
 import httpx
-from stack import pg, wait_for
+from stack import ZONE, pg, wait_for
 
-TYPES = ("llm", "embedding", "transcription", "decision")
+TYPES = ("llm", "embedding", "transcription", "decision", "passthrough")
 ENDPOINTS = (
     ("/v1/chat/completions", "chat_completions", "llm"),
     ("/v1/completions", "completions", "llm"),
@@ -76,10 +76,15 @@ def test_model_types_endpoints_usage_and_probes(stack):
             "upstream_model": f"upstream-{kind}",
             "model_type": kind,
             "price_input_nano_usd_per_mtok": 1_000_000_000,
-            "price_output_nano_usd_per_mtok": 0 if kind == "embedding" else 2_000_000_000,
         }
+        if kind == "embedding":
+            body["price_output_nano_usd_per_mtok"] = 0
+        elif kind != "passthrough":
+            body["price_output_nano_usd_per_mtok"] = 2_000_000_000
         if kind == "transcription":
             body["price_nano_usd_per_audio_second"] = 6_000_000
+        if kind == "passthrough":
+            body["price_nano_usd_per_request"] = 3_000_000
         models[kind] = stack.create_model(body)
         router = stack.ok(
             "POST",
@@ -187,6 +192,7 @@ def test_model_types_endpoints_usage_and_probes(stack):
                 "embedding": "/embeddings",
                 "transcription": "/audio/transcriptions",
                 "decision": "/decisions",
+                "passthrough": "/tokenize",
             }[kind]
             assert result["probe"]["url"].endswith(suffix)
 
@@ -289,3 +295,212 @@ def test_model_types_endpoints_usage_and_probes(stack):
                 client.request(method, gw.url("/v1/responses/unchanged-response-id")).status_code
                 == 404
             )
+
+
+def test_passthrough_endpoints_billing_and_guards(stack):
+    """vLLM root endpoints through the model, alias and router, with billing and guards."""
+    seeded = stack.seed()
+    mock_url = f"http://127.0.0.1:{stack.mock_port}/v1"
+    vllm = stack.ok(
+        "POST",
+        "/upstreams",
+        json={"name": "pass-vllm", "kind": "vllm", "base_url": mock_url},
+    )
+    echo_port = stack.start_mock("pass-echo", "--echo")
+    echo_upstream = stack.ok(
+        "POST",
+        "/upstreams",
+        json={
+            "name": "pass-echo",
+            "kind": "vllm",
+            "base_url": f"http://127.0.0.1:{echo_port}/v1",
+        },
+    )
+    openai = stack.ok(
+        "POST",
+        "/upstreams",
+        json={"name": "pass-openai", "kind": "openai", "base_url": mock_url},
+    )
+
+    model = stack.create_model(
+        {
+            "name": "pass-model",
+            "upstream_id": vllm["id"],
+            "upstream_model": "upstream-pass",
+            "model_type": "passthrough",
+            "price_input_nano_usd_per_mtok": 1_000_000_000,
+            "price_nano_usd_per_request": 3_000_000,
+        }
+    )
+    stack.ok(
+        "POST",
+        "/routers",
+        json={"name": "pass-pool", "members": [{"model_id": model["id"]}]},
+    )
+    stack.ok("POST", "/aliases", json={"name": "pass-alias", "target": model["id"]})
+    stack.create_model(
+        {
+            "name": "pass-echo-model",
+            "upstream_id": echo_upstream["id"],
+            "upstream_model": "echo-upstream-pass",
+            "model_type": "passthrough",
+        }
+    )
+
+    # The deployment write path refuses an openai upstream before anything is served.
+    unrestricted = stack.ok(
+        "POST", "/models", json={"name": "pass-openai-model", "model_type": "passthrough"}
+    )
+    rejected = stack.api(
+        "PUT",
+        f"/models/{unrestricted['id']}/deployments/{ZONE}",
+        json={"upstream_id": openai["id"], "upstream_model": "unchanged"},
+    )
+    assert rejected.status_code == 400, rejected.text
+    assert rejected.json()["error"]["code"] == "upstream_kind_incompatible"
+
+    gw = stack.start_gateway()
+    headers = {"authorization": f"Bearer {seeded.a.secret}"}
+    with httpx.Client(headers=headers, timeout=15) as client:
+        def listed():
+            response = client.get(gw.url("/v1/models"))
+            if response.status_code != 200:
+                return False
+            entries = {m["id"]: m["type"] for m in response.json()["data"]}
+            return all(
+                entries.get(name) == "passthrough"
+                for name in ("pass-model", "pass-pool", "pass-alias", "pass-echo-model")
+            )
+
+        wait_for(listed, 15, "passthrough names in /v1/models")
+
+        def rerank(name: str):
+            response = client.post(
+                gw.url("/vllm/rerank"),
+                json={
+                    "model": name,
+                    "query": "keep this query",
+                    "documents": ["first", "second"],
+                    "unknown_field": {"nested": [1, 2]},
+                },
+            )
+            assert response.status_code == 200, response.text
+            return response
+
+        direct = rerank("pass-model")
+        via_alias = rerank("pass-alias")
+        via_router = rerank("pass-pool")
+        assert [r.json()["model"] for r in (direct, via_alias, via_router)] == [
+            "pass-model",
+            "pass-alias",
+            "pass-pool",
+        ]
+        for response in (direct, via_alias, via_router):
+            assert response.json()["usage"]["prompt_tokens"] == 8
+
+        # The echo mock reports the path and body the upstream actually received.
+        echoed = rerank("pass-echo-model").json()
+        assert echoed["path"] == "/rerank"
+        assert echoed["body"] == {
+            "model": "echo-upstream-pass",
+            "query": "keep this query",
+            "documents": ["first", "second"],
+            "unknown_field": {"nested": [1, 2]},
+        }
+        scored = client.post(
+            gw.url("/vllm/v1/score"),
+            json={
+                "model": "pass-echo-model",
+                "text_1": ["left"],
+                "text_2": ["right"],
+                "unknown_field": True,
+            },
+        )
+        assert scored.status_code == 200, scored.text
+        assert scored.json()["path"] == "/v1/score"
+        assert scored.json()["body"]["model"] == "echo-upstream-pass"
+
+        tokenized = client.post(
+            gw.url("/vllm/tokenize"), json={"model": "pass-model", "prompt": "ping"}
+        )
+        assert tokenized.status_code == 200, tokenized.text
+        assert tokenized.json()["count"] == 1
+
+        # Management paths under /vllm are not in the endpoint table: 404 before auth.
+        anonymous = httpx.post(
+            gw.url("/vllm/load_lora_adapter"), json={"model": "pass-model"}, timeout=15
+        )
+        assert anonymous.status_code == 404, anonymous.text
+
+        wrong = client.post(
+            gw.url("/v1/chat/completions"),
+            json={"model": "pass-model", "messages": [{"role": "user", "content": "hi"}]},
+        )
+        assert wrong.status_code == 400, wrong.text
+        assert wrong.json()["error"]["code"] == "model_type_mismatch"
+
+        # Test now probes /tokenize at the root (the upstream base_url ends in /v1).
+        tested = stack.ok(
+            "POST",
+            "/models/test",
+            json={
+                "upstream_id": vllm["id"],
+                "upstream_model": "upstream-pass",
+                "model_type": "passthrough",
+            },
+        )
+        assert tested["probe"]["ok"] and tested["probe"]["status"] == 200, tested
+        assert tested["probe"]["url"].endswith("/tokenize")
+
+        expected = {
+            uuid.UUID(response.headers["x-lumewarp-request-id"])
+            for response in (direct, via_alias, via_router, tokenized)
+        }
+        expected_ids = {
+            uuid.UUID(response.headers["x-lumewarp-request-id"])
+            for response in (direct, via_alias, via_router)
+        }
+
+        def ingested():
+            rows = {row["request_id"]: row for row in stack.usage_rows()}
+            return rows if expected <= rows.keys() else None
+
+        rows = wait_for(ingested, 20, "passthrough usage events")
+        for request_id in expected_ids:
+            row = rows[request_id]
+            assert row["endpoint"] == "vllm_rerank"
+            assert row["prompt_tokens"] == 8
+            assert row["cost_known"] is True
+            # 8 prompt tokens x 1_000_000_000 nano-USD/Mtok + 3_000_000 per request.
+            assert row["cost_nano_usd"] == 3_008_000
+        tokenize_row = rows[uuid.UUID(tokenized.headers["x-lumewarp-request-id"])]
+        assert tokenize_row["endpoint"] == "vllm_tokenize"
+        assert tokenize_row["cost_known"] is True
+        assert tokenize_row["cost_nano_usd"] == 0
+
+        def rolled_up():
+            items = stack.ok(
+                "GET",
+                "/usage",
+                params={
+                    "team_id": seeded.team_id,
+                    "model_type": "passthrough",
+                    "group_by": "endpoint",
+                },
+            )["items"]
+            by_endpoint = {item["endpoint"]: item for item in items}
+            complete = (
+                by_endpoint.get("vllm_rerank", {}).get("requests") == 4
+                and by_endpoint.get("vllm_v1_score", {}).get("requests") == 1
+                and by_endpoint.get("vllm_tokenize", {}).get("requests") == 1
+            )
+            return items if complete else None
+
+        items = {item["endpoint"]: item for item in wait_for(rolled_up, 20, "passthrough rollup")}
+        # The model_type=passthrough filter above proves the endpoint mapping.
+        rerank = items["vllm_rerank"]
+        assert rerank["requests"] == 4  # model, alias, router, echo
+        assert rerank["cost_nano_usd"] == 3 * 3_008_000
+        assert items["vllm_v1_score"]["requests"] == 1
+        assert items["vllm_tokenize"]["requests"] == 1
+        assert items["vllm_tokenize"]["cost_nano_usd"] == 0

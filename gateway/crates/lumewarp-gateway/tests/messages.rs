@@ -55,6 +55,7 @@ const PRICE: Price = Price {
     input_nano_usd_per_mtok: 1_000_000_000,
     output_nano_usd_per_mtok: 2_000_000_000,
     nano_usd_per_audio_second: 0,
+    nano_usd_per_request: 0,
 };
 
 const ANTHROPIC_JSON: &[u8] = br#"{"type":"message","id":"msg_1","role":"assistant","model":"actual-native","content":[{"type":"text","text":"hi"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":10,"cache_read_input_tokens":4,"cache_creation_input_tokens":1,"output_tokens":7}}"#;

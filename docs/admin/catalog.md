@@ -119,11 +119,22 @@ name.
 
 ## Model types
 
-`POST /models` requires `model_type`: `llm`, `embedding`,
-`transcription` or `decision`. Models, aliases, routers and catalog entries expose
+`POST /models` requires `model_type`: `llm`, `embedding`, `transcription`, `decision`
+or `passthrough`. Models, aliases, routers and catalog entries expose
 `model_type`; aliases derive it from their target, routers from their members (null
 when empty). Every router member, split member and fallback must share one type.
 Changing a referenced model's type returns 409 `model_type_in_use`.
+
+A `passthrough` model is served by `POST /vllm/rerank`, `/vllm/v1/rerank`,
+`/vllm/v2/rerank`, `/vllm/score`, `/vllm/v1/score`, `/vllm/pooling`,
+`/vllm/classify`, `/vllm/tokenize` and `/vllm/detokenize`. Each forwards to the same
+path at the upstream server root (the base URL without one trailing `/v1`). Only a
+`vllm` or `openai_compatible` upstream can serve it: the API answers 400
+`upstream_kind_incompatible` for `openai`, and the compiler, gateway and standalone YAML
+reject it as invalid config. Passthrough forwards the request body unchanged except
+`model`; the response's top-level `model`, when present, is rewritten to the called name.
+`default_body`, `max_output_tokens` and reasoning settings are refused, and guardrails do
+not run. The Playground does not list it.
 
 ## Router reasoning default
 
@@ -168,22 +179,26 @@ answer 409 even while another replica holds a capable gateway. `GET
 saved upstream Test now with no model to check `/models` through a gateway instead.
 
 Periodic `chat_check` and Test now probe each type's endpoint: LLM sends a chat
-completion, embedding `input: "ping"`, decision a predicate question, and transcription a
-generated silent WAV multipart upload. JSON probes apply `default_body`.
+completion, embedding `input: "ping"`, decision a predicate question, transcription a
+generated silent WAV multipart upload, and passthrough `POST <root>/tokenize` with
+`{"model": ..., "prompt": "ping"}`. JSON probes apply `default_body` where the type
+allows it.
 
 ## Prices
 
 Prices use integer nano-USD: `price_input_nano_usd_per_mtok`,
-`price_output_nano_usd_per_mtok` and `price_nano_usd_per_audio_second`. All null means
-unknown; only an explicitly all-zero Price is free. For a non-all-zero Price,
-usage in a unit whose corresponding rates are all zero has unknown cost: both
-input/output rates zero for tokens, or the audio rate zero for duration.
-Transcription token rates of 0/0 alongside a nonzero audio rate therefore do not
-make token usage free. LLM and decision require both token prices or
-neither; embedding accepts input only, optionally with zero output. Transcription
-accepts a complete token pair, an audio price, both, or neither (unknown); a partial
-token pair is never allowed. Audio pricing is transcription-only; reasoning and
-`max_output_tokens` are LLM-only, and transcription cannot set `default_body`.
+`price_output_nano_usd_per_mtok`, `price_nano_usd_per_audio_second` and
+`price_nano_usd_per_request`. All null means unknown; only an explicitly all-zero Price is
+free. For a non-all-zero Price, usage in a unit whose corresponding rates are all zero has
+unknown cost: both input/output rates zero for tokens, or the audio rate zero for duration.
+Transcription token rates of 0/0 alongside a nonzero audio rate therefore do not make token
+usage free. LLM and decision require both token prices or neither; embedding and
+passthrough accept input only, optionally with zero output. Transcription accepts a
+complete token pair, an audio price, both, or neither (unknown); a partial token pair is
+never allowed. Passthrough adds `price_nano_usd_per_request` to the token cost; it is
+charged only for a completed 2xx response, and `tokenize`/`detokenize` are free (cost 0,
+known). Audio pricing is transcription-only; reasoning and `max_output_tokens` are
+LLM-only; transcription and passthrough cannot set `default_body`.
 
 Usage stores `audio_ms` and supports `endpoint` and historical, endpoint-derived
 `model_type` dimensions and filters (`messages` is the `/v1/messages` endpoint, type

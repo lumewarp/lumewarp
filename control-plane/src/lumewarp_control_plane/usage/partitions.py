@@ -117,6 +117,15 @@ ENDPOINT_MODEL_TYPES: dict[str, str] = {
     "audio_translations": "transcription",
     "decisions": "decision",
     "systemone": "decision",
+    "vllm_rerank": "passthrough",
+    "vllm_v1_rerank": "passthrough",
+    "vllm_v2_rerank": "passthrough",
+    "vllm_score": "passthrough",
+    "vllm_v1_score": "passthrough",
+    "vllm_pooling": "passthrough",
+    "vllm_classify": "passthrough",
+    "vllm_tokenize": "passthrough",
+    "vllm_detokenize": "passthrough",
 }
 
 _PARTITION_RE = re.compile(rf"^{PARTITION_PREFIX}(\d{{8}})$")

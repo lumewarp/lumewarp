@@ -27,6 +27,7 @@ class ModelType(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     MODEL_TYPE_EMBEDDING: _ClassVar[ModelType]
     MODEL_TYPE_TRANSCRIPTION: _ClassVar[ModelType]
     MODEL_TYPE_DECISION: _ClassVar[ModelType]
+    MODEL_TYPE_PASSTHROUGH: _ClassVar[ModelType]
 
 class ReasoningEffortMode(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     __slots__ = ()
@@ -93,6 +94,7 @@ MODEL_TYPE_LLM: ModelType
 MODEL_TYPE_EMBEDDING: ModelType
 MODEL_TYPE_TRANSCRIPTION: ModelType
 MODEL_TYPE_DECISION: ModelType
+MODEL_TYPE_PASSTHROUGH: ModelType
 REASONING_EFFORT_MODE_UNSPECIFIED: ReasoningEffortMode
 REASONING_EFFORT_MODE_PASSTHROUGH: ReasoningEffortMode
 REASONING_EFFORT_MODE_STRIP: ReasoningEffortMode
@@ -258,14 +260,16 @@ class ReasoningEffort(_message.Message):
     def __init__(self, mode: _Optional[_Union[ReasoningEffortMode, str]] = ..., fragments_json: _Optional[_Mapping[str, str]] = ..., default_level: _Optional[str] = ...) -> None: ...
 
 class Price(_message.Message):
-    __slots__ = ("input_nano_usd_per_mtok", "output_nano_usd_per_mtok", "nano_usd_per_audio_second")
+    __slots__ = ("input_nano_usd_per_mtok", "output_nano_usd_per_mtok", "nano_usd_per_audio_second", "nano_usd_per_request")
     INPUT_NANO_USD_PER_MTOK_FIELD_NUMBER: _ClassVar[int]
     OUTPUT_NANO_USD_PER_MTOK_FIELD_NUMBER: _ClassVar[int]
     NANO_USD_PER_AUDIO_SECOND_FIELD_NUMBER: _ClassVar[int]
+    NANO_USD_PER_REQUEST_FIELD_NUMBER: _ClassVar[int]
     input_nano_usd_per_mtok: int
     output_nano_usd_per_mtok: int
     nano_usd_per_audio_second: int
-    def __init__(self, input_nano_usd_per_mtok: _Optional[int] = ..., output_nano_usd_per_mtok: _Optional[int] = ..., nano_usd_per_audio_second: _Optional[int] = ...) -> None: ...
+    nano_usd_per_request: int
+    def __init__(self, input_nano_usd_per_mtok: _Optional[int] = ..., output_nano_usd_per_mtok: _Optional[int] = ..., nano_usd_per_audio_second: _Optional[int] = ..., nano_usd_per_request: _Optional[int] = ...) -> None: ...
 
 class Alias(_message.Message):
     __slots__ = ("name", "target", "guardrail_ids")

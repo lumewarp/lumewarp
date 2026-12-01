@@ -19,7 +19,8 @@ A gateway can also run alone, from one YAML file, with no control plane and no d
 ## What it does
 
 - **OpenAI-compatible proxying** for chat completions, completions, responses, embeddings,
-  audio transcription and decision endpoints. Unknown request fields pass through
+  audio transcription and decision endpoints, plus vLLM's root rerank, score, pooling,
+  classify, tokenize and detokenize endpoints for `passthrough` names. Unknown request fields pass through
   untouched, so vLLM extensions such as guided decoding keep working.
 - **Names instead of upstreams.** Clients call a model, an alias or a router. A router adds
   a strategy (weighted, least in flight, lowest latency, vLLM load, or your own plugin),

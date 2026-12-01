@@ -20,8 +20,8 @@ use http_body_util::Full;
 use hyper::Request;
 use lumewarp_proto::config::v1::{
     config_update::Update, gateway_message::Msg, Alias, ApiKey, ConfigUpdate, Delta,
-    EffectivePolicy, KeyStatus, Model, NackCode, PluginKind, Router, RouterMember, Snapshot,
-    Upstream, UpstreamKind,
+    EffectivePolicy, KeyStatus, Model, ModelType, NackCode, PluginKind, Router, RouterMember,
+    Snapshot, Upstream, UpstreamKind,
 };
 use prost::Message;
 use sha2::{Digest, Sha256};
@@ -448,6 +448,41 @@ async fn mixed_model_types_nack_without_replacing_the_active_snapshot() {
     assert_eq!(nack.code(), NackCode::InvalidConfig);
     assert_eq!(nack.have_version, 1);
     assert!(nack.reason.contains("one model type"), "{}", nack.reason);
+    assert_eq!(on_disk_version(&env.state), Some(1));
+    assert_eq!(gw.models("secret-1").await, 200);
+}
+
+#[tokio::test]
+async fn passthrough_needs_its_capability_and_a_non_openai_upstream() {
+    let env = env();
+    let mut cp = FakeCp::start().await;
+    let gw = Gw::spawn(&cp.url(), &env.state, &env.work, "gw-pass");
+    let mut conn = cp.accept().await;
+    hello(&mut conn).await;
+    conn.send(full(snapshot(1, &[("k1", "secret-1")])));
+    ack(&mut conn, 1, &env.state).await;
+
+    let mut missing_cap = snapshot(2, &[]);
+    missing_cap.models[0].r#type = ModelType::Passthrough as i32;
+    missing_cap.required_capabilities.push("model_types".into());
+    conn.send(full(missing_cap));
+    let nack = recv_nack(&mut conn).await;
+    assert_eq!(nack.code(), NackCode::InvalidConfig);
+    assert!(nack.reason.contains("passthrough"), "{}", nack.reason);
+    assert_eq!(nack.have_version, 1);
+
+    let mut openai = snapshot(3, &[]);
+    openai.models[0].r#type = ModelType::Passthrough as i32;
+    openai.upstreams[0].kind = UpstreamKind::Openai as i32;
+    openai
+        .required_capabilities
+        .extend(["model_types".into(), "passthrough".into()]);
+    conn.send(full(openai));
+    let nack = recv_nack(&mut conn).await;
+    assert_eq!(nack.code(), NackCode::InvalidConfig);
+    assert!(nack.reason.contains("passthrough"), "{}", nack.reason);
+    assert_eq!(nack.have_version, 1);
+
     assert_eq!(on_disk_version(&env.state), Some(1));
     assert_eq!(gw.models("secret-1").await, 200);
 }

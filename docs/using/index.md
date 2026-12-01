@@ -37,7 +37,7 @@ curl -sS https://gateway.example.com/v1/models -H "Authorization: Bearer lw-..."
 ```
 
 The list contains exactly the names your key may call in its gateway's zone, each with its `type` (`llm`,
-`embedding`, `transcription` or `decision`). The Admin UI shows the same list on **My keys**,
+`embedding`, `transcription`, `decision` or `passthrough`). The Admin UI shows the same list on **My keys**,
 with your limits and remaining budget.
 
 ## Key states

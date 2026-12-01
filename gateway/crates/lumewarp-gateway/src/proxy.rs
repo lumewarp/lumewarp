@@ -1155,8 +1155,11 @@ pub async fn forward(
             };
             // A translated body is a chat body from here on: the router's reasoning
             // default and the member's transform run exactly as on
-            // /v1/chat/completions. A passthrough Anthropic body is left alone.
-            let prepared = if messages_mode == Some(MessagesMode::Passthrough) {
+            // /v1/chat/completions. A passthrough Anthropic body is left alone,
+            // and a passthrough model never gets default_body/reasoning.
+            let prepared = if messages_mode == Some(MessagesMode::Passthrough)
+                || model.model_type == ModelType::Passthrough
+            {
                 prepared
             } else {
                 let transform_endpoint = if messages_mode.is_some() {

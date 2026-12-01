@@ -17,13 +17,26 @@ This page explains how the endpoints behave.
 | `POST /v1/audio/translations` | `transcription` |
 | `POST /v1/decisions` | `decision` |
 | `POST /v1/systemone` | `decision` |
+| `POST /vllm/rerank` | `passthrough` |
+| `POST /vllm/v1/rerank` | `passthrough` |
+| `POST /vllm/v2/rerank` | `passthrough` |
+| `POST /vllm/score` | `passthrough` |
+| `POST /vllm/v1/score` | `passthrough` |
+| `POST /vllm/pooling` | `passthrough` |
+| `POST /vllm/classify` | `passthrough` |
+| `POST /vllm/tokenize` | `passthrough` |
+| `POST /vllm/detokenize` | `passthrough` |
 | `GET /v1/models` | The names your key may call |
+
+A `passthrough` name is served only by the `/vllm/*` endpoints; see [vLLM root
+endpoints](#vllm-root-endpoints).
 
 Calling a name on an endpoint of another type answers 400 `model_type_mismatch`.
 
-The sections below describe the OpenAI-compatible endpoints. `/v1/messages` speaks the
-Anthropic Messages API and has its own contract, under [Anthropic
-Messages](#anthropic-messages).
+The sections below describe the common request and response behaviour. `/v1/messages`
+speaks the Anthropic Messages API and has its own contract, under [Anthropic
+Messages](#anthropic-messages); the `/vllm/*` endpoints have their own
+[contract](#vllm-root-endpoints).
 
 ## What the gateway changes, and what it leaves alone
 
@@ -47,9 +60,34 @@ To meter streamed requests the gateway may ask the upstream to include usage in 
 If you did not ask for it yourself (`stream_options.include_usage`), the extra usage event
 is removed before it reaches you, so the stream looks exactly as you requested it.
 
+## vLLM root endpoints
+
+`/vllm/rerank`, `/vllm/v1/rerank`, `/vllm/v2/rerank`, `/vllm/score`, `/vllm/v1/score`,
+`/vllm/pooling`, `/vllm/classify`, `/vllm/tokenize` and `/vllm/detokenize` serve names
+of type `passthrough`. Each forwards to the same path at the upstream's server root: the
+deployment's base URL with one trailing `/v1` removed, followed by the path. A base URL
+`http://vllm:8000/v1` therefore maps `/vllm/rerank` to `http://vllm:8000/rerank`,
+`/vllm/v1/score` to `http://vllm:8000/v1/score`, and `/vllm/tokenize` to
+`http://vllm:8000/tokenize`.
+
+The gateway replaces only the top-level `model` with the deployment's `upstream_model`
+and forwards every other byte unchanged. It does not inject `stream_options`, apply
+default-body, output-limit or reasoning settings, or run guardrails. The response's
+top-level `model`, when present, is the name you called. Unknown paths under `/vllm/`
+(for example `load_lora_adapter` or `sleep`) answer 404 before authentication and are
+not proxied.
+
+Grants, rpm/tpm limits, budgets, retries, fallbacks and request logging apply as on the
+other endpoints. `tokenize` and `detokenize` are free; the other seven can carry a
+per-request price plus an input-token price, with the per-request part charged only for a
+completed 2xx response. Input tokens are read from the response's `usage`; a `usage`
+that has only `total_tokens` (as vLLM's rerank reports it) counts all of them as input.
+The Playground does not list these names.
+
 ## Settings an administrator may have put on a name
 
-These are configured per model and explain behavior that differs between names:
+These are configured per model and explain behavior that differs between names; none of
+them apply to `passthrough` names:
 
 - **Default body.** Fields merged under your request; your own fields win.
 - **Output limit.** A request asking for more output tokens than the model allows is
@@ -69,7 +107,7 @@ These are configured per model and explain behavior that differs between names:
 - If a router is sticky by header, send the header your administrator named to stay on the
   same traffic split.
 
-## Exact passthrough rules
+## Exact forwarding rules
 
 For operators and client authors who need the precise contract:
 

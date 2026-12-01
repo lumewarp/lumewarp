@@ -67,6 +67,7 @@ interface Values {
   price_in: number | null;
   price_out: number | null;
   price_audio: number | null;
+  price_request: number | null;
   default_body: string;
   reasoning_on: boolean;
   reasoning_mode: Mode;
@@ -91,6 +92,7 @@ const blank: Values = {
   price_in: null,
   price_out: null,
   price_audio: null,
+  price_request: null,
   default_body: "",
   reasoning_on: false,
   reasoning_mode: "mapped",
@@ -117,6 +119,7 @@ const fromModel = (m: Model, zone: string): Values => {
   price_in: nanoToUsd(m.price_input_nano_usd_per_mtok),
   price_out: nanoToUsd(m.price_output_nano_usd_per_mtok),
   price_audio: nanoToUsd(m.price_nano_usd_per_audio_second),
+  price_request: nanoToUsd(m.price_nano_usd_per_request),
   default_body: m.default_body ? JSON.stringify(m.default_body, null, 2) : "",
   // Pass through without a default level changes nothing, which is the same as no handling.
   reasoning_on: !(m.reasoning.mode === "passthrough" && !m.reasoning.default_level),
@@ -171,12 +174,13 @@ function reasoning(v: Values) {
 }
 
 /** Prices are entered as USD per 1M tokens and stored as integer nano-USD per 1M tokens. */
-/** What each type shows: token prices, an audio price, reasoning and output length, and a default body. */
-const SHOWS: Record<ModelType, { out: boolean; audio: boolean; llm: boolean; body: boolean }> = {
-  llm: { out: true, audio: false, llm: true, body: true },
-  decision: { out: true, audio: false, llm: false, body: true },
-  embedding: { out: false, audio: false, llm: false, body: true },
-  transcription: { out: true, audio: true, llm: false, body: false },
+/** What each type shows: token prices, an audio price, a per-request price, reasoning and output length, and a default body. */
+const SHOWS: Record<ModelType, { out: boolean; audio: boolean; request: boolean; llm: boolean; body: boolean }> = {
+  llm: { out: true, audio: false, request: false, llm: true, body: true },
+  decision: { out: true, audio: false, request: false, llm: false, body: true },
+  embedding: { out: false, audio: false, request: false, llm: false, body: true },
+  transcription: { out: true, audio: true, request: false, llm: false, body: false },
+  passthrough: { out: false, audio: false, request: true, llm: false, body: false },
 };
 
 /** A chosen type that is not llm hides reasoning, so its fields are not validated. */
@@ -192,6 +196,7 @@ const body = (v: Values) => {
   price_input_nano_usd_per_mtok: usdToNano(v.price_in),
   price_output_nano_usd_per_mtok: shows.out ? usdToNano(v.price_out) : null,
   price_nano_usd_per_audio_second: shows.audio ? usdToNano(v.price_audio) : null,
+  price_nano_usd_per_request: shows.request ? usdToNano(v.price_request) : null,
   max_input_tokens: v.max_input_tokens,
   max_output_tokens: shows.llm ? v.max_output_tokens : null,
   default_body: shows.body ? parseObject(v.default_body) : null,
@@ -216,6 +221,7 @@ const ALIAS = {
   price_input_nano_usd_per_mtok: "price_in",
   price_output_nano_usd_per_mtok: "price_out",
   price_nano_usd_per_audio_second: "price_audio",
+  price_nano_usd_per_request: "price_request",
   model_type: "model_type",
   reasoning: "reasoning_mode",
   mode: "reasoning_mode",
@@ -284,11 +290,15 @@ function ModelForm({ existing, zone, zoneLabel }: { existing?: Model; zone: stri
   const test = useChatTest(v, existing?.id, pluginMode, saveFirst, upstreams.isPending, zone, !!savedDeployment);
   const renamed = !!existing && v.name.trim() !== existing.name;
   // The definition is saved first, then this zone's deployment is put or removed.
+  // An upstream kind refused for the type is shown on the type when saving the definition, on the upstream when deploying.
+  const onField = (field: keyof Values) => (e: unknown) => {
+    throw e instanceof ApiError && e.code === "upstream_kind_incompatible" ? new ApiError(e.status, e.message, e.code, field) : e;
+  };
   const save = useMut(async (x: Values) => {
     const model = existing
-      ? await api.updateModel(existing.id, { ...body(x), keep_old_name_as_alias: renamed && x.keep_old_name_as_alias })
+      ? await api.updateModel(existing.id, { ...body(x), keep_old_name_as_alias: renamed && x.keep_old_name_as_alias }).catch(onField("model_type"))
       : await api.createModel(body(x));
-    if (x.deploy && (!existing || deploymentChanged(x, initial))) await api.putModelDeployment(model.id, zone, deploymentBody(x));
+    if (x.deploy && (!existing || deploymentChanged(x, initial))) await api.putModelDeployment(model.id, zone, deploymentBody(x)).catch(onField("upstream_id"));
     else if (!x.deploy && savedDeployment) await api.deleteModelDeployment(model.id, zone);
     return model;
   }, existing ? "Model saved" : "Model created");
@@ -427,6 +437,7 @@ function ModelForm({ existing, zone, zoneLabel }: { existing?: Model; zone: stri
           <NumberField label="Input price (USD / 1M tokens)" value={v.price_in} onChange={(x) => form.set("price_in", x)} error={form.errors.price_in} step="any" placeholder="0" />
           {shows?.out && <NumberField label="Output price (USD / 1M tokens)" value={v.price_out} onChange={(x) => form.set("price_out", x)} error={form.errors.price_out} step="any" placeholder="0" />}
           {shows?.audio && <NumberField label="Audio price (USD / second)" value={v.price_audio} onChange={(x) => form.set("price_audio", x)} error={form.errors.price_audio} step="any" placeholder="0" />}
+          {shows?.request && <NumberField label="Price per request (USD)" value={v.price_request} onChange={(x) => form.set("price_request", x)} error={form.errors.price_request} step="any" placeholder="0" hint="Added to the input token price for each successful request; tokenize and detokenize calls are free." />}
         </div>
       </Section>
 
