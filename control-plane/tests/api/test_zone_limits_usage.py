@@ -43,7 +43,11 @@ from tests.factories import (
     make_user,
 )
 
-TS = datetime.now(UTC) - timedelta(hours=1)
+# An hour ago, but never before the current UTC month: budgets count only this month's spend.
+TS = max(
+    datetime.now(UTC) - timedelta(hours=1),
+    datetime.now(UTC).replace(day=1, hour=0, minute=0, second=0, microsecond=0),
+)
 WINDOW = {
     "from": (datetime.now(UTC) - timedelta(days=1)).isoformat(),
     "to": (datetime.now(UTC) + timedelta(hours=1)).isoformat(),

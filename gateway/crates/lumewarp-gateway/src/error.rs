@@ -23,6 +23,8 @@ pub enum Source {
     None,
     Client,
     Policy,
+    /// A guardrail decided or failed to decide the request (`guardrail.rs`).
+    Guardrail,
     Upstream,
     Gateway,
 }
@@ -33,6 +35,7 @@ impl Source {
             Source::None => "none",
             Source::Client => "client",
             Source::Policy => "policy",
+            Source::Guardrail => "guardrail",
             Source::Upstream => "upstream",
             Source::Gateway => "gateway",
         }
@@ -63,6 +66,7 @@ pub struct Code {
 pub const CODES: &[Code] = &[
     code(400, "invalid_request", Scope::Llm, "The body is not a JSON object (or valid multipart form) with exactly one string `model`, `stream` is not a boolean or null, or the body could not be read."),
     code(400, "model_type_mismatch", Scope::Llm, "The called name is of another model type than the endpoint serves."),
+    guardrail(400, "content_policy_violation", Scope::Llm, "A guardrail denied the request (enforce mode); `message` is the guardrail's own text."),
     code(401, "invalid_api_key", Scope::Any, "The key is missing, sent more than once, unknown, revoked, suspended or expired."),
     code(403, "model_not_allowed", Scope::Llm, "The key is not granted the called name."),
     code(404, "model_not_found", Scope::Llm, "No model, alias or router has the called name."),
@@ -80,6 +84,7 @@ pub const CODES: &[Code] = &[
     code(503, "not_ready", Scope::Any, "The gateway has no config snapshot yet."),
     code(503, "upstream_unavailable", Scope::Llm, "The model's circuit breaker is open and its recovery trial is already in progress."),
     gateway(503, "upstream_credential_missing", Scope::Any, "Every upstream that could serve the request lacks its credential on this gateway (an unset `api_key_ref` environment variable, a sealed key that does not open, an unresolved MCP or A2A `secret_ref`); the config version was accepted with a warning. Also answered for an MCP server or A2A agent in that state."),
+    guardrail(503, "guardrail_unavailable", Scope::Llm, "A guardrail failed (timeout, trap, open breaker, oversized body or rewrite) and its policy is fail_closed, or it asked for a rewrite that changes `model` or `stream`."),
     code(503, "mcp_not_configured", Scope::Mcp, "`LUMEWARP_GATEWAY_ID_KEY` is not set on this gateway."),
     code(503, "a2a_not_configured", Scope::A2a, "`LUMEWARP_GATEWAY_ID_KEY` or `LUMEWARP_GATEWAY_PUBLIC_URL` is not set on this gateway."),
     code(504, "upstream_timeout", Scope::Llm, "The upstream's response headers did not arrive within its `timeout_ms`, or the router's `total_timeout_ms` ran out."),
@@ -130,6 +135,17 @@ const fn upstream(status: u16, code: &'static str, scope: Scope, meaning: &'stat
 const fn gateway(status: u16, code: &'static str, scope: Scope, meaning: &'static str) -> Code {
     Code {
         source: Source::Gateway,
+        status,
+        code,
+        scope,
+        meaning,
+    }
+}
+
+/// A code that is always the gateway's own guardrails, whatever its status says.
+const fn guardrail(status: u16, code: &'static str, scope: Scope, meaning: &'static str) -> Code {
+    Code {
+        source: Source::Guardrail,
         status,
         code,
         scope,
@@ -280,6 +296,8 @@ mod tests {
         assert_eq!(source("request_timeout"), Source::Client);
         assert_eq!(source("model_not_allowed"), Source::Policy);
         assert_eq!(source("rate_limit_exceeded"), Source::Policy);
+        assert_eq!(source("content_policy_violation"), Source::Guardrail);
+        assert_eq!(source("guardrail_unavailable"), Source::Guardrail);
         assert_eq!(source("insufficient_quota"), Source::Policy);
         assert_eq!(source("upstream_unavailable"), Source::Upstream);
         assert_eq!(source("upstream_auth_failed"), Source::Upstream);

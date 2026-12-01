@@ -274,7 +274,7 @@ stored key is entered again.
 
 ## Gateway plugins (WASM)
 
-The gateway loads WASM components from three directories at startup and never reads them
+The gateway loads WASM components from four directories at startup and never reads them
 again. They are not in the gateway image: a plugin is one `.wasm` file in its kind's
 directory, so installing or replacing one is a file write plus a pod restart. The chart
 mounts the volume you give it at `/etc/lumewarp/plugins` and gives each kind a fixed
@@ -285,6 +285,7 @@ subdirectory:
 | `router` | `LUMEWARP_ROUTER_PLUGIN_DIR` | `strategy:<name>` |
 | `auth` | `LUMEWARP_AUTH_PLUGIN_DIR` | `auth:<name>` |
 | `a2a-middleware` | `LUMEWARP_A2A_MIDDLEWARE_DIR` | `a2a_middleware:<name>` |
+| `llm-middleware` | `LUMEWARP_LLM_MIDDLEWARE_DIR` | `llm_middleware:<name>`, `guardrail` |
 
 Build the example components with `bash gateway/plugins/build.sh` (see
 [`docs/plugins.md`](../plugins.md) for the manifest, the sandbox and the
@@ -295,13 +296,13 @@ gateway:
   plugins:
     volume:
       persistentVolumeClaim:
-        claimName: gateway-plugins   # holds router/, auth/ and a2a-middleware/
+        claimName: gateway-plugins   # holds router/, auth/, a2a-middleware/ and llm-middleware/
     memoryLimitBytes: "536870912"   # optional; the gateway default is 1 GiB
     secretEnvs:
       - gateway-plugin-secrets      # every key named LUMEWARP_PLUGIN_SECRET_<NAME>
 ```
 
-A ConfigMap works when its keys are placed into the three directories:
+A ConfigMap works when its keys are placed into the four directories:
 
 ```yaml
 gateway:

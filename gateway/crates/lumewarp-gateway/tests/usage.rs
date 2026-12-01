@@ -296,6 +296,7 @@ fn snapshot(upstream: SocketAddr) -> Snapshot {
         ..Default::default()
     };
     Snapshot {
+        guardrails: Vec::new(),
         mcp_servers: vec![],
         a2a_agents: vec![],
         version: 7,
@@ -1234,14 +1235,17 @@ async fn catalog_setup_kind(kind: i32) -> (FakeCp, Upstream, Gateway) {
     let mut snapshot = snapshot(upstream.addr);
     snapshot.aliases = vec![
         Alias {
+            guardrail_ids: Vec::new(),
             name: "to-model".into(),
             target: "d".into(),
         },
         Alias {
+            guardrail_ids: Vec::new(),
             name: "to-router".into(),
             target: "public".into(),
         },
         Alias {
+            guardrail_ids: Vec::new(),
             name: "to-flaky".into(),
             target: "flaky".into(),
         },
@@ -1377,10 +1381,12 @@ async fn a_grant_covers_the_called_name_only() {
     let mut snapshot = snapshot(upstream.addr);
     snapshot.aliases = vec![
         Alias {
+            guardrail_ids: Vec::new(),
             name: "nick".into(),
             target: "d".into(),
         },
         Alias {
+            guardrail_ids: Vec::new(),
             name: "to-public".into(),
             target: "public".into(),
         },

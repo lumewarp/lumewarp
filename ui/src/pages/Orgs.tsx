@@ -5,6 +5,7 @@ import { useState } from "react";
 import { api, hasPolicy, type Org, type OrgAdmin, type TeamAny } from "../api";
 import { Badge, fmtDate, fmtUsd, InheritedBadge, PageHeader } from "../components/Bits";
 import { ConfirmDialog } from "../components/Confirm";
+import { GuardrailBindings } from "../components/Guardrails";
 import { FormDialog, required, TextField, useForm } from "../components/Form";
 import { blankPolicy, Budget, limitsChanged, PolicyFields, policyBody, policyFrom, PolicySummary, POLICY_ALIAS, saveZoneLimits, type PolicyValues } from "../components/Policy";
 import { useZone } from "../zone";
@@ -242,7 +243,9 @@ export function OrgDetail() {
   const navigate = useNavigate();
   const org = useQuery({ queryKey: ["org", orgId], queryFn: () => api.org(orgId) });
   const teams = useTeams();
-  const zone = useZone().id;
+  const zoneState = useZone();
+  const zone = zoneState.id;
+  const zoneLabel = zoneState.zone?.name || zone;
   const usage = useQuery({ queryKey: ["org-usage", orgId, zone], queryFn: () => api.orgUsage(orgId, zone) });
   const admins = useQuery({
     queryKey: ["org-admins", orgId],
@@ -311,6 +314,11 @@ export function OrgDetail() {
         </DescriptionList>
         {!perms.canManageOrg && <p className="m-0 text-[13px] text-muted-foreground">The org policy is read-only for an org admin; an installation admin changes it.</p>}
       </Card>
+      {!data.deleted_at && (
+        <Card className="mb-5 gap-3 p-4 shadow-none" data-testid="org-guardrails">
+          <GuardrailBindings zone={zone} scope={{ org_id: data.id }} canEdit={perms.canManageOrg} label={`Guardrails in ${zoneLabel}`} />
+        </Card>
+      )}
 
       <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
         <h2 className="m-0">Teams</h2>

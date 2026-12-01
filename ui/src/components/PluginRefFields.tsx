@@ -42,6 +42,7 @@ export const NO_PLUGIN = "";
 const ROLE: Record<Exclude<PluginKind, "router-strategy">, string> = {
   "upstream-auth": "Upstream auth",
   "a2a-middleware": "A2A middleware",
+  "llm-middleware": "LLM middleware",
 };
 
 /**

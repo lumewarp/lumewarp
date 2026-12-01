@@ -196,6 +196,8 @@ def usage_event(
     target: str = "",
     method: str = "",
     tool: str = "",
+    guardrail_action: str | None = None,
+    guardrail_name: str | None = None,
 ) -> UsageEvent:
     """A stored row. A non-LLM row names no model, tokens or cost (usage.proto)."""
     ts = ts or datetime.now(UTC)
@@ -226,6 +228,8 @@ def usage_event(
         config_version=1,
         usage_state=UsageState.REPORTED,
         outcome=RequestOutcome.COMPLETED,
+        guardrail_action=guardrail_action,
+        guardrail_name=guardrail_name,
     )
 
 
@@ -292,6 +296,7 @@ async def report_plugins(
         "router-strategy": cpb.PLUGIN_KIND_ROUTER_STRATEGY,
         "upstream-auth": cpb.PLUGIN_KIND_UPSTREAM_AUTH,
         "a2a-middleware": cpb.PLUGIN_KIND_A2A_MIDDLEWARE,
+        "llm-middleware": cpb.PLUGIN_KIND_LLM_MIDDLEWARE,
     }
     named = {
         ("router-strategy", name) if isinstance(name, str) else name: schemas

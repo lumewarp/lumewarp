@@ -127,7 +127,9 @@ service account (when known), prefix and id. `GET /api/v1/usage` rows grouped by
 `key` in the same shape as the request log's `key`.
 
 An event records the name the client called, the model that served it, the alias, router and
-fallback it went through, the number of attempts, tokens, audio duration and cost. Only an
+fallback it went through, the number of attempts, tokens, audio duration and cost, and, when a
+guardrail decided it, the action (`denied`, `rewritten`, `monitor_denied`, `error_open` or
+`error_closed`) and the guardrail's name (see [Guardrails](./guardrails.md)). Only an
 installation admin sees the served model and routing chain; every other caller sees the
 called name. Prompts and responses are never recorded. The same events back the
 [request log](./requests.md), which lists one row per request with the full name-resolution

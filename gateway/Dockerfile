@@ -23,9 +23,10 @@ COPY proto ./proto
 # loads its manifest while resolving the workspace even for a non-test build.
 COPY bench/mock-upstream/Cargo.toml ./bench/mock-upstream/
 COPY bench/mock-upstream/src ./bench/mock-upstream/src
-# gateway/plugins is deliberately not copied: a plugin is a file in one of the three
+# gateway/plugins is deliberately not copied: a plugin is a file in one of the four
 # runtime directories (LUMEWARP_ROUTER_PLUGIN_DIR, LUMEWARP_AUTH_PLUGIN_DIR,
-# LUMEWARP_A2A_MIDDLEWARE_DIR), so replacing one is a file and a restart, never an image
+# LUMEWARP_A2A_MIDDLEWARE_DIR, LUMEWARP_LLM_MIDDLEWARE_DIR), so replacing one is a file
+# and a restart, never an image
 # build. The example components are built by gateway/plugins/build.sh and mounted.
 
 WORKDIR /src/gateway

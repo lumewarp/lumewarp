@@ -353,6 +353,25 @@ TARGET_PLUGINS: dict[str, dict] = {
         },
         "member_schema": None,
     },
+    # A guardrail plugin (`llm-middleware`), on both connected gateways.
+    "pii_redact": {
+        "kind": "llm-middleware",
+        "title": "PII redact",
+        "description": "Find email addresses and phone numbers in the request.",
+        "params_schema": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["redact", "deny"],
+                    "title": "Action",
+                    "description": "Rewrite the match or refuse the request.",
+                }
+            },
+        },
+        "member_schema": None,
+    },
 }
 # What every connected gateway advertises for the built-ins: without it a built-in would look
 # missing on every gateway and every form would ask for "Save anyway".
@@ -417,6 +436,12 @@ async def seed_gateways(url: str) -> None:
                         f"a2a_middleware:{name}"
                         for name in names
                         if descriptors[name]["kind"] == "a2a-middleware"
+                    ],
+                    "guardrail",
+                    *[
+                        f"llm_middleware:{name}"
+                        for name in names
+                        if descriptors[name]["kind"] == "llm-middleware"
                     ],
                 ]
                 session.add(
@@ -590,6 +615,7 @@ async def seed_usage(url: str) -> None:
                 tokens: int,
                 known: bool,
                 cost: int | None = None,
+                guardrail: tuple[str, str] | None = None,
             ) -> None:
                 session.add(
                     UsageEvent(
@@ -626,6 +652,8 @@ async def seed_usage(url: str) -> None:
                         config_version=1,
                         usage_state=UsageState.REPORTED,
                         outcome=RequestOutcome.COMPLETED,
+                        guardrail_action=guardrail[0] if guardrail else None,
+                        guardrail_name=guardrail[1] if guardrail else None,
                     )
                 )
 
@@ -639,6 +667,8 @@ async def seed_usage(url: str) -> None:
                         via_router,
                         tokens,
                         True,
+                        # The guardrail column and filter: one request a guardrail rewrote.
+                        guardrail=("rewritten", "e2e-pii") if requested == "use/retired" else None,
                     )
             for days_ago, name, tokens, known, *explicit in trend + rank:
                 # Noon UTC, so a run at midnight cannot land two events on one day or split a bucket.

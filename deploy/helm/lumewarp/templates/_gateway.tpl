@@ -43,7 +43,8 @@ Usage: include "lumewarp.gateway.workload" (dict "root" $ "kind" "Deployment")
 {{- $pluginDirs := list
       (dict "var" "LUMEWARP_ROUTER_PLUGIN_DIR" "subPath" "router")
       (dict "var" "LUMEWARP_AUTH_PLUGIN_DIR" "subPath" "auth")
-      (dict "var" "LUMEWARP_A2A_MIDDLEWARE_DIR" "subPath" "a2a-middleware") }}
+      (dict "var" "LUMEWARP_A2A_MIDDLEWARE_DIR" "subPath" "a2a-middleware")
+      (dict "var" "LUMEWARP_LLM_MIDDLEWARE_DIR" "subPath" "llm-middleware") }}
 {{- if $plugins.volume }}
 {{- if not (kindIs "map" $plugins.volume) }}
 {{- fail "gateway.plugins.volume must be a Kubernetes volume source map, for example {persistentVolumeClaim: {claimName: gateway-plugins}}, or empty for no plugins" }}

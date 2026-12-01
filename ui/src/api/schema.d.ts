@@ -950,6 +950,143 @@ export interface paths {
         patch: operations["updateModelGroup"];
         trace?: never;
     };
+    "/api/v1/guardrails": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Guardrails
+         * @description Every guardrail definition. Readable by any signed-in caller, like the catalog names,
+         *     so a team admin can pick one for a key binding; the definitions carry no secret.
+         */
+        get: operations["listGuardrails"];
+        put?: never;
+        /**
+         * Create Guardrail
+         * @description Create a guardrail: a WASM `llm-middleware` plugin plus how a deny, a rewrite and a
+         *     failed call behave. Requires an installation admin. The name is unique among guardrails
+         *     (409) and is its own namespace, not a callable name. `plugin` and `params` are validated
+         *     against the schema every gateway of the zones it may serve reported; `force` saves past a
+         *     gateway that lacks the plugin (they NACK the version that uses it).
+         */
+        post: operations["createGuardrail"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/guardrails/{guardrail_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Guardrail
+         * @description Readable by any signed-in caller.
+         */
+        get: operations["getGuardrail"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete Guardrail
+         * @description Requires an installation admin. Every binding is removed with it (each one audited),
+         *     so the affected requests stop running it at the next compile.
+         */
+        delete: operations["deleteGuardrail"];
+        options?: never;
+        head?: never;
+        /**
+         * Update Guardrail
+         * @description Rename, re-point or re-tune a guardrail. Requires an installation admin. A changed
+         *     `plugin` or `params` is validated again for every zone the guardrail is attached in. Every
+         *     binding keeps pointing at it; the next compile carries the new settings.
+         */
+        patch: operations["updateGuardrail"];
+        trace?: never;
+    };
+    "/api/v1/guardrails/{guardrail_id}/attachments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Guardrail Attachments
+         * @description Every scope this guardrail is bound to. Requires an installation admin: the rows name
+         *     keys and names of every team. A scope's own view is `GET /guardrail-attachments`.
+         */
+        get: operations["listGuardrailAttachments"];
+        put?: never;
+        /**
+         * Create Guardrail Attachment
+         * @description Bind the guardrail to one org, team, key or catalog name in one zone.
+         *
+         *     The role depends on the scope: an org binding needs an installation admin, a team binding
+         *     an org admin (`team.quota.set`), a key binding the team's admin (a service account's key
+         *     its `SERVICE_ACCOUNT_MANAGE` holder), and a catalog-name binding an installation admin.
+         *     The key must belong to the zone; the name must be a current model, alias or router. A
+         *     binding that would take any request in the zone over four guardrails is refused with 409
+         *     `guardrail_limit`; it is saved only if `GET /guardrail-attachments` then shows it.
+         */
+        post: operations["createGuardrailAttachment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/guardrails/{guardrail_id}/attachments/{attachment_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete Guardrail Attachment
+         * @description Remove one binding. The same role that may create it may remove it; a member can read
+         *     their key's bindings but not change them.
+         */
+        delete: operations["deleteGuardrailAttachment"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/guardrail-attachments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Guardrails For Scope
+         * @description The guardrails bound directly to one scope in one zone, in the order they run.
+         *
+         *     Exactly one scope is required. Reading follows reading the scope: a member may list their
+         *     own key's bindings (so `/users/me/keys` rows show them), a team admin any key of the team,
+         *     an org admin the org's, an installation admin a catalog name's.
+         */
+        get: operations["listGuardrailsForScope"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/mcp-servers": {
         parameters: {
             query?: never;
@@ -1499,7 +1636,8 @@ export interface paths {
          *     for every other caller the `model`, `alias`, `router`, `upstream`, `upstream_model`,
          *     `fallback` and `attempts` fields are null, and those name filters answer 403
          *     `routing_detail_forbidden`. `playground_user_id` is set when the request came from the
-         *     Admin UI Playground.
+         *     Admin UI Playground. `guardrail_action`/`guardrail_name` are the decision that affected
+         *     the request, if any; `guardrail=any` or one action filters on it.
          */
         get: operations["listRequests"];
         put?: never;
@@ -2497,6 +2635,214 @@ export interface components {
             visible_env: string[];
         };
         /**
+         * GuardrailAttachmentCreate
+         * @description Bind one guardrail to exactly one scope in one zone.
+         */
+        GuardrailAttachmentCreate: {
+            /**
+             * Zone
+             * @description Config zone the binding applies in; null = the default zone.
+             */
+            zone?: string | null;
+            /**
+             * Org Id
+             * @description Attach to an org in the zone.
+             */
+            org_id?: string | null;
+            /**
+             * Team Id
+             * @description Attach to a team in the zone.
+             */
+            team_id?: string | null;
+            /**
+             * Key Id
+             * @description Attach to a key; the key must belong to the zone.
+             */
+            key_id?: string | null;
+            /**
+             * Name Id
+             * @description Attach to a catalog name (a model, alias or router) by name id.
+             */
+            name_id?: string | null;
+        };
+        /** GuardrailAttachmentOut */
+        GuardrailAttachmentOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Guardrail Id
+             * Format: uuid
+             */
+            guardrail_id: string;
+            /** Zone */
+            zone: string;
+            /** Org Id */
+            org_id?: string | null;
+            /** Team Id */
+            team_id?: string | null;
+            /** Key Id */
+            key_id?: string | null;
+            /** Name Id */
+            name_id?: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+        };
+        /**
+         * GuardrailCreate
+         * @description A request-path check: a WASM `llm-middleware` plugin the gateway runs before routing.
+         *
+         *     The definition is global; it reaches a gateway only through an attachment in that
+         *     gateway's zone. `plugin` and `params` are validated against the schema every connected
+         *     gateway of the zone reported (`force` saves past a gateway that lacks it).
+         */
+        GuardrailCreate: {
+            /**
+             * Name
+             * @description Display name, 1 to 200 characters.
+             */
+            name: string;
+            /**
+             * @description `enforce` answers a deny with 400 and applies a rewrite; `monitor` records the decision and continues unchanged.
+             * @default enforce
+             */
+            mode: components["schemas"]["GuardrailMode"];
+            /**
+             * Plugin
+             * @description A WASM llm-middleware plugin from `GET /plugins`.
+             */
+            plugin: string;
+            /**
+             * Params
+             * @description Strategy-defined settings.
+             */
+            params?: {
+                [key: string]: unknown;
+            };
+            /**
+             * Timeout Ms
+             * @description One on-request call's timeout in ms; 0 = the gateway's 60 s default.
+             * @default 0
+             */
+            timeout_ms: number;
+            /**
+             * @description A failed call: `fail_closed` answers 503 guardrail_unavailable, `fail_open` records it and continues without this guardrail.
+             * @default fail_closed
+             */
+            on_error: components["schemas"]["GuardrailOnError"];
+            /**
+             * Max Body Bytes
+             * @description A larger request body is not passed to the plugin and counts as a failed call.
+             * @default 4194304
+             */
+            max_body_bytes: number;
+            /**
+             * Force
+             * @description Save although connected gateways lack the plugin; they will NACK.
+             */
+            force?: boolean;
+        };
+        /**
+         * GuardrailMode
+         * @description What a guardrail's deny or rewrite does (proto GuardrailMode).
+         *
+         *     ENFORCE answers a deny with 400 `content_policy_violation` and applies a rewrite;
+         *     MONITOR records the decision and lets the request continue unchanged.
+         * @enum {string}
+         */
+        GuardrailMode: "enforce" | "monitor";
+        /**
+         * GuardrailOnError
+         * @description What a failed guardrail call (timeout, trap, open breaker, oversized body) means.
+         *
+         *     A failure is never a deny: FAIL_CLOSED answers 503 `guardrail_unavailable`,
+         *     FAIL_OPEN records it and continues without that guardrail.
+         * @enum {string}
+         */
+        GuardrailOnError: "fail_closed" | "fail_open";
+        /** GuardrailOut */
+        GuardrailOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Name */
+            name: string;
+            mode: components["schemas"]["GuardrailMode"];
+            plugin: components["schemas"]["PluginRefOut"];
+            on_error: components["schemas"]["GuardrailOnError"];
+            /** Max Body Bytes */
+            max_body_bytes: number;
+            /**
+             * Attachments
+             * @description How many orgs, teams, keys and catalog names it is attached to.
+             */
+            attachments: number;
+            /**
+             * Attachment Id
+             * @description The binding's id when listed for one scope (`GET /guardrail-attachments`), so the scope's administrator can detach it; null elsewhere.
+             */
+            attachment_id?: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
+        /**
+         * GuardrailUpdate
+         * @description PATCH: omitted fields are unchanged; `params` replaces the whole object.
+         */
+        GuardrailUpdate: {
+            /**
+             * Name
+             * @description Display name, 1 to 200 characters.
+             */
+            name?: string | null;
+            /** @description `enforce` answers a deny with 400 and applies a rewrite; `monitor` records the decision and continues unchanged. */
+            mode?: components["schemas"]["GuardrailMode"] | null;
+            /**
+             * Plugin
+             * @description A plugin name listed by `GET /plugins`.
+             */
+            plugin?: string | null;
+            /**
+             * Params
+             * @description Settings the plugin defines, validated against the schema it declares.
+             */
+            params?: {
+                [key: string]: unknown;
+            } | null;
+            /**
+             * Timeout Ms
+             * @description One on-request call's timeout in ms; 0 = the gateway's 60 s default.
+             */
+            timeout_ms?: number | null;
+            /** @description A failed call: `fail_closed` answers 503 guardrail_unavailable, `fail_open` records it and continues without this guardrail. */
+            on_error?: components["schemas"]["GuardrailOnError"] | null;
+            /**
+             * Max Body Bytes
+             * @description A larger request body is not passed to the plugin and counts as a failed call.
+             */
+            max_body_bytes?: number | null;
+            /**
+             * Force
+             * @description Save although connected gateways lack the plugin; they will NACK.
+             */
+            force?: boolean;
+        };
+        /**
          * HealthCheckIn
          * @description Active probe: GET <url> every interval; 2xx within timeout = success.
          */
@@ -3125,6 +3471,11 @@ export interface components {
              * @description The owner's effective models, the most the key can be narrowed to; null = every name in the catalog.
              */
             owner_models?: string[] | null;
+            /**
+             * Guardrails
+             * @description Names of the guardrails this key runs before routing, in execution order: its org, team and key bindings, each level by name. A called name may add its own.
+             */
+            guardrails?: string[];
         };
         /**
          * KeyOwnerKind
@@ -4592,6 +4943,20 @@ export interface components {
             /** Next Cursor */
             next_cursor?: string | null;
         };
+        /** Page[GuardrailAttachmentOut] */
+        Page_GuardrailAttachmentOut_: {
+            /** Items */
+            items: components["schemas"]["GuardrailAttachmentOut"][];
+            /** Next Cursor */
+            next_cursor?: string | null;
+        };
+        /** Page[GuardrailOut] */
+        Page_GuardrailOut_: {
+            /** Items */
+            items: components["schemas"]["GuardrailOut"][];
+            /** Next Cursor */
+            next_cursor?: string | null;
+        };
         /** Page[IncidentOut] */
         Page_IncidentOut_: {
             /** Items */
@@ -4816,7 +5181,7 @@ export interface components {
          *     and the capability it advertises is `<prefix>:<name>` (see compiler/plugins.py).
          * @enum {string}
          */
-        PluginKind: "router-strategy" | "upstream-auth" | "a2a-middleware";
+        PluginKind: "router-strategy" | "upstream-auth" | "a2a-middleware" | "llm-middleware";
         /**
          * PluginOut
          * @description A gateway plugin of any kind (docs/plugins.md).
@@ -5066,6 +5431,10 @@ export interface components {
             error_code?: string | null;
             /** Ttft Ms */
             ttft_ms?: number | null;
+            /** Guardrail Action */
+            guardrail_action?: string | null;
+            /** Guardrail Name */
+            guardrail_name?: string | null;
             /** Cost Nano Usd */
             cost_nano_usd: number;
             usage_state: components["schemas"]["UsageState"];
@@ -11520,6 +11889,631 @@ export interface operations {
             };
         };
     };
+    listGuardrails: {
+        parameters: {
+            query?: {
+                limit?: number;
+                cursor?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_GuardrailOut_"];
+                };
+            };
+            /** @description Missing or invalid credentials */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not allowed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    createGuardrail: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GuardrailCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GuardrailOut"];
+                };
+            };
+            /** @description Missing or invalid credentials */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not allowed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getGuardrail: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                guardrail_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GuardrailOut"];
+                };
+            };
+            /** @description Missing or invalid credentials */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not allowed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    deleteGuardrail: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                guardrail_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Missing or invalid credentials */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not allowed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    updateGuardrail: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                guardrail_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GuardrailUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GuardrailOut"];
+                };
+            };
+            /** @description Missing or invalid credentials */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not allowed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listGuardrailAttachments: {
+        parameters: {
+            query?: {
+                /** @description Only bindings in this zone; omitted lists every zone. */
+                zone?: string | null;
+                limit?: number;
+                cursor?: string | null;
+            };
+            header?: never;
+            path: {
+                guardrail_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_GuardrailAttachmentOut_"];
+                };
+            };
+            /** @description Missing or invalid credentials */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not allowed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    createGuardrailAttachment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                guardrail_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GuardrailAttachmentCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GuardrailAttachmentOut"];
+                };
+            };
+            /** @description Missing or invalid credentials */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not allowed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    deleteGuardrailAttachment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                guardrail_id: string;
+                attachment_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Missing or invalid credentials */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not allowed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listGuardrailsForScope: {
+        parameters: {
+            query: {
+                /** @description The zone the bindings apply in. */
+                zone: string;
+                /** @description List the org's guardrails. */
+                org_id?: string | null;
+                /** @description List the team's guardrails. */
+                team_id?: string | null;
+                /** @description List the key's guardrails. */
+                key_id?: string | null;
+                /** @description List a catalog name's guardrails. */
+                name_id?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_GuardrailOut_"];
+                };
+            };
+            /** @description Missing or invalid credentials */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not allowed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     listMcpServers: {
         parameters: {
             query?: {
@@ -13713,6 +14707,8 @@ export interface operations {
                 outcome?: components["schemas"]["RequestOutcome"] | null;
                 /** @description Only requests that ended with this gateway error code. */
                 error_code?: string | null;
+                /** @description Only requests a guardrail decided: `any`, or one action (`denied`, `rewritten`, `monitor_denied`, `error_open`, `error_closed`). */
+                guardrail?: string | null;
                 /** @description Only the request with this gateway request id. */
                 request_id?: string | null;
                 /** @description Start of the range (inclusive); defaults to 24 hours ago. */

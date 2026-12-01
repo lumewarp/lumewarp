@@ -33,6 +33,8 @@ const RequestsPage = lazy(() => import("./pages/Requests").then((module) => ({ d
 const TeamsPage = lazy(() => import("./pages/Teams").then((module) => ({ default: module.Teams })));
 const ModelGroupsPage = lazy(() => import("./pages/ModelGroups").then((module) => ({ default: module.ModelGroups })));
 const ModelGroupEditPage = lazy(() => import("./pages/ModelGroupEdit").then((module) => ({ default: module.ModelGroupEdit })));
+const GuardrailsPage = lazy(() => import("./pages/Guardrails").then((module) => ({ default: module.Guardrails })));
+const GuardrailEditPage = lazy(() => import("./pages/GuardrailEdit").then((module) => ({ default: module.GuardrailEdit })));
 const OrgsPage = lazy(() => import("./pages/Orgs").then((module) => ({ default: module.Orgs })));
 const OrgDetailPage = lazy(() => import("./pages/Orgs").then((module) => ({ default: module.OrgDetail })));
 const PlaygroundPage = lazy(() => import("./pages/Playground").then((module) => ({ default: module.Playground })));
@@ -202,6 +204,9 @@ const routeTree = rootRoute.addChildren([
     page("/model-groups", () => <ModelGroupsPage />, "installationAdmin"),
     page("/model-groups/new", () => <ModelGroupEditPage />, "installationAdmin"),
     page("/model-groups/$groupId", () => <ModelGroupEditPage />, "installationAdmin"),
+    page("/guardrails", () => <GuardrailsPage />, "installationAdmin"),
+    page("/guardrails/new", () => <GuardrailEditPage />, "installationAdmin"),
+    page("/guardrails/$guardrailId", () => <GuardrailEditPage />, "installationAdmin"),
     page("/upstreams", () => <UpstreamsPage />, "installationAdmin"),
     page("/upstreams/new", () => <UpstreamEditPage />, "installationAdmin"),
     page("/upstreams/$upstreamId", () => <UpstreamEditPage />, "installationAdmin"),

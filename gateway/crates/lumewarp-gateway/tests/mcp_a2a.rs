@@ -167,6 +167,7 @@ impl Gw {
             .env_remove("OTEL_EXPORTER_OTLP_ENDPOINT")
             .env_remove("LUMEWARP_AUTH_PLUGIN_DIR")
             .env_remove("LUMEWARP_A2A_MIDDLEWARE_DIR")
+            .env_remove("LUMEWARP_LLM_MIDDLEWARE_DIR")
             .env_remove("LUMEWARP_ROUTER_PLUGIN_DIR")
             // Last, so a caller-supplied plugin directory is not removed above.
             .envs(vars.iter().copied())

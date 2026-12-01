@@ -72,6 +72,7 @@ request, copy its `request_id` and look it up in
 | `model`, `alias`, `router` | Only requests served by or routed through this name; installation admin only, otherwise `403 routing_detail_forbidden`. Follows the same current-name/orphan-spelling rule as `/usage`. |
 | `status`, `outcome` | HTTP status (`100`–`599`) or outcome. |
 | `error_code` | Only requests that ended with this gateway error code (the usage event's `error_code`). |
+| `guardrail` | Only requests a guardrail decided: `any`, or one action (`denied`, `rewritten`, `monitor_denied`, `error_open`, `error_closed`). |
 | `request_id` | One request by the gateway's id. |
 | `limit`, `cursor` | Page size and the opaque cursor from the previous page's `next_cursor`. |
 
@@ -80,7 +81,10 @@ and paginated with a keyset cursor, so a page stays stable while new requests ar
 
 Each row carries `error_code` and `ttft_ms`, both null when unknown: a request without an
 error has no code, a request that did not stream has no first-token time, and rows stored
-before these fields existed have neither. Each row carries its `zone`, `key_id` and `key`, the shared key reference (`id`, `name`,
+before these fields existed have neither. `guardrail_action` and `guardrail_name` say which
+guardrail decided the request and how, and are null when no guardrail acted (an allowed
+request is not recorded); the action is the most severe one when several guardrails ran.
+Each row carries its `zone`, `key_id` and `key`, the shared key reference (`id`, `name`,
 `display_prefix`, `team_id`, `team_name`, `org_id`, `org_name`, `owner_kind`, `user_id`,
 `service_account_id`, `service_account_name`, `lifecycle`). `key` is null when the key row
 no longer exists; `key_id` remains and the UI shows **Deleted key**.

@@ -64,11 +64,16 @@ pub mod auth {
 pub mod middleware {
     wasmtime::component::bindgen!({ path: "../../wit", world: "middleware", exports: { default: async } });
 }
+pub mod llm {
+    wasmtime::component::bindgen!({ path: "../../wit", world: "llm", exports: { default: async } });
+}
 #[path = "middleware.rs"]
 pub mod a2a_middleware;
 #[path = "auth.rs"]
 pub mod authenticator;
 pub mod fetch;
+#[path = "llm_middleware.rs"]
+pub mod llm_middleware;
 pub use router::exports::lumewarp::plugin::router_strategy as types;
 pub const ABI: u32 = 1;
 
@@ -360,6 +365,7 @@ pub enum Prepared {
     Router(router::RouterPre<State>),
     Auth(auth::AuthPre<State>),
     Middleware(middleware::MiddlewarePre<State>),
+    Llm(llm::LlmPre<State>),
 }
 
 fn build_linker(engine: &Engine, component: &Component, kind: i32) -> Result<Linker<State>> {
@@ -487,6 +493,7 @@ impl Registry {
             ("LUMEWARP_ROUTER_PLUGIN_DIR", 1),
             ("LUMEWARP_AUTH_PLUGIN_DIR", 2),
             ("LUMEWARP_A2A_MIDDLEWARE_DIR", 3),
+            ("LUMEWARP_LLM_MIDDLEWARE_DIR", 4),
         ] {
             if let Some(dir) = std::env::var_os(var).filter(|v| !v.is_empty()) {
                 registry.load_dir(Path::new(&dir), kind)?;
@@ -521,6 +528,7 @@ impl Registry {
                     "lumewarp:plugin/router-strategy@1.0.0",
                     "lumewarp:plugin/upstream-auth@1.0.0",
                     "lumewarp:plugin/a2a-middleware@1.0.0",
+                    "lumewarp:plugin/llm-middleware@1.0.0",
                 ]
                 .contains(name)
             })
@@ -531,7 +539,9 @@ impl Registry {
         let (world, interface) = match kind {
             1 => ("router", "lumewarp:plugin/router-strategy@1.0.0"),
             2 => ("auth", "lumewarp:plugin/upstream-auth@1.0.0"),
-            _ => ("middleware", "lumewarp:plugin/a2a-middleware@1.0.0"),
+            3 => ("middleware", "lumewarp:plugin/a2a-middleware@1.0.0"),
+            4 => ("llm", "lumewarp:plugin/llm-middleware@1.0.0"),
+            other => bail!("unknown plugin kind {other}"),
         };
         if !component
             .component_type()
@@ -553,7 +563,9 @@ impl Registry {
         let prepared = match kind {
             1 => Prepared::Router(router::RouterPre::new(instance_pre)?),
             2 => Prepared::Auth(auth::AuthPre::new(instance_pre)?),
-            _ => Prepared::Middleware(middleware::MiddlewarePre::new(instance_pre)?),
+            3 => Prepared::Middleware(middleware::MiddlewarePre::new(instance_pre)?),
+            4 => Prepared::Llm(llm::LlmPre::new(instance_pre)?),
+            other => bail!("unknown plugin kind {other}"),
         };
         let text = block_on(async {
             let mut store = store(engine);
@@ -579,13 +591,22 @@ impl Registry {
                         .call_manifest(&mut store)
                         .await
                 }
+                Prepared::Llm(pre) => {
+                    pre.instantiate_async(&mut store)
+                        .await?
+                        .lumewarp_plugin_llm_middleware()
+                        .call_manifest(&mut store)
+                        .await
+                }
             }
         })?;
         let manifest: Manifest = serde_json::from_str(&text).context("invalid manifest")?;
         let expected = match kind {
             1 => "router-strategy",
             2 => "upstream-auth",
-            _ => "a2a-middleware",
+            3 => "a2a-middleware",
+            4 => "llm-middleware",
+            other => bail!("unknown plugin kind {other}"),
         };
         if manifest.kind != expected {
             bail!("kind mismatch: expected {expected}, got {}", manifest.kind)
@@ -676,7 +697,9 @@ impl Registry {
                     match d.kind {
                         1 => "strategy",
                         2 => "auth",
-                        _ => "a2a_middleware",
+                        3 => "a2a_middleware",
+                        4 => "llm_middleware",
+                        _ => "unknown",
                     },
                     d.name
                 )

@@ -48,6 +48,9 @@ pub const SUPPORTED_CAPABILITIES: &[&str] = &[
     // Reports `Hello.warnings` and `Hello.visible_env`; a control plane reads a missing
     // `visible_env` as unknown only for a gateway without this.
     "config_warnings",
+    // Pre-request guardrails (`guardrail.rs`); each policy's plugin also needs
+    // "llm_middleware:<plugin>".
+    "guardrail",
 ];
 
 /// A custom session header: lower-case `x-`, a non-empty lower-case/digit/hyphen
@@ -237,6 +240,30 @@ fn known<E: TryFrom<i32>>(value: i32, unspecified_ok: bool, what: &str) -> Resul
         return Err(ApplyError::invalid(format!("{what} is unspecified")));
     }
     E::try_from(value).map_err(|_| ApplyError::invalid(format!("{what} has unknown value {value}")))
+}
+
+/// Every guardrail a key or a callable name names must exist, and the control
+/// plane's per-request cap is checked here: a snapshot naming more is refused
+/// rather than silently running a subset.
+fn check_guardrail_refs(
+    ids: &[String],
+    known: &HashSet<&str>,
+    what: &str,
+) -> Result<(), ApplyError> {
+    if ids.len() > crate::guardrail::MAX_PER_REQUEST {
+        return Err(ApplyError::invalid(format!(
+            "{what} names more than {} guardrails",
+            crate::guardrail::MAX_PER_REQUEST
+        )));
+    }
+    for id in ids {
+        if !known.contains(id.as_str()) {
+            return Err(ApplyError::invalid(format!(
+                "{what} references unknown guardrail {id:?}"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Checks capabilities, references, enums, hash sizes and uniqueness.
@@ -450,6 +477,66 @@ pub fn validate(snapshot: &Snapshot, supported_caps: &[&str]) -> Result<(), Appl
         if r.traffic_split.is_empty() {
             validate_members(&r.name, "", &r.members, &models)?;
         }
+    }
+    // Guardrails (`guardrail.rs`) are referenced by keys and by callable names.
+    // Mode and on_error are decided by the control plane; unset is refused, as
+    // is a list over the per-request cap, instead of silently running a subset.
+    let guardrails = unique(
+        snapshot.guardrails.iter().map(|g| g.id.as_str()),
+        "guardrail",
+    )?;
+    for g in &snapshot.guardrails {
+        let plugin = g
+            .plugin
+            .as_ref()
+            .filter(|p| !p.plugin.is_empty())
+            .ok_or_else(|| ApplyError::invalid(format!("guardrail {:?} has no plugin", g.id)))?;
+        if g.name.is_empty() {
+            return Err(ApplyError::invalid(format!(
+                "guardrail {:?} has no name",
+                g.id
+            )));
+        }
+        known::<pb::GuardrailMode>(g.mode, false, "guardrail mode")?;
+        known::<pb::GuardrailOnError>(g.on_error, false, "guardrail on_error")?;
+        if u64::from(g.max_body_bytes) > crate::guardrail::MAX_MAX_BODY as u64 {
+            return Err(ApplyError::invalid(format!(
+                "guardrail {:?} max_body_bytes is too large",
+                g.id
+            )));
+        }
+        require(true, "guardrail")?;
+        require(true, &format!("llm_middleware:{}", plugin.plugin))?;
+    }
+    for key in &snapshot.api_keys {
+        if let Some(policy) = &key.policy {
+            check_guardrail_refs(
+                &policy.guardrail_ids,
+                &guardrails,
+                &format!("key {:?}", key.key_id),
+            )?;
+        }
+    }
+    for d in &snapshot.models {
+        check_guardrail_refs(
+            &d.guardrail_ids,
+            &guardrails,
+            &format!("model {:?}", d.name),
+        )?;
+    }
+    for a in &snapshot.aliases {
+        check_guardrail_refs(
+            &a.guardrail_ids,
+            &guardrails,
+            &format!("alias {:?}", a.name),
+        )?;
+    }
+    for r in &snapshot.routers {
+        check_guardrail_refs(
+            &r.guardrail_ids,
+            &guardrails,
+            &format!("router {:?}", r.name),
+        )?;
     }
     // MCP servers and A2A agents: names, URLs, auth plugins, reviewed
     // definitions and cards (`targets::validate`). Everything they use needs a
@@ -819,6 +906,15 @@ pub fn apply(base: &Snapshot, update: ConfigUpdate) -> Result<Snapshot, ApplyErr
                 |a| &a.name,
                 "a2a agent",
             )?;
+            // Guardrails are keyed by id (unlike MCP/A2A names): usage, policy
+            // references and the plugin cache all use `GuardrailPolicy.id`.
+            merge(
+                &mut next.guardrails,
+                delta.upsert_guardrails,
+                &delta.remove_guardrails,
+                |g| &g.id,
+                "guardrail",
+            )?;
             next.version = delta.version;
             next.created_at_unix_ms = delta.created_at_unix_ms;
             next.required_capabilities = delta.required_capabilities;
@@ -1090,6 +1186,64 @@ pub(crate) mod tests {
         validate(&Snapshot::default(), SUPPORTED_CAPABILITIES).unwrap();
     }
 
+    fn guardrail(id: &str) -> pb::GuardrailPolicy {
+        pb::GuardrailPolicy {
+            id: id.into(),
+            name: id.into(),
+            mode: pb::GuardrailMode::Monitor as i32,
+            on_error: pb::GuardrailOnError::FailOpen as i32,
+            plugin: Some(pb::PluginRef {
+                plugin: "pii".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn guardrail_ids_are_resolved_and_capabilities_required() {
+        let caps = ["strategy:weighted", "guardrail", "llm_middleware:pii"];
+        let mut s = base();
+        s.guardrails = vec![guardrail("g1")];
+        // The capability pair is required for a snapshot that carries one.
+        assert_code(validate(&s, &caps), NackCode::InvalidConfig);
+        s.required_capabilities = caps.iter().map(|c| c.to_string()).collect();
+        validate(&s, &caps).unwrap();
+        // Unknown ids, an unset mode and an over-long list are refused.
+        s.models[0].guardrail_ids = vec!["missing".into()];
+        assert_code(validate(&s, &caps), NackCode::InvalidConfig);
+        s.models[0].guardrail_ids = vec!["g1".into()];
+        validate(&s, &caps).unwrap();
+        s.guardrails[0].mode = 0;
+        assert_code(validate(&s, &caps), NackCode::InvalidConfig);
+        s.guardrails[0].mode = pb::GuardrailMode::Monitor as i32;
+        s.routers[0].guardrail_ids = vec![String::from("g1"); 5];
+        assert_code(validate(&s, &caps), NackCode::InvalidConfig);
+    }
+
+    #[test]
+    fn a_delta_upserts_and_removes_guardrails() {
+        let mut d = delta(2);
+        d.upsert_guardrails = vec![guardrail("g1")];
+        let next = apply_delta(d).unwrap();
+        assert_eq!(next.guardrails.len(), 1);
+        assert_eq!(next.guardrails[0].id, "g1");
+        let next = apply(
+            &next,
+            ConfigUpdate {
+                update: Some(Update::Delta(Delta {
+                    base_version: 2,
+                    version: 3,
+                    remove_guardrails: vec!["g1".into()],
+                    ..Default::default()
+                })),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(next.guardrails.is_empty());
+    }
+
     #[test]
     fn resilience_fields_require_their_capabilities() {
         for cap in SUPPORTED_CAPABILITIES {
@@ -1159,7 +1313,10 @@ pub(crate) mod tests {
                 | "rotation_grace"
                 | "upstream_probe"
                 | "budget_guard"
-                | "config_warnings" => continue,
+                | "config_warnings"
+                // Covered by `guardrail_ids_are_resolved_and_capabilities_required`:
+                // a guardrail also names its plugin's capability.
+                | "guardrail" => continue,
                 strategy => {
                     r.strategy = strategy.strip_prefix("strategy:").unwrap().into();
                     s.required_capabilities.clear();
@@ -1234,6 +1391,7 @@ pub(crate) mod tests {
     #[test]
     fn names_are_one_name_space_and_aliases_are_one_level() {
         let alias = |name: &str, target: &str| pb::Alias {
+            guardrail_ids: Vec::new(),
             name: name.into(),
             target: target.into(),
         };
@@ -1275,10 +1433,12 @@ pub(crate) mod tests {
         let mut s = base();
         s.aliases = vec![
             pb::Alias {
+                guardrail_ids: Vec::new(),
                 name: "keep".into(),
                 target: "a".into(),
             },
             pb::Alias {
+                guardrail_ids: Vec::new(),
                 name: "drop".into(),
                 target: "a".into(),
             },
@@ -1288,6 +1448,7 @@ pub(crate) mod tests {
             version: 2,
             required_capabilities: s.required_capabilities.clone(),
             upsert_aliases: vec![pb::Alias {
+                guardrail_ids: Vec::new(),
                 name: "keep".into(),
                 target: "m1".into(),
             }],

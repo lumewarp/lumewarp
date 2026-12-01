@@ -37,6 +37,8 @@ from lumewarp_control_plane.compiler.validate import (
 )
 from lumewarp_control_plane.models import (
     CatalogKind,
+    GuardrailMode,
+    GuardrailOnError,
     InheritedFrom,
     InstallationRole,
     KeyLifecycle,
@@ -2149,6 +2151,8 @@ class UsageEventOut(ReadModel):
     cost_nano_usd: int
     usage_state: UsageState
     outcome: RequestOutcome
+    guardrail_action: str | None = None
+    guardrail_name: str | None = None
 
 
 # --------------------------------------------------------------------------- audit
@@ -2781,3 +2785,125 @@ class A2aAgentOut(ReadModel):
     )
     created_at: datetime
     updated_at: datetime
+
+
+# --------------------------------------------------------------------------- guardrails
+
+
+class GuardrailCreate(ApiModel):
+    """A request-path check: a WASM `llm-middleware` plugin the gateway runs before routing.
+
+    The definition is global; it reaches a gateway only through an attachment in that
+    gateway's zone. `plugin` and `params` are validated against the schema every connected
+    gateway of the zone reported (`force` saves past a gateway that lacks it).
+    """
+
+    name: Name
+    mode: GuardrailMode = Field(
+        default=GuardrailMode.ENFORCE,
+        description=(
+            "`enforce` answers a deny with 400 and applies a rewrite; `monitor` records the"
+            " decision and continues unchanged."
+        ),
+    )
+    plugin: AuthPluginName = Field(description="A WASM llm-middleware plugin from `GET /plugins`.")
+    params: Params = Field(default_factory=dict)
+    timeout_ms: int = Field(
+        default=0,
+        ge=0,
+        le=INT32_MAX,
+        description="One on-request call's timeout in ms; 0 = the gateway's 60 s default.",
+    )
+    on_error: GuardrailOnError = Field(
+        default=GuardrailOnError.FAIL_CLOSED,
+        description=(
+            "A failed call: `fail_closed` answers 503 guardrail_unavailable, `fail_open`"
+            " records it and continues without this guardrail."
+        ),
+    )
+    max_body_bytes: int = Field(
+        default=4 * 1024 * 1024,
+        ge=1,
+        le=32 * 1024 * 1024,
+        description=(
+            "A larger request body is not passed to the plugin and counts as a failed call."
+        ),
+    )
+    force: bool = _force_field()
+
+
+class GuardrailUpdate(ApiModel):
+    """PATCH: omitted fields are unchanged; `params` replaces the whole object."""
+
+    name: Name | None = None
+    mode: GuardrailMode | None = None
+    plugin: AuthPluginName | None = None
+    params: Params | None = None
+    timeout_ms: int | None = Field(default=None, ge=0, le=INT32_MAX)
+    on_error: GuardrailOnError | None = None
+    max_body_bytes: int | None = Field(default=None, ge=1, le=32 * 1024 * 1024)
+    force: bool = _force_field()
+
+
+class GuardrailOut(ReadModel):
+    id: uuid.UUID
+    name: str
+    mode: GuardrailMode
+    plugin: PluginRefOut
+    on_error: GuardrailOnError
+    max_body_bytes: int
+    attachments: int = Field(
+        description="How many orgs, teams, keys and catalog names it is attached to."
+    )
+    attachment_id: uuid.UUID | None = Field(
+        default=None,
+        description=(
+            "The binding's id when listed for one scope (`GET /guardrail-attachments`), so the"
+            " scope's administrator can detach it; null elsewhere."
+        ),
+    )
+    created_at: datetime
+    updated_at: datetime
+
+
+class GuardrailAttachmentCreate(ApiModel):
+    """Bind one guardrail to exactly one scope in one zone."""
+
+    zone: ZoneId | None = Field(
+        default=None, description="Config zone the binding applies in; null = the default zone."
+    )
+    org_id: uuid.UUID | None = Field(default=None, description="Attach to an org in the zone.")
+    team_id: uuid.UUID | None = Field(default=None, description="Attach to a team in the zone.")
+    key_id: uuid.UUID | None = Field(
+        default=None, description="Attach to a key; the key must belong to the zone."
+    )
+    name_id: uuid.UUID | None = Field(
+        default=None,
+        description="Attach to a catalog name (a model, alias or router) by name id.",
+    )
+
+    force: bool = Field(
+        default=False,
+        description=(
+            "Attach even when a gateway of this zone has not reported the guardrail's plugin;"
+            " those gateways refuse every new config version until they load it."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _one_scope(self) -> GuardrailAttachmentCreate:
+        scopes = (self.org_id, self.team_id, self.key_id, self.name_id)
+        if sum(scope is not None for scope in scopes) != 1:
+            raise ValueError("set exactly one of org_id, team_id, key_id and name_id")
+        return self
+
+
+class GuardrailAttachmentOut(ReadModel):
+    id: uuid.UUID
+    guardrail_id: uuid.UUID
+    zone: str
+    org_id: uuid.UUID | None = None
+    team_id: uuid.UUID | None = None
+    key_id: uuid.UUID | None = None
+    name_id: uuid.UUID | None = None
+    created_at: datetime

@@ -1001,6 +1001,7 @@ impl Config {
                     unhealthy_threshold: c.unhealthy_threshold,
                     healthy_threshold: c.healthy_threshold,
                 }),
+                guardrail_ids: Vec::new(),
             })
             .collect();
         let aliases = self
@@ -1009,6 +1010,8 @@ impl Config {
             .map(|a| pb::Alias {
                 name: a.name.clone(),
                 target: a.target.clone(),
+                // Standalone YAML does not support guardrails.
+                guardrail_ids: Vec::new(),
             })
             .collect();
         let routers = self
@@ -1045,6 +1048,7 @@ impl Config {
                 session_affinity_header: r.session_affinity_header.clone(),
                 plugin_timeout_ms: r.plugin_timeout_ms,
                 reasoning_default_level: r.reasoning_default_level.clone(),
+                guardrail_ids: Vec::new(),
             })
             .collect();
         let teams: Vec<pb::Team> = self
@@ -1139,12 +1143,15 @@ impl Config {
                     allow_all_agents: key.allow_all_agents,
                     allowed_agents: key.allowed_agents.clone(),
                     budget_scopes: Vec::new(),
+                    guardrail_ids: Vec::new(),
                 }),
                 ..Default::default()
             });
         }
         Ok(Snapshot {
             version: 0,
+            // Standalone YAML does not support guardrails.
+            guardrails: Vec::new(),
             upstreams,
             models,
             aliases,

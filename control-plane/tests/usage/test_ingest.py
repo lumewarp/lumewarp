@@ -862,3 +862,44 @@ async def test_far_future_event_is_invalid_and_creates_no_partition(
     assert skipped == {"invalid_event": 1}
     async with session_factory() as session:
         assert (far.date()) not in await partition_days(session)
+
+
+async def test_guardrail_outcome_is_stored_and_validated(
+    session_factory: SessionFactory,
+) -> None:
+    scope_name, key = await _seed(session_factory)
+    decided = _event(key)
+    decided.guardrail_action = "denied"
+    decided.guardrail_name = "pii-redact"
+    rewritten = _event(key)
+    rewritten.guardrail_action = "rewritten"
+    unknown = _event(key)
+    unknown.guardrail_action = "blocked"
+    orphan_name = _event(key)
+    orphan_name.guardrail_name = "pii-redact"
+    mcp = _mcp_event(key)
+    mcp.guardrail_action = "denied"
+    async with session_factory() as session, session.begin():
+        assert (
+            await ingest(
+                session,
+                "gateway-a",
+                [decided, rewritten, unknown, orphan_name, mcp],
+                zone=scope_name,
+            )
+            == 2
+        )
+
+    async with session_factory() as session:
+        rows = {
+            row.request_id: row
+            for row in (
+                await session.execute(select(UsageEventRow).where(UsageEventRow.key_id == key.id))
+            ).scalars()
+        }
+    stored = rows[uuid.UUID(decided.request_id)]
+    assert (stored.guardrail_action, stored.guardrail_name) == ("denied", "pii-redact")
+    assert rows[uuid.UUID(rewritten.request_id)].guardrail_action == "rewritten"
+    assert rows[uuid.UUID(rewritten.request_id)].guardrail_name is None
+    # The invalid action, the name without an action and the MCP outcome were all skipped.
+    assert len(rows) == 2

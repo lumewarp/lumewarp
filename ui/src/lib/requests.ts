@@ -15,6 +15,8 @@ export interface RequestsSearch {
   status?: string;
   outcome?: string;
   error_code?: string;
+  /** `any` or one guardrail action. */
+  guardrail?: string;
   from?: string;
   to?: string;
   request_id?: string;
@@ -33,6 +35,7 @@ const FIELDS: (keyof RequestsSearch)[] = [
   "status",
   "outcome",
   "error_code",
+  "guardrail",
   "from",
   "to",
   "request_id",

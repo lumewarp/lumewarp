@@ -13,6 +13,9 @@ pub mod auth {
 pub mod middleware {
     wit_bindgen::generate!({ path: "../../wit", world: "middleware", pub_export_macro: true });
 }
+pub mod llm {
+    wit_bindgen::generate!({ path: "../../wit", world: "llm", pub_export_macro: true });
+}
 use router::exports::lumewarp::plugin::router_strategy as wire;
 
 /// Adapter retains the native read-only candidate API for existing policies.
@@ -149,6 +152,7 @@ impl CandidateSource for WireSource<'_> {
 }
 
 pub use auth::exports::lumewarp::plugin::upstream_auth as auth_types;
+pub use llm::exports::lumewarp::plugin::llm_middleware as llm_types;
 pub use middleware::exports::lumewarp::plugin::a2a_middleware as middleware_types;
 
 /// One configured `upstream-auth` plugin. `request.body` is empty for LLM
@@ -182,6 +186,23 @@ pub trait Middleware: Send + Sync + 'static {
 }
 pub trait ConfigureMiddleware<P>: Middleware + Sized {
     fn configure(agent: &middleware_types::AgentInfo, params: P) -> Result<Self, ConfigError>;
+}
+
+/// One configured `llm-middleware` guardrail. The gateway calls it with the LLM
+/// request body before routing; a returned [`llm_types::Deny`] is a deliberate
+/// refusal (the client sees its message in enforce mode), not a plugin failure.
+///
+/// The body must keep its `model` and `stream` values: the gateway re-parses a
+/// rewritten body and treats a changed field as a failed call.
+pub trait LlmMiddleware: Send + Sync + 'static {
+    fn on_request(
+        &self,
+        request: llm_types::RequestInfo,
+        body: Vec<u8>,
+    ) -> Result<llm_types::RequestAction, llm_types::Deny>;
+}
+pub trait ConfigureLlmMiddleware<P>: LlmMiddleware + Sized {
+    fn configure(policy: &llm_types::PolicyInfo, params: P) -> Result<Self, ConfigError>;
 }
 #[doc(hidden)]
 pub fn manifest<P: schemars::JsonSchema>(
@@ -282,6 +303,28 @@ macro_rules! register {
         }
         #[cfg(target_arch = "wasm32")]
         $crate::middleware::export!(Component with_types_in $crate::middleware);
+        #[cfg(test)] #[test] fn plugin_schema_subset() { $crate::assert_schema_subset::<$params>(); }
+    };
+    (kind: "llm-middleware", name: $name:literal, title: $title:literal, description: $description:literal,
+     params: $params:ty, middleware: $llm:ty $(,)?) => {
+        struct Component;
+        impl $crate::llm_types::Guest for Component {
+            type Policy = GuestPolicy;
+            fn manifest() -> String { $crate::manifest::<$params>("llm-middleware", $name, $title, $description) }
+        }
+        struct GuestPolicy($llm);
+        impl $crate::llm_types::GuestPolicy for GuestPolicy {
+            fn configure(info: $crate::llm_types::PolicyInfo) -> Result<$crate::llm_types::Policy, String> {
+                let params: $params = $crate::serde_json::from_str(&info.params_json).map_err(|e| e.to_string())?;
+                <$llm>::configure(&info, params)
+                    .map(|m| $crate::llm_types::Policy::new(Self(m))).map_err(|e| e.to_string())
+            }
+            fn on_request(&self, meta: $crate::llm_types::RequestInfo, body: Vec<u8>) -> Result<$crate::llm_types::RequestAction, $crate::llm_types::Deny> {
+                <$llm>::on_request(&self.0, meta, body)
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        $crate::llm::export!(Component with_types_in $crate::llm);
         #[cfg(test)] #[test] fn plugin_schema_subset() { $crate::assert_schema_subset::<$params>(); }
     };
     (kind: "router-strategy", name: $name:literal, title: $title:literal, description: $description:literal,

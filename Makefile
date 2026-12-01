@@ -68,6 +68,7 @@ export LUMEWARP_SHARED_LIMITS_REDIS_URL := redis://127.0.0.1:56379/0
 export LUMEWARP_ROUTER_PLUGIN_DIR := $(ROOT)/gateway/target/plugins/router
 export LUMEWARP_AUTH_PLUGIN_DIR := $(ROOT)/gateway/target/plugins/auth
 export LUMEWARP_A2A_MIDDLEWARE_DIR := $(ROOT)/gateway/target/plugins/a2a-middleware
+export LUMEWARP_LLM_MIDDLEWARE_DIR := $(ROOT)/gateway/target/plugins/llm-middleware
 
 ifeq ($(DEV_AUTHZ),openfga)
 export LUMEWARP_AUTHZ_BACKEND := openfga

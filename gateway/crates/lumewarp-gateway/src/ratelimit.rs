@@ -938,6 +938,7 @@ mod tests {
 
     fn caller(scopes: &[(&str, RateLimit)]) -> Caller {
         Caller::Key(Arc::new(KeyContext {
+            guardrails: Default::default(),
             key_id: "k".into(),
             team_id: "".into(),
             status: KeyStatus::Active,

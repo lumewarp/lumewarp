@@ -310,6 +310,7 @@ expect "global: zone on the gateway" '^ +value: "prod"$' "$(doc gateway-deployme
 expect "global: imageTag on both components" 'lumewarp-gateway:9.9.9' "$whole"
 expect "global: imageTag on the control plane" 'lumewarp-control-plane:9.9.9' "$whole"
 expect "plugins: fixed directories" 'value: "/etc/lumewarp/plugins/a2a-middleware"' "$(doc gateway-deployment.yaml)"
+expect "plugins: llm middleware directory" 'value: "/etc/lumewarp/plugins/llm-middleware"' "$(doc gateway-deployment.yaml)"
 
 # --- one Secret with a token per zone -----------------------------------------------------
 render two-zones --set 'global.gatewayTokens.zones={prod}'

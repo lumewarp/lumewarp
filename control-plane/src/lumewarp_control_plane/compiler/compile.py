@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 
 from lumewarp_control_plane._proto.lumewarp.config.v1 import snapshot_pb2 as pb
+from lumewarp_control_plane.compiler import guardrails as guardrail_resolution
 from lumewarp_control_plane.compiler.plugins import BUILTIN_PLUGINS, params_json
 from lumewarp_control_plane.compiler.validate import (
     DEFAULT_BODY_RESERVED_KEYS,
@@ -31,6 +32,8 @@ from lumewarp_control_plane.models import (
     ApiKey,
     CatalogName,
     GatewaySession,
+    GuardrailMode,
+    GuardrailOnError,
     InstallationAdmin,
     KeyLifecycle,
     KeyOwnerKind,
@@ -99,6 +102,14 @@ REVIEW_MODE = {
     McpReviewMode.TOFU: pb.MCP_REVIEW_MODE_TOFU,
     McpReviewMode.MANUAL: pb.MCP_REVIEW_MODE_MANUAL,
     McpReviewMode.OFF: pb.MCP_REVIEW_MODE_OFF,
+}
+GUARDRAIL_MODE = {
+    GuardrailMode.ENFORCE: pb.GUARDRAIL_MODE_ENFORCE,
+    GuardrailMode.MONITOR: pb.GUARDRAIL_MODE_MONITOR,
+}
+GUARDRAIL_ON_ERROR = {
+    GuardrailOnError.FAIL_CLOSED: pb.GUARDRAIL_ON_ERROR_FAIL_CLOSED,
+    GuardrailOnError.FAIL_OPEN: pb.GUARDRAIL_ON_ERROR_FAIL_OPEN,
 }
 DEFINITION_KIND = {
     McpDefinitionKind.TOOL: pb.MCP_DEFINITION_KIND_TOOL,
@@ -355,6 +366,14 @@ async def compile_zone(
       with every reviewed definition state; a key's effective `mcp_grants` and
       `allowed_agents` are intersected along org -> team -> owner like its model set, and
       grants naming an archived target are dropped.
+    - Guardrails are per zone: `Snapshot.guardrails` carries the definitions some
+      emitted key or name of this zone runs, a key's `EffectivePolicy.guardrail_ids` is its
+      org, team and key bindings in that order (each level by name, deduplicated), and an
+      emitted model,
+      alias or router carries its own name bindings. The write path refuses a binding that
+      would take a request over four (`compiler.guardrails.cap_violation`); the compiler
+      never drops one. Requiring `guardrail` and each `llm_middleware:<plugin>` makes an
+      older gateway NACK only itself.
     - The catalog is emitted as it is: `Model`, `Alias` (its target's current name) and
       `Router` (members with their weights and params, or splits with theirs). The gateway
       compiles the three kinds into one name lookup. `allowed_models` holds current names,
@@ -443,6 +462,25 @@ async def compile_zone(
         splits.setdefault(sr.router_id, []).append(sr)
 
     snap = pb.Snapshot(zone=zone)
+    # This zone's guardrail bindings, resolved once for the whole compile: the snapshot
+    # carries only the definitions it references, keys get their org -> team -> key list and
+    # emitted names their own. A deleted or archived key/team simply never asks for one.
+    guardrail_state = await guardrail_resolution.load(session, zone)
+    for guardrail in sorted(guardrail_state.policies.values(), key=lambda g: str(g.id)):
+        snap.guardrails.append(
+            pb.GuardrailPolicy(
+                id=str(guardrail.id),
+                name=guardrail.name,
+                mode=GUARDRAIL_MODE[guardrail.mode],
+                plugin=pb.PluginRef(
+                    plugin=guardrail.plugin,
+                    params_json=_params_json(guardrail.params or {}),
+                    timeout_ms=guardrail.timeout_ms,
+                ),
+                on_error=GUARDRAIL_ON_ERROR[guardrail.on_error],
+                max_body_bytes=guardrail.max_body_bytes,
+            )
+        )
     # Source entities the gateway would reject are left out (with a warning) instead of
     # failing the compile, so one bad routing row never blocks revocations or budget
     # blocks for the whole fleet. The API should already refuse them (422).
@@ -526,6 +564,7 @@ async def compile_zone(
                     "decision": pb.MODEL_TYPE_DECISION,
                 }[d.model_type],
             )
+            out.guardrail_ids.extend(guardrail_resolution.name_ids(guardrail_state, d.id))
             if (
                 d.price_input_nano_usd_per_mtok is not None
                 or d.price_nano_usd_per_audio_second is not None
@@ -579,6 +618,7 @@ async def compile_zone(
             params_json=_params_json(r.params) if builtin else params_json(r.params),
             # 0 = the gateway's 60 s default; meaningful only for a WASM strategy.
             plugin_timeout_ms=r.plugin_timeout_ms,
+            guardrail_ids=guardrail_resolution.name_ids(guardrail_state, r.id),
         )
         capability = f"strategy:{r.strategy}"
         if not builtin and capability not in advertised:
@@ -679,7 +719,13 @@ async def compile_zone(
             )
             warnings.append(f"alias {a.name!r} left out: {a.target_name!r} {reason}")
         else:
-            snap.aliases.append(pb.Alias(name=a.name, target=target))
+            snap.aliases.append(
+                pb.Alias(
+                    name=a.name,
+                    target=target,
+                    guardrail_ids=guardrail_resolution.name_ids(guardrail_state, a.id),
+                )
+            )
 
     # MCP servers and A2A agents. Archived rows (`deleted_at`) stay for history and are left
     # out, exactly like an archived team. Every definition state is emitted (L2): a known
@@ -927,6 +973,11 @@ async def compile_zone(
         key_policy = pb.EffectivePolicy(
             allow_all_models=key_eff.models is None,
             allowed_models=sorted(key_eff.models or ()),
+            # The request-path guardrails, in execution order: org, team, key, each level by
+            # name, deduplicated. The called name's own list is appended by the gateway.
+            guardrail_ids=guardrail_resolution.key_ids(
+                guardrail_state, org_id=org.id, team_id=team.id, key_id=k.id
+            ),
             # MCP and A2A mirror the model set: universal (`None`) means every server with
             # every approved tool / every agent. Grants naming a server or agent the
             # snapshot left out (an archived target) are dropped, so the gateway never
@@ -1077,6 +1128,17 @@ async def compile_zone(
     # gateway charges nothing locally, exactly as before the field existed.
     if budget_scopes_emitted:
         snap.budget_as_of_unix_ms = _ms(now)
+
+    # Keep only the definitions some emitted key or name runs: one bound only to an
+    # archived team, a revoked key or a name not deployed here must not require its
+    # plugin from this zone's gateways.
+    referenced = {gid for k in snap.api_keys for gid in k.policy.guardrail_ids}
+    for entities in (snap.models, snap.aliases, snap.routers):
+        referenced.update(gid for entity in entities for gid in entity.guardrail_ids)
+    kept = [g for g in snap.guardrails if g.id in referenced]
+    if len(kept) != len(snap.guardrails):
+        del snap.guardrails[:]
+        snap.guardrails.extend(kept)
 
     snap.required_capabilities.extend(capabilities_used(snap))
 

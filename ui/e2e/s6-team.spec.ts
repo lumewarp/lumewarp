@@ -206,7 +206,8 @@ test("key actions at 390 px: the table scrolls inside its card and the last acti
   for (const name of ["Rotate", "Suspend", "Revoke", "Edit"]) {
     const action = page.getByRole("tabpanel").getByRole("button", { name, exact: true });
     await action.scrollIntoViewIfNeeded();
-    await expect(action).toBeInViewport({ ratio: 1 });
+    // Sub-pixel layout can leave a fully reachable button at a ratio just under 1.
+    await expect(action).toBeInViewport({ ratio: 0.99 });
     await action.click({ trial: true });
   }
   expect(await container.evaluate((el) => el.scrollLeft)).toBeGreaterThan(0);

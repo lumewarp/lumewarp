@@ -213,7 +213,9 @@ impl Runtime {
             let kind = match descriptor.kind {
                 1 => "router-strategy",
                 2 => "upstream-auth",
-                _ => "a2a-middleware",
+                3 => "a2a-middleware",
+                4 => "llm-middleware",
+                _ => "other",
             };
             handles.entry(kind.into()).or_default().insert(
                 descriptor.name.clone(),

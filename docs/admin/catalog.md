@@ -13,7 +13,7 @@ unique across all three (`catalog_names`):
 | `/api/v1/models` | Global model definitions with prices and settings. Zone-specific upstream mappings live in model deployments; one try per call. |
 | `/api/v1/aliases` | Another name for a model or a router (`target`, its id). One level only; not for another alias. Authorized on its own. |
 | `/api/v1/routers` | A name that spreads requests over models: `strategy`, `params`, `members [{model_id, weight, params}]`. Members and fallbacks are models only. |
-| `/api/v1/plugins?kind=` | Read-only, all three plugin kinds: each descriptor with its schemas and the gateways that report it in the selected zone. |
+| `/api/v1/plugins?kind=` | Read-only, all four plugin kinds: each descriptor with its schemas and the gateways that report it in the selected zone. |
 | `/api/v1/strategies` | **Removed** (no alias): the plugins endpoint replaced it. |
 | `/api/v1/catalog` | Read-only: every name and its kind, for permission pickers. |
 

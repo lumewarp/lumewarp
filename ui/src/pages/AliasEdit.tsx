@@ -3,6 +3,7 @@ import { useState } from "react";
 import { api, type Alias } from "../api";
 import { PageLoading } from "./Access";
 import { CatalogFilter } from "../components/CatalogPicker";
+import { GuardrailSection } from "../components/Guardrails";
 import { EditPage, Section } from "../components/EditPage";
 import { required, TextField, useForm } from "../components/Form";
 import { Alert, AlertDescription } from "../components/ui/alert";
@@ -77,6 +78,7 @@ function AliasForm({ existing }: { existing?: Alias }) {
           hint="An alias cannot point at another alias."
         />
       </Section>
+      {existing && <GuardrailSection zone={zone} zoneLabel={zoneRow?.name || zone} nameId={existing.id} />}
     </EditPage>
   );
 }

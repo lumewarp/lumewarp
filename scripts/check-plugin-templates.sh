@@ -4,7 +4,7 @@
 # the Python templates with the control plane installed from control-plane/.
 # Each template is copied out of the repository first, as a user would, so a
 # path that only resolves inside the repository fails here too. Finally the
-# gateway built from this tree must load all three components.
+# gateway built from this tree must load all four components.
 #
 # Needs cargo with the wasm32-wasip2 target and uv. LUMEWARP_BIN may name a
 # gateway binary already built; otherwise one is built.
@@ -21,9 +21,9 @@ done
 
 sdk="$root/gateway/crates/lumewarp-plugin-sdk"
 patch="patch.\"https://github.com/lumewarp/lumewarp\".lumewarp-plugin-sdk.path=\"$sdk\""
-mkdir -p "$work/plugins/router" "$work/plugins/auth" "$work/plugins/a2a-middleware"
-declare -A dir=([router-strategy]=router [upstream-auth]=auth [a2a-middleware]=a2a-middleware)
-for kind in router-strategy upstream-auth a2a-middleware; do
+mkdir -p "$work/plugins/router" "$work/plugins/auth" "$work/plugins/a2a-middleware" "$work/plugins/llm-middleware"
+declare -A dir=([router-strategy]=router [upstream-auth]=auth [a2a-middleware]=a2a-middleware [llm-middleware]=llm-middleware)
+for kind in router-strategy upstream-auth a2a-middleware llm-middleware; do
   echo "== $kind"
   cp -r "$skill/templates/$kind" "$work/$kind"
   cp "$skill/templates/rust-toolchain.toml" "$work/$kind/"
@@ -60,8 +60,9 @@ fi
 listed="$(LUMEWARP_ROUTER_PLUGIN_DIR="$work/plugins/router" \
   LUMEWARP_AUTH_PLUGIN_DIR="$work/plugins/auth" \
   LUMEWARP_A2A_MIDDLEWARE_DIR="$work/plugins/a2a-middleware" \
+  LUMEWARP_LLM_MIDDLEWARE_DIR="$work/plugins/llm-middleware" \
   "$bin" plugins)"
-for expected in $'1\tmy_strategy' $'2\tmy_auth' $'3\tmy_middleware'; do
+for expected in $'1\tmy_strategy' $'2\tmy_auth' $'3\tmy_middleware' $'4\tmy_llm_middleware'; do
   grep -qF "$expected" <<<"$listed" || { echo "not loaded: $expected" >&2; echo "$listed" >&2; exit 1; }
 done
 echo "ok"
