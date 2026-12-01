@@ -367,8 +367,9 @@ async def compile_zone(
       `allowed_agents` are intersected along org -> team -> owner like its model set, and
       grants naming an archived target are dropped.
     - Guardrails are per zone: `Snapshot.guardrails` carries the definitions some
-      emitted key or name of this zone runs, a key's `EffectivePolicy.guardrail_ids` is its org, team and
-      key bindings in that order (each level by name, deduplicated), and an emitted model,
+      emitted key or name of this zone runs, a key's `EffectivePolicy.guardrail_ids` is its
+      org, team and key bindings in that order (each level by name, deduplicated), and an
+      emitted model,
       alias or router carries its own name bindings. The write path refuses a binding that
       would take a request over four (`compiler.guardrails.cap_violation`); the compiler
       never drops one. Requiring `guardrail` and each `llm_middleware:<plugin>` makes an
