@@ -51,9 +51,9 @@ message UsageEvent {
   // The model that finally served the request; prices and cost follow it.
   // Empty when no model was selected.
   string model = 8;
-  // Endpoint: chat_completions | completions | responses | embeddings |
-  // audio_transcriptions | audio_translations | decisions | systemone | mcp |
-  // a2a. The model type follows from it.
+  // Endpoint: chat_completions | completions | responses | messages |
+  // embeddings | audio_transcriptions | audio_translations | decisions |
+  // systemone | mcp | a2a. The model type follows from it.
   string endpoint = 9;
   uint32 status = 10;
   bool stream = 11;

@@ -119,6 +119,7 @@ enum Endpoint {
     Completions,
     Embeddings,
     Responses,
+    Messages,
     Decisions,
     SystemOne,
 }
@@ -130,6 +131,7 @@ impl Endpoint {
             "/v1/completions" => Some(Self::Completions),
             "/v1/embeddings" => Some(Self::Embeddings),
             "/v1/responses" => Some(Self::Responses),
+            "/v1/messages" => Some(Self::Messages),
             "/v1/decisions" => Some(Self::Decisions),
             "/v1/systemone" => Some(Self::SystemOne),
             _ => None,
@@ -147,12 +149,80 @@ struct Fields<'a> {
     stream_options: StreamOptions,
     #[serde(borrow)]
     input: Option<&'a RawValue>,
+    /// Anthropic Messages only: the gateway refuses a non-positive value.
+    #[serde(default)]
+    max_tokens: Option<u32>,
+    /// The first tool name labels a `tool_use`/`tool_calls` fixture; null is
+    /// accepted because some clients send it when no tools are offered.
+    #[serde(default, borrow)]
+    tools: Option<Vec<MessageTool<'a>>>,
 }
 
 #[derive(Default, Deserialize)]
 struct StreamOptions {
     #[serde(default)]
     include_usage: bool,
+}
+
+#[derive(Deserialize)]
+struct MessageTool<'a> {
+    /// Anthropic Messages and Responses shape.
+    #[serde(borrow, default)]
+    name: Option<Cow<'a, str>>,
+    /// Chat completions shape.
+    #[serde(borrow, default)]
+    function: Option<MessageFunction<'a>>,
+}
+
+impl MessageTool<'_> {
+    fn name(&self) -> Option<&str> {
+        self.name
+            .as_deref()
+            .or_else(|| self.function.as_ref()?.name.as_deref())
+    }
+}
+
+#[derive(Deserialize)]
+struct MessageFunction<'a> {
+    #[serde(borrow, default)]
+    name: Option<Cow<'a, str>>,
+}
+
+/// `x-mock-scenario` switches the fixture without changing the request body;
+/// absent or unknown values keep the default text response.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scenario {
+    Default,
+    /// Chat/completions: `reasoning_content` deltas before the text.
+    Reasoning,
+    /// Chat/completions: `tool_calls` deltas with JSON argument fragments.
+    ToolCalls,
+    /// Anthropic Messages: one `tool_use` block, `stop_reason: tool_use`.
+    ToolUse,
+    /// Anthropic Messages: a thinking block before the text block.
+    Thinking,
+}
+
+impl Scenario {
+    fn from_headers(headers: &hyper::HeaderMap) -> Self {
+        match headers
+            .get("x-mock-scenario")
+            .and_then(|value| value.to_str().ok())
+        {
+            Some("reasoning") => Self::Reasoning,
+            Some("tool_calls") => Self::ToolCalls,
+            Some("tool_use") => Self::ToolUse,
+            Some("thinking") => Self::Thinking,
+            _ => Self::Default,
+        }
+    }
+}
+
+/// The chat fixture switch plus the request details it needs.
+struct ChatFixture<'a> {
+    scenario: Scenario,
+    include_usage: bool,
+    tool_name: &'a str,
 }
 
 struct Payloads {
@@ -172,6 +242,76 @@ fn response_usage(chunks: u32) -> Value {
 
 fn event(value: Value) -> Bytes {
     Bytes::from(format!("data: {value}\n\n"))
+}
+
+/// A named SSE frame, the form Anthropic Messages streams use.
+fn sse_event(name: &str, value: Value) -> Bytes {
+    Bytes::from(format!("event: {name}\ndata: {value}\n\n"))
+}
+
+/// A chat completion chunk carrying one delta.
+fn chat_chunk(model: &str, delta: Value, finish_reason: Option<&str>) -> Value {
+    json!({"id":"mock-001", "object":"chat.completion.chunk", "created":1700000000,
+        "model":model, "choices":[{"index":0,"delta":delta,"finish_reason":finish_reason}],
+        "usage":Value::Null})
+}
+
+const TOOL_INPUT: &str = r#"{"location":"Paris"}"#;
+const REASONING: &str = "Let me check the weather first.";
+const THINKING: &str = "The user asks about the weather; I should call the tool.";
+const SIGNATURE: &str = "mock-thinking-signature";
+
+/// Split an ASCII JSON fixture into at most `parts` non-empty byte slices.
+fn fragments(input: &str, parts: u32) -> Vec<String> {
+    let parts = usize::try_from(parts.max(1)).unwrap_or(1).min(input.len());
+    let mut output = Vec::with_capacity(parts);
+    let mut start = 0;
+    for index in 0..parts {
+        let remaining = parts - index;
+        let end = start + (input.len() - start).div_ceil(remaining);
+        output.push(input[start..end].to_owned());
+        start = end;
+    }
+    output
+}
+
+fn anthropic_message(model: &str, content: Value, stop_reason: &str, output_tokens: u32) -> Value {
+    json!({
+        "id": "msg_mock-001",
+        "type": "message",
+        "role": "assistant",
+        "model": model,
+        "content": content,
+        "stop_reason": stop_reason,
+        "stop_sequence": Value::Null,
+        "usage": {
+            "input_tokens": 8,
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 0,
+            "output_tokens": output_tokens,
+        },
+    })
+}
+
+fn message_start(model: &str) -> Value {
+    json!({
+        "type": "message_start",
+        "message": {
+            "id": "msg_mock-001",
+            "type": "message",
+            "role": "assistant",
+            "content": [],
+            "model": model,
+            "stop_reason": Value::Null,
+            "stop_sequence": Value::Null,
+            "usage": {
+                "input_tokens": 8,
+                "cache_creation_input_tokens": 0,
+                "cache_read_input_tokens": 0,
+                "output_tokens": 1,
+            },
+        },
+    })
 }
 
 fn response_object(model: &str, chunks: u32) -> Value {
@@ -326,6 +466,7 @@ impl App {
         &self,
         request: Request<hyper::body::Incoming>,
     ) -> Result<Response<Body>, std::io::Error> {
+        let anthropic = request.uri().path() == "/v1/messages";
         if request.method() == Method::POST && request.uri().path() == "/fault" {
             let status = request
                 .uri()
@@ -383,10 +524,12 @@ impl App {
                 }
             });
         if (400..=599).contains(&status) {
-            let mut response = error(
-                StatusCode::from_u16(status).expect("validated status"),
-                "Injected upstream failure",
-            );
+            let status = StatusCode::from_u16(status).expect("validated status");
+            let mut response = if anthropic {
+                anthropic_error(status, "api_error", "Injected upstream failure")
+            } else {
+                error(status, "Injected upstream failure")
+            };
             if let Some(value) = request.headers().get("x-mock-retry-after") {
                 response
                     .headers_mut()
@@ -417,24 +560,49 @@ impl App {
             return self.transcribe(request).await;
         }
         let Some(endpoint) = Endpoint::from_path(path) else {
-            return error(StatusCode::NOT_FOUND, "Unknown endpoint");
+            return if path.starts_with("/v1/messages") {
+                anthropic_error(StatusCode::NOT_FOUND, "not_found_error", "Unknown endpoint")
+            } else {
+                error(StatusCode::NOT_FOUND, "Unknown endpoint")
+            };
         };
+        let anthropic = endpoint == Endpoint::Messages;
         let chat = endpoint == Endpoint::Chat;
         let embeddings = endpoint == Endpoint::Embeddings;
         let (parts, body) = request.into_parts();
         let Ok(body) = body.collect().await else {
-            return error(StatusCode::BAD_REQUEST, "Cannot read body");
+            return if anthropic {
+                anthropic_error(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request_error",
+                    "Cannot read body",
+                )
+            } else {
+                error(StatusCode::BAD_REQUEST, "Cannot read body")
+            };
         };
         let body = body.to_bytes();
         // Validate the entire JSON (including UTF-8 in otherwise ignored fields)
         // before extracting fields or reflecting the raw body in echo mode.
+        let invalid_json = || {
+            if anthropic {
+                anthropic_error(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request_error",
+                    "Invalid JSON request",
+                )
+            } else {
+                error(StatusCode::BAD_REQUEST, "Invalid JSON request")
+            }
+        };
         let Ok(raw) = serde_json::from_slice::<&RawValue>(&body) else {
-            return error(StatusCode::BAD_REQUEST, "Invalid JSON request");
+            return invalid_json();
         };
         let Ok(fields) = serde_json::from_str::<Fields<'_>>(raw.get()) else {
-            return error(StatusCode::BAD_REQUEST, "Invalid JSON request");
+            return invalid_json();
         };
         let model = fields.model.as_deref().unwrap_or("mock");
+        let scenario = Scenario::from_headers(&parts.headers);
         let echo = if self.options.echo {
             let headers: serde_json::Map<String, Value> = parts
                 .headers
@@ -469,7 +637,7 @@ impl App {
         let streaming = fields.stream
             && matches!(
                 endpoint,
-                Endpoint::Chat | Endpoint::Completions | Endpoint::Responses
+                Endpoint::Chat | Endpoint::Completions | Endpoint::Responses | Endpoint::Messages
             );
         let headers_first = self.options.headers_first && streaming;
         if !headers_first {
@@ -511,6 +679,35 @@ impl App {
         }
         if endpoint == Endpoint::Responses {
             return self.responses(model, streaming, echo, headers_first);
+        }
+        let tool_name = fields
+            .tools
+            .iter()
+            .flatten()
+            .find_map(MessageTool::name)
+            .unwrap_or("get_weather");
+        if endpoint == Endpoint::Messages {
+            if fields.max_tokens == Some(0) {
+                return anthropic_error(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request_error",
+                    "max_tokens must be a positive integer",
+                );
+            }
+            return self.messages(model, streaming, scenario, tool_name, echo, headers_first);
+        }
+        if chat && matches!(scenario, Scenario::Reasoning | Scenario::ToolCalls) {
+            return self.chat_scenario(
+                model,
+                ChatFixture {
+                    scenario,
+                    include_usage: fields.stream_options.include_usage,
+                    tool_name,
+                },
+                streaming,
+                echo,
+                headers_first,
+            );
         }
         let payload = if model == "mock" {
             if chat {
@@ -604,6 +801,266 @@ impl App {
                 index += 1;
             }
             yield Ok(Frame::data(payload.completed.clone()));
+        };
+        sse_response(stream)
+    }
+
+    /// `POST /v1/messages`: the Anthropic Messages object, or its named SSE
+    /// events. `x-mock-scenario: tool_use|thinking` changes the fixture; the
+    /// default is one text block and `stop_reason: end_turn`.
+    fn messages(
+        &self,
+        model: &str,
+        streaming: bool,
+        scenario: Scenario,
+        tool_name: &str,
+        echo: Option<Bytes>,
+        headers_first: bool,
+    ) -> Response<Body> {
+        let chunks = self.options.stream_chunks;
+        let stop_reason = if scenario == Scenario::ToolUse {
+            "tool_use"
+        } else {
+            "end_turn"
+        };
+        if !streaming {
+            let content = match scenario {
+                Scenario::ToolUse => json!([{
+                    "type": "tool_use",
+                    "id": "toolu_mock_001",
+                    "name": tool_name,
+                    "input": serde_json::from_str::<Value>(TOOL_INPUT).expect("fixture is JSON"),
+                }]),
+                Scenario::Thinking => json!([
+                    {"type": "thinking", "thinking": THINKING, "signature": SIGNATURE},
+                    {"type": "text", "text": "Hello from mock."},
+                ]),
+                _ => json!([{"type": "text", "text": "Hello from mock."}]),
+            };
+            return response(
+                StatusCode::OK,
+                "application/json",
+                Bytes::from(anthropic_message(model, content, stop_reason, chunks).to_string()),
+            );
+        }
+        let (interval, duration) = self.options.content_timing();
+        let prefill = Duration::from_millis(if headers_first {
+            self.options.latency_ms
+        } else {
+            0
+        });
+        let model = model.to_owned();
+        let tool_name = tool_name.to_owned();
+        let tool_parts = fragments(TOOL_INPUT, chunks);
+        let stream = async_stream::stream! {
+            if !prefill.is_zero() {
+                tokio::time::sleep(prefill).await;
+            }
+            if let Some(echo) = echo {
+                let mut frame = Vec::with_capacity(echo.len() + 16);
+                frame.extend_from_slice(b"event: echo\ndata: ");
+                frame.extend_from_slice(&echo);
+                frame.extend_from_slice(b"\n\n");
+                yield Ok::<_, Infallible>(Frame::data(Bytes::from(frame)));
+            }
+            yield Ok(Frame::data(sse_event("message_start", message_start(&model))));
+            yield Ok(Frame::data(sse_event("ping", json!({"type": "ping"}))));
+            if scenario == Scenario::ToolUse {
+                yield Ok(Frame::data(sse_event("content_block_start", json!({
+                    "type": "content_block_start",
+                    "index": 0,
+                    "content_block": {
+                        "type": "tool_use",
+                        "id": "toolu_mock_001",
+                        "name": tool_name,
+                        "input": {},
+                    },
+                }))));
+                for (index, part) in tool_parts.iter().enumerate() {
+                    if index > 0 && !interval.is_zero() {
+                        tokio::time::sleep(interval).await;
+                    }
+                    yield Ok(Frame::data(sse_event("content_block_delta", json!({
+                        "type": "content_block_delta",
+                        "index": 0,
+                        "delta": {"type": "input_json_delta", "partial_json": part},
+                    }))));
+                }
+                yield Ok(Frame::data(sse_event("content_block_stop", json!({
+                    "type": "content_block_stop",
+                    "index": 0,
+                }))));
+            } else {
+                let text_index = u32::from(scenario == Scenario::Thinking);
+                if scenario == Scenario::Thinking {
+                    yield Ok(Frame::data(sse_event("content_block_start", json!({
+                        "type": "content_block_start",
+                        "index": 0,
+                        "content_block": {"type": "thinking", "thinking": "", "signature": ""},
+                    }))));
+                    yield Ok(Frame::data(sse_event("content_block_delta", json!({
+                        "type": "content_block_delta",
+                        "index": 0,
+                        "delta": {"type": "thinking_delta", "thinking": THINKING},
+                    }))));
+                    yield Ok(Frame::data(sse_event("content_block_delta", json!({
+                        "type": "content_block_delta",
+                        "index": 0,
+                        "delta": {"type": "signature_delta", "signature": SIGNATURE},
+                    }))));
+                    yield Ok(Frame::data(sse_event("content_block_stop", json!({
+                        "type": "content_block_stop",
+                        "index": 0,
+                    }))));
+                }
+                yield Ok(Frame::data(sse_event("content_block_start", json!({
+                    "type": "content_block_start",
+                    "index": text_index,
+                    "content_block": {"type": "text", "text": ""},
+                }))));
+                let deadline = duration.map(|duration| Instant::now() + duration);
+                let mut index = 0_u32;
+                loop {
+                    if deadline.is_none() && index >= chunks { break; }
+                    if index > 0 && !interval.is_zero() { tokio::time::sleep(interval).await; }
+                    if deadline.is_some_and(|deadline| Instant::now() >= deadline) { break; }
+                    yield Ok(Frame::data(sse_event("content_block_delta", json!({
+                        "type": "content_block_delta",
+                        "index": text_index,
+                        "delta": {"type": "text_delta", "text": "hello "},
+                    }))));
+                    index += 1;
+                }
+                yield Ok(Frame::data(sse_event("content_block_stop", json!({
+                    "type": "content_block_stop",
+                    "index": text_index,
+                }))));
+            }
+            yield Ok(Frame::data(sse_event("message_delta", json!({
+                "type": "message_delta",
+                "delta": {"stop_reason": stop_reason, "stop_sequence": Value::Null},
+                "usage": {"output_tokens": chunks},
+            }))));
+            yield Ok(Frame::data(sse_event("message_stop", json!({"type": "message_stop"}))));
+        };
+        sse_response(stream)
+    }
+
+    /// Chat completions with `reasoning_content` or `tool_calls` deltas,
+    /// selected by `x-mock-scenario`; the default chat fixture is untouched.
+    fn chat_scenario(
+        &self,
+        model: &str,
+        fixture: ChatFixture<'_>,
+        streaming: bool,
+        echo: Option<Bytes>,
+        headers_first: bool,
+    ) -> Response<Body> {
+        let ChatFixture {
+            scenario,
+            include_usage,
+            tool_name,
+        } = fixture;
+        let chunks = self.options.stream_chunks;
+        if !streaming {
+            let (message, finish) = match scenario {
+                Scenario::ToolCalls => (
+                    json!({
+                        "role": "assistant",
+                        "content": Value::Null,
+                        "tool_calls": [{
+                            "id": "call_mock_001",
+                            "type": "function",
+                            "function": {"name": tool_name, "arguments": TOOL_INPUT},
+                        }],
+                    }),
+                    "tool_calls",
+                ),
+                _ => (
+                    json!({
+                        "role": "assistant",
+                        "content": "Hello from mock.",
+                        "reasoning_content": REASONING,
+                    }),
+                    "stop",
+                ),
+            };
+            let body = json!({
+                "id": "mock-001",
+                "object": "chat.completion",
+                "created": 1700000000,
+                "model": model,
+                "choices": [{"index": 0, "message": message, "finish_reason": finish}],
+                "usage": usage(chunks),
+            });
+            return response(
+                StatusCode::OK,
+                "application/json",
+                Bytes::from(body.to_string()),
+            );
+        }
+        let (interval, duration) = self.options.content_timing();
+        let prefill = Duration::from_millis(if headers_first {
+            self.options.latency_ms
+        } else {
+            0
+        });
+        let model = model.to_owned();
+        let tool_name = tool_name.to_owned();
+        let tool_parts = fragments(TOOL_INPUT, chunks);
+        let stream = async_stream::stream! {
+            if !prefill.is_zero() {
+                tokio::time::sleep(prefill).await;
+            }
+            if let Some(echo) = echo {
+                let mut frame = Vec::with_capacity(echo.len() + 8);
+                frame.extend_from_slice(b"data: ");
+                frame.extend_from_slice(&echo);
+                frame.extend_from_slice(b"\n\n");
+                yield Ok::<_, Infallible>(Frame::data(Bytes::from(frame)));
+            }
+            match scenario {
+                Scenario::ToolCalls => {
+                    yield Ok(Frame::data(event(chat_chunk(&model, json!({
+                        "role": "assistant",
+                        "tool_calls": [{
+                            "index": 0,
+                            "id": "call_mock_001",
+                            "type": "function",
+                            "function": {"name": tool_name, "arguments": ""},
+                        }],
+                    }), None))));
+                    for (index, part) in tool_parts.iter().enumerate() {
+                        if index > 0 && !interval.is_zero() {
+                            tokio::time::sleep(interval).await;
+                        }
+                        yield Ok(Frame::data(event(chat_chunk(&model, json!({
+                            "tool_calls": [{"index": 0, "function": {"arguments": part}}],
+                        }), None))));
+                    }
+                    yield Ok(Frame::data(event(chat_chunk(&model, json!({}), Some("tool_calls")))));
+                }
+                _ => {
+                    yield Ok(Frame::data(event(chat_chunk(&model, json!({
+                        "role": "assistant",
+                        "reasoning_content": REASONING,
+                    }), None))));
+                    let deadline = duration.map(|duration| Instant::now() + duration);
+                    let mut index = 0_u32;
+                    loop {
+                        if deadline.is_none() && index >= chunks { break; }
+                        if index > 0 && !interval.is_zero() { tokio::time::sleep(interval).await; }
+                        if deadline.is_some_and(|deadline| Instant::now() >= deadline) { break; }
+                        yield Ok(Frame::data(event(chat_chunk(&model, json!({"content": "hello "}), None))));
+                        index += 1;
+                    }
+                    yield Ok(Frame::data(event(chat_chunk(&model, json!({}), Some("stop")))));
+                }
+            }
+            if include_usage {
+                yield Ok(Frame::data(chat_usage_chunk(&model, chunks)));
+            }
+            yield Ok(Frame::data(Bytes::from_static(b"data: [DONE]\n\n")));
         };
         sse_response(stream)
     }
@@ -876,6 +1333,25 @@ fn response(status: StatusCode, content_type: &'static str, data: Bytes) -> Resp
 
 fn error(status: StatusCode, message: &str) -> Response<Body> {
     response(status, "application/json", Bytes::from(json!({"error":{"message":message,"type":"invalid_request_error","param":null,"code":status.as_u16()}}).to_string()))
+}
+
+/// The Anthropic error envelope; `error_type` is the API's own taxonomy
+/// (`invalid_request_error`, `not_found_error`, `api_error`, ...).
+fn anthropic_error(status: StatusCode, error_type: &str, message: &str) -> Response<Body> {
+    response(
+        status,
+        "application/json",
+        Bytes::from(
+            json!({"type":"error","error":{"type":error_type,"message":message}}).to_string(),
+        ),
+    )
+}
+
+fn chat_usage_chunk(model: &str, chunks: u32) -> Bytes {
+    event(
+        json!({"id":"mock-001", "object":"chat.completion.chunk", "created":1700000000,
+        "model":model, "choices":[], "usage":usage(chunks)}),
+    )
 }
 
 fn sse_response<S>(stream: S) -> Response<Body>

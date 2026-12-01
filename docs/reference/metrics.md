@@ -15,6 +15,8 @@ the whole process, so counters are never reset by a config change.
 | `lumewarp_gateway_info` | Gauge | `zone`, `gateway_id`, `version`; always `1`. |
 | `lumewarp_rate_limited_total` | Counter | `scope` (`key`, `team`, `member`, `org`, `service_account`, `other`); the gateway's own 429 for a rate limit. |
 | `lumewarp_request_attempts` | Histogram | `requested`; upstream attempts per request, buckets 1, 2, 3, 4, 5, 8. |
+| `lumewarp_messages_requests_total` | Counter | `mode` (`passthrough`, `translate`); one per `/v1/messages` upstream attempt that reached dispatch. |
+| `lumewarp_messages_dropped_fields_total` | Counter | `field` (`cache_control`, `metadata`, `context_management`, `service_tier`, `speed`, `container`, `diagnostics`, `inference_geo`, `top_k`, or `other`); one per Anthropic top-level request field the chat translation dropped, per translation. Fields inside blocks and tools are dropped without a count. |
 | `lumewarp_request_duration_seconds` | Histogram | `requested`, `endpoint`, `model` |
 | `lumewarp_gateway_overhead_seconds` | Histogram | `endpoint` |
 | `lumewarp_request_body_read_seconds` | Histogram | `endpoint` |
@@ -78,7 +80,7 @@ Label semantics:
   `upstream_model`. Unknown requested names use the fixed label `unknown`; other pre-routing rejections and local
   endpoints use `requested=""` / `model=""`. Arbitrary client names never become
   labels; they are kept only in the usage event.
-- `endpoint` is `chat_completions`, `completions`, `responses`, `embeddings`,
+- `endpoint` is `chat_completions`, `completions`, `responses`, `messages`, `embeddings`,
   `audio_transcriptions`, `audio_translations`, `decisions`, `systemone`, or `models`; local
   health/admin/other paths use bounded `healthz`, `metrics`, or `other` labels.
 - `model` is the configured model name, also in `lumewarp_fallbacks_total`, where

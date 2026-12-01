@@ -42,6 +42,10 @@ An **upstream** is an OpenAI-compatible endpoint: its base URL and how to authen
 it. Upstreams belong to a zone; a model's deployment binds the global model name to an
 upstream in that same zone. Clients never name an upstream.
 
+Clients may also call the Anthropic Messages API at `/v1/messages`. A `vllm` upstream
+receives it natively; every other kind gets it translated to chat completions inside the
+gateway. The upstream itself stays OpenAI-compatible.
+
 Every name has a **model type** that decides which endpoints may call it: `llm`,
 `embedding`, `transcription` or `decision`.
 

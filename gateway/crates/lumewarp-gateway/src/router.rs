@@ -47,6 +47,10 @@ pub struct Model {
     /// Reported with usage and spans: what served the request at that moment.
     pub upstream: Arc<str>,
     pub upstream_model: Arc<str>,
+    /// The upstream's protocol kind, which decides the `/v1/messages` mode:
+    /// VLLM answers it natively (passthrough), everything else is translated
+    /// to chat completions.
+    pub kind: pb::UpstreamKind,
     // Each absolute URI contains its precompiled endpoint PathAndQuery.
     pub endpoints: [Uri; ENDPOINTS],
     pub model_type: pb::ModelType,
@@ -850,9 +854,20 @@ impl RoutingTable {
                 Uri::from_parts(parts)
                     .map_err(|_| invalid(format!("upstream {name:?} has an invalid URL")))
             };
+            let kind = pb::UpstreamKind::try_from(upstream.kind).expect("validated kind");
+            // Only vLLM serves Anthropic Messages natively; every other kind
+            // takes the translated chat path, so the messages slot points at
+            // chat/completions and the attempt loop adds no query.
             let endpoints: [Uri; ENDPOINTS] = crate::endpoint::ENDPOINTS
                 .iter()
-                .map(|spec| endpoint(spec.upstream_suffix))
+                .map(|spec| {
+                    let suffix = if spec.label == "messages" && kind != pb::UpstreamKind::Vllm {
+                        "/chat/completions"
+                    } else {
+                        spec.upstream_suffix
+                    };
+                    endpoint(suffix)
+                })
                 .collect::<Result<Vec<_>, _>>()?
                 .try_into()
                 .expect("endpoint count");
@@ -923,6 +938,7 @@ impl RoutingTable {
                     stream_usage_mode,
                     healthy,
                     upstream.circuit_breaker,
+                    kind,
                 ),
             );
         }
@@ -952,6 +968,7 @@ impl RoutingTable {
                 stream_usage_mode,
                 healthy,
                 circuit,
+                kind,
             ) = &upstreams[d.upstream.as_str()];
             metrics.register_model(&d.name);
             let transform = Transform::compile(d)
@@ -993,6 +1010,7 @@ impl RoutingTable {
                     name: d.name.clone(),
                     upstream: upstream_name.clone(),
                     upstream_model: d.upstream_model.as_str().into(),
+                    kind: *kind,
                     model_type: pb::ModelType::try_from(d.r#type).expect("validated type"),
                     endpoints: endpoints.clone(),
                     host: host.clone(),

@@ -17,24 +17,27 @@ use crate::{
 
 const DESCRIPTION: &str = "\
 The data plane of Lumewarp: the API that clients call. It proxies OpenAI-compatible \
-requests to the model, alias or router named in the request, and proxies MCP servers and \
-A2A agents.
+requests to the model, alias or router named in the request, offers Anthropic Messages \
+at `/v1/messages`, and proxies MCP servers and A2A agents.
 
 ## Authentication
 
-`/v1/*` takes a virtual API key as `Authorization: Bearer lw-…`. The MCP and A2A endpoints \
+`/v1/*` takes a virtual API key as `Authorization: Bearer lw-…`. `/v1/messages` also takes \
+exactly one `x-api-key` header, alone or with a bearer carrying the same key. The MCP and A2A endpoints \
 take the same key in exactly one `X-Lumewarp-Key` header and do not accept a bearer. A \
 standalone gateway configured with open authentication accepts `/v1/*` without a key; MCP \
 and A2A always need one.
 
-## Bodies pass through
+## Bodies
 
 A proxied request must be a JSON object (or a multipart form, for audio) with exactly one \
-string `model`: the name of a model, an alias or a router. The gateway rewrites that field \
-to the upstream's model name and leaves every other byte as it is, so any field the \
-upstream understands works, including ones this document does not list. Responses are not \
-translated either, except that `model` in the response is the name the client called. A \
-stream is forwarded event by event.
+string `model`: the name of a model, an alias or a router. On every endpoint but \
+`/v1/messages`, the gateway rewrites that field to the upstream's model name and leaves \
+every other byte as it is, so any field the upstream understands works, including ones \
+this document does not list, and the response is not translated. `/v1/messages` follows \
+Anthropic's API: a vLLM upstream receives it natively with only `model` replaced, while \
+every other upstream receives a translated chat completions request and its response \
+(including SSE) is translated back. A stream is forwarded event by event.
 
 ## Request id
 
@@ -43,15 +46,22 @@ it, so it is the value to quote when asking about one request.
 
 ## Errors
 
-An error the gateway produces is OpenAI-shaped:
+An error the gateway produces on the OpenAI-compatible endpoints is OpenAI-shaped:
 
 ```json
 {\"error\": {\"message\": \"Model not found\", \"type\": \"invalid_request_error\", \"param\": null, \"code\": \"model_not_found\"}}
 ```
 
-`code` is stable and is listed with each response below. An HTTP error the upstream \
-answers with is passed through unchanged and does not use these codes. MCP and A2A report \
-protocol errors as JSON-RPC errors inside a 200 response.
+On `/v1/messages` it is Anthropic-shaped, with the gateway's code in `error.lumewarp_code`:
+
+```json
+{\"type\": \"error\", \"error\": {\"type\": \"not_found_error\", \"message\": \"Model not found\", \"lumewarp_code\": \"model_not_found\"}}
+```
+
+`code` (or `lumewarp_code`) is stable and is listed with each response below. An HTTP \
+error the upstream answers with is passed through unchanged, except on the translated \
+`/v1/messages` path where it is wrapped in the Anthropic envelope; neither uses these \
+codes. MCP and A2A report protocol errors as JSON-RPC errors inside a 200 response.
 
 ## Listeners
 
@@ -61,6 +71,7 @@ admin listener only. `/healthz` is on both.
 
 const KEY_BEARER: &str = "ApiKey";
 const KEY_HEADER: &str = "LumewarpKey";
+const KEY_ANTHROPIC: &str = "AnthropicKey";
 
 /// The whole document. Deterministic: object keys are sorted by `serde_json`.
 pub fn document() -> Value {
@@ -90,7 +101,7 @@ pub fn document() -> Value {
             "license": {"name": "Apache-2.0", "identifier": "Apache-2.0"},
         },
         "tags": [
-            {"name": "models", "description": "OpenAI-compatible endpoints. Each serves one model type; calling a name of another type answers 400 `model_type_mismatch`."},
+            {"name": "models", "description": "LLM and other model endpoints. Each serves one model type; calling a name of another type answers 400 `model_type_mismatch`. `/v1/messages` is Anthropic's API; the others are OpenAI-compatible."},
             {"name": "mcp", "description": "Model Context Protocol, revision 2025-11-25 over Streamable HTTP."},
             {"name": "a2a", "description": "Agent2Agent protocol 1.0 over JSON-RPC and SSE."},
             {"name": "health", "description": "Liveness, readiness and metrics. No authentication."},
@@ -109,6 +120,12 @@ pub fn document() -> Value {
                     "in": "header",
                     "name": "X-Lumewarp-Key",
                     "description": "A virtual API key (`lw-…`) in exactly one `X-Lumewarp-Key` header. A key whose budget is exhausted is still accepted here: MCP and A2A requests are not billed.",
+                },
+                KEY_ANTHROPIC: {
+                    "type": "apiKey",
+                    "in": "header",
+                    "name": "x-api-key",
+                    "description": "A virtual API key (`lw-…`) in exactly one `x-api-key` header. Accepted on `/v1/messages` only, alone or with an `Authorization` bearer carrying the same key; two different keys are 401.",
                 },
             },
             "schemas": schemas(),
@@ -175,6 +192,37 @@ fn schemas() -> Value {
             },
             "additionalProperties": true,
             "description": "Every other part is forwarded to the upstream untouched.",
+        },
+        "MessagesRequest": {
+            "type": "object",
+            "required": ["model", "max_tokens", "messages"],
+            "properties": {
+                "model": {"type": "string", "description": "The name of a model, an alias or a router the key is granted."},
+                "max_tokens": {"type": "integer", "minimum": 1, "description": "Required and positive; bounded by the model's max_output_tokens when one is configured."},
+                "stream": {"type": ["boolean", "null"], "description": "Null or absent means false."},
+                "messages": {"type": "array", "items": {"type": "object", "additionalProperties": true}, "description": "The Anthropic conversation."},
+                "system": {"type": ["string", "array"], "items": {"type": "object", "additionalProperties": true}, "description": "An Anthropic system prompt: a string or an array of text blocks."},
+                "tools": {"type": "array", "items": {"type": "object", "additionalProperties": true}, "description": "Anthropic tool definitions."},
+            },
+            "additionalProperties": true,
+            "description": "An Anthropic Messages request. A field that cannot be translated (a document block, a server tool, ...) is refused with 400.",
+        },
+        "AnthropicError": {
+            "type": "object",
+            "required": ["type", "error"],
+            "properties": {
+                "type": {"type": "string", "enum": ["error"]},
+                "error": {
+                    "type": "object",
+                    "required": ["type", "message"],
+                    "properties": {
+                        "type": {"type": "string", "description": "Anthropic's error class, derived from the status."},
+                        "message": {"type": "string", "description": "For people; may change."},
+                        "lumewarp_code": {"type": "string", "description": "The gateway's code when the gateway produced the error; absent on a wrapped upstream error."},
+                    },
+                    "additionalProperties": true,
+                },
+            },
         },
         "ModelList": {
             "type": "object",
@@ -261,7 +309,9 @@ fn ok(description: &str, content: Value) -> Map<String, Value> {
 
 fn proxied(endpoint: &Endpoint) -> Value {
     let kind = type_name(endpoint.model_type);
+    let messages = endpoint.label == "messages";
     let (media, schema) = match endpoint.body {
+        BodyKind::Json if messages => ("application/json", "MessagesRequest"),
         BodyKind::Json => ("application/json", "ProxiedRequest"),
         BodyKind::Multipart => ("multipart/form-data", "ProxiedForm"),
     };
@@ -270,24 +320,56 @@ fn proxied(endpoint: &Endpoint) -> Value {
     if endpoint.body == BodyKind::Json {
         content["text/event-stream"] = json!({"schema": {"type": "string"}});
     }
+    let description = if messages {
+        "Serves `llm` names with Anthropic's Messages API. A vLLM upstream receives the request at its `/messages` with only `model` replaced, and its response and errors pass through. Every other upstream receives a translated `/chat/completions` request, and its response (including SSE) is translated back to Anthropic's format. Errors the gateway produces use Anthropic's `{\"type\":\"error\",\"error\":{...}}` envelope with `error.lumewarp_code`.".to_owned()
+    } else {
+        format!(
+            "Serves `{kind}` names. The request is forwarded to the upstream's `{}` with `model` replaced by the upstream's model name, and the upstream's response is returned as it arrives.",
+            endpoint.upstream_suffix,
+        )
+    };
+    let security = if messages {
+        json!([{KEY_BEARER: []}, {KEY_ANTHROPIC: []}])
+    } else {
+        json!([{KEY_BEARER: []}])
+    };
+    let mut responses = with_errors(
+        ok(
+            if messages {
+                "An Anthropic message, or its event stream: the upstream's own from a `vllm` upstream, built by the gateway from the chat completion otherwise. `model` is the name the client called."
+            } else {
+                "The upstream's response, with any status it answered. `model` is the name the client called."
+            },
+            content,
+        ),
+        &[Scope::Any, Scope::Llm],
+        &[400, 401, 403, 404, 408, 413, 429, 502, 503, 504],
+    );
+    if messages {
+        if let Value::Object(map) = &mut responses {
+            for (status, response) in map.iter_mut() {
+                if status.starts_with('2') {
+                    continue;
+                }
+                response["content"] = json!({
+                    "application/json": {
+                        "schema": {"$ref": "#/components/schemas/AnthropicError"}
+                    }
+                });
+            }
+        }
+    }
     json!({
         "tags": ["models"],
         "operationId": endpoint.label,
         "summary": endpoint.summary,
-        "description": format!(
-            "Serves `{kind}` names. The request is forwarded to the upstream's `{}` with `model` replaced by the upstream's model name, and the upstream's response is returned as it arrives.",
-            endpoint.upstream_suffix,
-        ),
-        "security": [{KEY_BEARER: []}],
+        "description": description,
+        "security": security,
         "requestBody": {
             "required": true,
             "content": {media: {"schema": {"$ref": format!("#/components/schemas/{schema}")}}},
         },
-        "responses": with_errors(
-            ok("The upstream's response, with any status it answered. `model` is the name the client called.", content),
-            &[Scope::Any, Scope::Llm],
-            &[400, 401, 403, 404, 408, 413, 429, 502, 503, 504],
-        ),
+        "responses": responses,
     })
 }
 

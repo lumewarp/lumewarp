@@ -344,7 +344,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(increase(lumewarp_requests_total{namespace=~\"${namespace:regex}\",team=~\"${team:regex}\",requested=~\"${requested:regex}\",endpoint=~\"chat_completions|completions|responses|embeddings|audio_transcriptions|audio_translations|decisions|systemone\"}[$__range]))",
+          "expr": "sum(increase(lumewarp_requests_total{namespace=~\"${namespace:regex}\",team=~\"${team:regex}\",requested=~\"${requested:regex}\",endpoint=~\"chat_completions|completions|responses|messages|embeddings|audio_transcriptions|audio_translations|decisions|systemone\"}[$__range]))",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -354,7 +354,7 @@
         },
         {
           "refId": "B",
-          "expr": "(sum(increase(lumewarp_requests_total{namespace=~\"${namespace:regex}\",team=~\"${team:regex}\",requested=~\"${requested:regex}\",endpoint=~\"chat_completions|completions|responses|embeddings|audio_transcriptions|audio_translations|decisions|systemone\"}[$__range])) - sum(increase(lumewarp_requests_total{namespace=~\"${namespace:regex}\",team=~\"${team:regex}\",requested=~\"${requested:regex}\",endpoint=~\"chat_completions|completions|responses|embeddings|audio_transcriptions|audio_translations|decisions|systemone\"}[$__range] offset $__range))) / sum(increase(lumewarp_requests_total{namespace=~\"${namespace:regex}\",team=~\"${team:regex}\",requested=~\"${requested:regex}\",endpoint=~\"chat_completions|completions|responses|embeddings|audio_transcriptions|audio_translations|decisions|systemone\"}[$__range] offset $__range)) * 100",
+          "expr": "(sum(increase(lumewarp_requests_total{namespace=~\"${namespace:regex}\",team=~\"${team:regex}\",requested=~\"${requested:regex}\",endpoint=~\"chat_completions|completions|responses|messages|embeddings|audio_transcriptions|audio_translations|decisions|systemone\"}[$__range])) - sum(increase(lumewarp_requests_total{namespace=~\"${namespace:regex}\",team=~\"${team:regex}\",requested=~\"${requested:regex}\",endpoint=~\"chat_completions|completions|responses|messages|embeddings|audio_transcriptions|audio_translations|decisions|systemone\"}[$__range] offset $__range))) / sum(increase(lumewarp_requests_total{namespace=~\"${namespace:regex}\",team=~\"${team:regex}\",requested=~\"${requested:regex}\",endpoint=~\"chat_completions|completions|responses|messages|embeddings|audio_transcriptions|audio_translations|decisions|systemone\"}[$__range] offset $__range)) * 100",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -424,7 +424,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(rate(lumewarp_requests_total{namespace=~\"${namespace:regex}\",team=~\"${team:regex}\",requested=~\"${requested:regex}\",endpoint=~\"chat_completions|completions|responses|embeddings|audio_transcriptions|audio_translations|decisions|systemone\",status=~\"5..\"}[$__rate_interval])) / sum(rate(lumewarp_requests_total{namespace=~\"${namespace:regex}\",team=~\"${team:regex}\",requested=~\"${requested:regex}\",endpoint=~\"chat_completions|completions|responses|embeddings|audio_transcriptions|audio_translations|decisions|systemone\"}[$__rate_interval]))",
+          "expr": "sum(rate(lumewarp_requests_total{namespace=~\"${namespace:regex}\",team=~\"${team:regex}\",requested=~\"${requested:regex}\",endpoint=~\"chat_completions|completions|responses|messages|embeddings|audio_transcriptions|audio_translations|decisions|systemone\",status=~\"5..\"}[$__rate_interval])) / sum(rate(lumewarp_requests_total{namespace=~\"${namespace:regex}\",team=~\"${team:regex}\",requested=~\"${requested:regex}\",endpoint=~\"chat_completions|completions|responses|messages|embeddings|audio_transcriptions|audio_translations|decisions|systemone\"}[$__rate_interval]))",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -790,7 +790,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "topk(10, sum by (requested) (increase(lumewarp_requests_total{namespace=~\"${namespace:regex}\",team=~\"${team:regex}\",requested=~\"${requested:regex}\",endpoint=~\"chat_completions|completions|responses|embeddings|audio_transcriptions|audio_translations|decisions|systemone\"}[$__range])))",
+          "expr": "topk(10, sum by (requested) (increase(lumewarp_requests_total{namespace=~\"${namespace:regex}\",team=~\"${team:regex}\",requested=~\"${requested:regex}\",endpoint=~\"chat_completions|completions|responses|messages|embeddings|audio_transcriptions|audio_translations|decisions|systemone\"}[$__range])))",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"

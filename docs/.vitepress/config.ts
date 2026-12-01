@@ -18,6 +18,7 @@ const sidebar = [
     items: [
       { text: "Authentication and keys", link: "/using/" },
       { text: "Endpoints", link: "/using/endpoints" },
+      { text: "Claude Code", link: "/using/claude-code" },
       { text: "Errors, limits and retries", link: "/using/errors" },
       { text: "MCP <span class=\"VPBadge warning\">Beta</span>", link: "/using/mcp" },
       { text: "A2A <span class=\"VPBadge warning\">Beta</span>", link: "/using/a2a" },

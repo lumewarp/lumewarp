@@ -325,7 +325,8 @@ pub struct Tokens {
     pub audio_ms: u64,
 }
 
-/// OpenAI `usage`. Embeddings report only prompt/total tokens.
+/// OpenAI `usage`, or the Anthropic Messages `usage` (which adds the cache
+/// fields). Embeddings report only prompt/total tokens.
 #[derive(Deserialize)]
 struct RawUsage {
     prompt_tokens: Option<u64>,
@@ -333,11 +334,43 @@ struct RawUsage {
     completion_tokens: Option<u64>,
     output_tokens: Option<u64>,
     total_tokens: Option<u64>,
+    /// Anthropic Messages: input tokens served from the prompt cache.
+    cache_read_input_tokens: Option<u64>,
+    /// Anthropic Messages: input tokens written to the prompt cache.
+    cache_creation_input_tokens: Option<u64>,
     r#type: Option<String>,
     seconds: Option<f64>,
 }
 
 impl RawUsage {
+    /// Whether this usage names any input tokens, cache fields included.
+    fn has_input(&self) -> bool {
+        self.prompt_tokens.is_some()
+            || self.input_tokens.is_some()
+            || self.cache_read_input_tokens.is_some()
+            || self.cache_creation_input_tokens.is_some()
+    }
+
+    /// Prompt tokens. Anthropic Messages reports `input_tokens` plus the cache
+    /// reads and writes, and its total input is their sum; they count only
+    /// when `prompt_tokens` is absent, so every OpenAI shape is unchanged.
+    fn prompt(&self) -> Option<u64> {
+        if let Some(prompt) = self.prompt_tokens {
+            return Some(prompt);
+        }
+        let cache =
+            self.cache_read_input_tokens.is_some() || self.cache_creation_input_tokens.is_some();
+        let cached = self
+            .cache_read_input_tokens
+            .unwrap_or(0)
+            .saturating_add(self.cache_creation_input_tokens.unwrap_or(0));
+        match (self.input_tokens, cache) {
+            (Some(input), _) => Some(input.saturating_add(cached)),
+            (None, true) => Some(cached),
+            (None, false) => None,
+        }
+    }
+
     fn tokens(&self) -> Option<Tokens> {
         if self.r#type.as_deref() == Some("duration") {
             let seconds = self.seconds?;
@@ -349,7 +382,7 @@ impl RawUsage {
                 ..Default::default()
             });
         }
-        let prompt = self.prompt_tokens.or(self.input_tokens)?;
+        let prompt = self.prompt()?;
         let completion = self
             .completion_tokens
             .or(self.output_tokens)
@@ -478,14 +511,25 @@ impl<'a> Out<'a> {
 
 /// Event-boundary SSE parser over arbitrary frame splits.
 ///
-/// Captures the last (cumulative) `usage` object of the stream. With `strip`
-/// it also removes usage-only events (`choices` empty or absent plus a
-/// `usage` object), which the gateway added by forcing `include_usage`; then
-/// bytes of an incomplete event are held back until the event ends, so the
+/// OpenAI modes capture the last (cumulative) `usage` object of the stream.
+/// With `strip` it also removes usage-only events (`choices` empty or absent
+/// plus a `usage` object), which the gateway added by forcing `include_usage`;
+/// then bytes of an incomplete event are held back until the event ends, so the
 /// client only ever receives whole events. Without `strip` every frame is
 /// forwarded as is and only a copy of an incomplete event is kept.
+///
+/// The Anthropic mode reads `message_start.message.usage` for the input (cache
+/// fields included) and the last `message_delta.usage` for the cumulative
+/// output, ignores every other event, and never strips.
 pub struct SseFilter {
     strip: bool,
+    /// Anthropic Messages events (`event:` + `data:`): usage comes from
+    /// `message_start` and `message_delta` and no event is ever stripped.
+    anthropic: bool,
+    /// Anthropic input total, from `message_start` or an overriding delta.
+    anthropic_input: Option<u64>,
+    /// Anthropic output, the last cumulative `message_delta` value.
+    anthropic_output: Option<u64>,
     /// Bytes of the current incomplete event (at most `MAX_SSE_EVENT`).
     carry: Vec<u8>,
     /// The current line has at least one byte.
@@ -507,8 +551,23 @@ pub struct SseFilter {
 
 impl SseFilter {
     pub fn new(strip: bool) -> Self {
+        Self::with(strip, false)
+    }
+
+    /// The meter for a passthrough Anthropic Messages stream: input tokens from
+    /// `message_start.message.usage`, output tokens from the last (cumulative)
+    /// `message_delta.usage`, cache fields included. Events are forwarded
+    /// untouched, so an `event:` line and every field survive byte for byte.
+    pub fn anthropic() -> Self {
+        Self::with(false, true)
+    }
+
+    fn with(strip: bool, anthropic: bool) -> Self {
         Self {
-            strip,
+            strip: strip && !anthropic,
+            anthropic,
+            anthropic_input: None,
+            anthropic_output: None,
             carry: Vec::new(),
             line_open: false,
             prev_cr: false,
@@ -686,6 +745,10 @@ impl SseFilter {
     /// `single_line`: the event has at most one non-empty line (the push
     /// loop counted them).
     fn inspect(&mut self, event: &[u8], single_line: bool) -> bool {
+        if self.anthropic {
+            self.inspect_anthropic(event);
+            return false;
+        }
         #[derive(Deserialize)]
         struct Chunk {
             choices: Option<Vec<IgnoredAny>>,
@@ -747,6 +810,130 @@ impl SseFilter {
         self.usage = Some(usage.tokens().ok_or(()));
         self.strip && !nested && chunk.choices.is_none_or(|choices| choices.is_empty())
     }
+
+    /// Anthropic Messages: the event name decides whether the data is worth
+    /// parsing, so `content_block_delta` (whose text may contain `"usage"`)
+    /// never reaches the JSON parser.
+    fn inspect_anthropic(&mut self, event: &[u8]) {
+        let mut name: Option<&[u8]> = None;
+        for_each_line(event, |line| {
+            if let Some(value) = line.strip_prefix(b"event:") {
+                name = Some(value.strip_prefix(b" ").unwrap_or(value));
+            }
+        });
+        let named = match name {
+            Some(b"message_start") => Some(AnthropicUsage::Start),
+            Some(b"message_delta") => Some(AnthropicUsage::Delta),
+            Some(_) => return,
+            None => None,
+        };
+        self.data.clear();
+        let mut data_lines = 0;
+        for_each_line(event, |line| {
+            let Some(value) = line.strip_prefix(b"data:") else {
+                return;
+            };
+            if data_lines > 0 {
+                self.data.push(b'\n');
+            }
+            self.data
+                .extend_from_slice(value.strip_prefix(b" ").unwrap_or(value));
+            data_lines += 1;
+        });
+        if data_lines == 0 {
+            return;
+        }
+        let parsed = serde_json::from_slice::<AnthropicEvent>(&self.data).ok();
+        let update = match (named, parsed) {
+            (Some(kind), Some(event)) => kind.usage(event).map(|usage| (kind, usage)),
+            (None, Some(event)) => {
+                // An upstream that sends data without an `event:` line: the
+                // two shapes do not overlap.
+                let kind = if event.message.is_some() {
+                    AnthropicUsage::Start
+                } else {
+                    AnthropicUsage::Delta
+                };
+                kind.usage(event).map(|usage| (kind, usage))
+            }
+            (_, None) => None,
+        };
+        match update {
+            Some((AnthropicUsage::Start, usage)) => match usage.prompt() {
+                Some(prompt) => {
+                    self.anthropic_input = Some(prompt);
+                    self.store_anthropic();
+                }
+                None => self.usage = Some(Err(())),
+            },
+            Some((AnthropicUsage::Delta, usage)) => {
+                let mut changed = false;
+                if usage.has_input() {
+                    match usage.prompt() {
+                        Some(prompt) => {
+                            self.anthropic_input = Some(prompt);
+                            changed = true;
+                        }
+                        None => {
+                            self.usage = Some(Err(()));
+                            return;
+                        }
+                    }
+                }
+                if let Some(output) = usage.output_tokens {
+                    self.anthropic_output = Some(output);
+                    changed = true;
+                }
+                if changed {
+                    self.store_anthropic();
+                } else {
+                    // A usage object with nothing readable is invalid, like
+                    // the OpenAI path's `{"usage":{}}`.
+                    self.usage = Some(Err(()));
+                }
+            }
+            None => {}
+        }
+    }
+
+    fn store_anthropic(&mut self) {
+        self.usage = Some(Ok(Tokens {
+            prompt: self.anthropic_input.unwrap_or(0),
+            completion: self.anthropic_output.unwrap_or(0),
+            audio_ms: 0,
+        }));
+    }
+}
+
+/// Which usage the data of an Anthropic SSE event carries.
+#[derive(Clone, Copy)]
+enum AnthropicUsage {
+    /// `message_start`: usage sits inside the message object.
+    Start,
+    /// `message_delta`: usage sits at the top level.
+    Delta,
+}
+
+impl AnthropicUsage {
+    fn usage(self, event: AnthropicEvent) -> Option<RawUsage> {
+        match self {
+            Self::Start => event.message?.usage,
+            Self::Delta => event.usage,
+        }
+    }
+}
+
+/// The data of an Anthropic `message_start` or `message_delta` event; the
+/// fields of the other event do not appear.
+#[derive(Deserialize)]
+struct AnthropicEvent {
+    message: Option<AnthropicMessage>,
+    usage: Option<RawUsage>,
+}
+
+#[derive(Deserialize)]
+struct AnthropicMessage {
+    usage: Option<RawUsage>,
 }
 
 // ---------------------------------------------------------------------------
@@ -1749,6 +1936,36 @@ data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\
         completion: 7,
     };
 
+    /// Anthropic Messages: usage on `message_start` (input, cache included) and
+    /// the last cumulative `message_delta` (output), other events in between.
+    const ANTHROPIC_STREAM: &[u8] = br#"event: message_start
+data: {"type":"message_start","message":{"id":"m1","model":"up","usage":{"input_tokens":10,"cache_read_input_tokens":4,"cache_creation_input_tokens":2,"output_tokens":1}}}
+
+event: content_block_start
+data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"say \"usage\": {1}"}}
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":0}
+
+event: message_delta
+data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":3}}
+
+event: message_delta
+data: {"type":"message_delta","delta":{},"usage":{"output_tokens":7}}
+
+event: message_stop
+data: {"type":"message_stop"}
+
+"#;
+    const ANTHROPIC_TOKENS: Tokens = Tokens {
+        audio_ms: 0,
+        prompt: 16,
+        completion: 7,
+    };
+
     fn recorded() -> Vec<u8> {
         [STREAM, USAGE_EVENT, DONE].concat()
     }
@@ -1760,6 +1977,19 @@ data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\
     /// Feeds `input` split at `cuts`; returns forwarded chunks and the filter.
     fn run(strip: bool, input: &[u8], cuts: &[usize]) -> (Vec<Bytes>, SseFilter) {
         let mut filter = SseFilter::new(strip);
+        let mut chunks = Vec::new();
+        let mut at = 0;
+        for &cut in cuts.iter().chain(std::iter::once(&input.len())) {
+            chunks.push(filter.push(Bytes::copy_from_slice(&input[at..cut])));
+            at = cut;
+        }
+        chunks.push(filter.push_eof());
+        (chunks, filter)
+    }
+
+    /// The Anthropic Messages meter, split the same way.
+    fn run_anthropic(input: &[u8], cuts: &[usize]) -> (Vec<Bytes>, SseFilter) {
+        let mut filter = SseFilter::anthropic();
         let mut chunks = Vec::new();
         let mut at = 0;
         for &cut in cuts.iter().chain(std::iter::once(&input.len())) {
@@ -2605,6 +2835,174 @@ data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\
     fn both_token_naming_conventions_are_accepted() {
         assert_eq!(parse_response_usage(br#"{"usage":{"prompt_tokens":3,"input_tokens":7,"completion_tokens":4,"output_tokens":8}}"#),
             Captured::Reported(Tokens { prompt: 3, completion: 4, audio_ms: 0 }));
+    }
+
+    #[test]
+    fn anthropic_message_usage_includes_cache_tokens() {
+        // Total input = input_tokens + cache_read + cache_creation.
+        assert_eq!(
+            parse_response_usage(
+                br#"{"type":"message","usage":{"input_tokens":10,"cache_read_input_tokens":4,"cache_creation_input_tokens":2,"output_tokens":7}}"#
+            ),
+            Captured::Reported(Tokens {
+                prompt: 16,
+                completion: 7,
+                audio_ms: 0
+            })
+        );
+        // An absent cache field adds nothing.
+        assert_eq!(
+            parse_response_usage(
+                br#"{"usage":{"input_tokens":10,"cache_read_input_tokens":4,"output_tokens":7}}"#
+            ),
+            Captured::Reported(Tokens {
+                prompt: 14,
+                completion: 7,
+                audio_ms: 0
+            })
+        );
+        // OpenAI: `prompt_tokens` already counts the whole input and no OpenAI
+        // shape carries the cache fields, so their presence changes nothing.
+        assert_eq!(
+            parse_response_usage(
+                br#"{"usage":{"prompt_tokens":5,"completion_tokens":2,"cache_read_input_tokens":9,"cache_creation_input_tokens":3}}"#
+            ),
+            Captured::Reported(Tokens {
+                prompt: 5,
+                completion: 2,
+                audio_ms: 0
+            })
+        );
+    }
+
+    #[test]
+    fn anthropic_usage_comes_from_message_start_and_the_last_message_delta() {
+        for cuts in [vec![], vec![1], vec![ANTHROPIC_STREAM.len() / 2]] {
+            let (chunks, filter) = run_anthropic(ANTHROPIC_STREAM, &cuts);
+            assert_eq!(joined(&chunks), ANTHROPIC_STREAM, "cuts {cuts:?}");
+            assert_eq!(filter.captured(), Captured::Reported(ANTHROPIC_TOKENS));
+        }
+        // Every byte boundary, and then one byte per frame.
+        for cut in 0..=ANTHROPIC_STREAM.len() {
+            let (chunks, filter) = run_anthropic(ANTHROPIC_STREAM, &[cut]);
+            assert_eq!(joined(&chunks), ANTHROPIC_STREAM, "cut {cut}");
+            assert_eq!(
+                filter.captured(),
+                Captured::Reported(ANTHROPIC_TOKENS),
+                "cut {cut}"
+            );
+        }
+        let every: Vec<usize> = (1..ANTHROPIC_STREAM.len()).collect();
+        let (chunks, filter) = run_anthropic(ANTHROPIC_STREAM, &every);
+        assert_eq!(joined(&chunks), ANTHROPIC_STREAM);
+        assert_eq!(filter.captured(), Captured::Reported(ANTHROPIC_TOKENS));
+        // The `message_start` output token count is not the total; only a
+        // `message_delta` reports the output.
+        let start_only = br#"event: message_start
+data: {"type":"message_start","message":{"usage":{"input_tokens":5,"output_tokens":1}}}
+
+"#;
+        let (_, filter) = run_anthropic(start_only, &[]);
+        assert_eq!(
+            filter.captured(),
+            Captured::Reported(Tokens {
+                prompt: 5,
+                completion: 0,
+                audio_ms: 0
+            })
+        );
+        // CRLF events and the `event:` line before the `data:` line.
+        let crlf = b"event: message_start\r\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":5}}}\r\n\r\nevent: message_delta\r\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":2}}\r\n\r\n";
+        let (_, filter) = run_anthropic(crlf, &[]);
+        assert_eq!(
+            filter.captured(),
+            Captured::Reported(Tokens {
+                prompt: 5,
+                completion: 2,
+                audio_ms: 0
+            })
+        );
+    }
+
+    #[test]
+    fn anthropic_message_delta_input_overrides_message_start() {
+        let input = br#"event: message_start
+data: {"type":"message_start","message":{"usage":{"input_tokens":10,"cache_read_input_tokens":1,"output_tokens":1}}}
+
+event: message_delta
+data: {"type":"message_delta","usage":{"input_tokens":20,"cache_read_input_tokens":5,"cache_creation_input_tokens":1,"output_tokens":9}}
+
+"#;
+        for cut in 0..=input.len() {
+            let (chunks, filter) = run_anthropic(input, &[cut]);
+            assert_eq!(joined(&chunks), input, "cut {cut}");
+            assert_eq!(
+                filter.captured(),
+                Captured::Reported(Tokens {
+                    prompt: 26,
+                    completion: 9,
+                    audio_ms: 0
+                }),
+                "cut {cut}"
+            );
+        }
+    }
+
+    #[test]
+    fn anthropic_events_without_usage_are_missing() {
+        let input = br#"event: ping
+data: {"type":"ping"}
+
+event: content_block_delta
+data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"{\"usage\":{\"input_tokens\":99}}"}}
+
+event: message_stop
+data: {"type":"message_stop"}
+
+"#;
+        for cut in 0..=input.len() {
+            let (chunks, filter) = run_anthropic(input, &[cut]);
+            assert_eq!(joined(&chunks), input, "cut {cut}");
+            assert_eq!(filter.captured(), Captured::Missing, "cut {cut}");
+        }
+        // An event whose usage object has nothing readable is invalid, as on
+        // the OpenAI path.
+        let empty = br#"event: message_delta
+data: {"type":"message_delta","usage":{}}
+
+"#;
+        let (chunks, filter) = run_anthropic(empty, &[]);
+        assert_eq!(joined(&chunks), empty);
+        assert_eq!(filter.captured(), Captured::Invalid);
+    }
+
+    #[test]
+    fn an_oversized_anthropic_event_is_forwarded_and_never_stripped() {
+        let big = [
+            b"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":1},\"pad\":\"".as_slice(),
+            &vec![b'a'; MAX_SSE_EVENT],
+            b"\"}}\n\n".as_slice(),
+        ]
+        .concat();
+        let input = [
+            big.as_slice(),
+            b"event: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":2}}\n\n",
+        ]
+        .concat();
+        for strip in [true, false] {
+            let mut filter = if strip {
+                SseFilter::new(false)
+            } else {
+                SseFilter::anthropic()
+            };
+            let mut out = Vec::new();
+            for frame in input.chunks(16 * 1024) {
+                out.extend_from_slice(&filter.push(Bytes::copy_from_slice(frame)));
+            }
+            out.extend_from_slice(&filter.push_eof());
+            assert_eq!(out, input, "strip={strip}");
+            assert_eq!(filter.captured(), Captured::Invalid, "strip={strip}");
+        }
     }
 
     #[test]

@@ -4,6 +4,12 @@
 //! body and returns `allow`, a replacement body, or a `deny`; the gateway
 //! applies the guardrail's mode (`enforce`/`monitor`) and `on_error` to the
 //! answer. There is no host import and no I/O.
+//!
+//! `request.endpoint` names the client's endpoint. On `messages`
+//! (`POST /v1/messages`) the body is the client's original Anthropic Messages
+//! body, so the prompt text lives in the top-level `system` (a string or text
+//! blocks) and in `messages[].content` blocks (`text`, and `tool_result.content`),
+//! not only in a chat-completions `messages` array.
 
 use lumewarp_plugin_sdk::{
     llm_types, register, ConfigError, ConfigureLlmMiddleware, LlmMiddleware,
@@ -102,6 +108,22 @@ mod tests {
                 .unwrap(),
             llm_types::RequestAction::Allow
         ));
+    }
+
+    #[test]
+    fn an_anthropic_messages_body_is_checked_too() {
+        let messages_request = llm_types::RequestInfo {
+            endpoint: "messages".into(),
+            ..request()
+        };
+        let deny = plugin()
+            .on_request(
+                messages_request,
+                br#"{"model":"claude","max_tokens":16,"system":[{"type":"text","text":"forbidden"}],"messages":[]}"#
+                    .to_vec(),
+            )
+            .unwrap_err();
+        assert_eq!(deny.category, "keyword");
     }
 
     #[test]

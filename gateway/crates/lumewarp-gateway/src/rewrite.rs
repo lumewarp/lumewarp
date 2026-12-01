@@ -1,6 +1,9 @@
 //! Rewrites the top-level `model` of a response to the name the client called,
 //! without buffering: every byte is forwarded as soon as its frame is scanned,
 //! and frames are cut (reference counted, no copy) around the replaced value.
+//! A mode also rewrites the `model` of one nested object: `response.model` for
+//! the Responses SSE, `message.model` for the Anthropic Messages `message_start`
+//! event.
 //!
 //! The scanner follows the structure of the top-level object byte by byte and
 //! keeps only a fixed-size state, so any split between frames gives the same
@@ -97,6 +100,26 @@ enum State {
     Pass,
 }
 
+/// A nested object whose `model` is rewritten along with the top-level one.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Nested {
+    None,
+    /// `/v1/responses` SSE: `response.model`.
+    Response,
+    /// Anthropic Messages SSE: `message.model` in `message_start`.
+    Message,
+}
+
+impl Nested {
+    fn key(self) -> &'static [u8] {
+        match self {
+            Self::None => b"",
+            Self::Response => b"response",
+            Self::Message => b"message",
+        }
+    }
+}
+
 /// Fixed-size scanner of one JSON document.
 struct JsonScanner {
     state: State,
@@ -107,15 +130,17 @@ struct JsonScanner {
     nesting: u8,
     /// Bytes of `model` matched by the current key, or `NOT_MODEL`.
     key_at: u8,
+    /// Bytes of the nested key matched by the current key, or `NOT_MODEL`.
+    nested_at: u8,
     /// Inside a key escape: 0 none, 1 after the backslash, 2..=5 before the
     /// 1st..=4th hex digit of `\uXXXX`.
     key_escape: u8,
     key_code: u16,
     /// The last complete key was `model`.
     is_model: bool,
-    response_mode: bool,
-    response_key: bool,
-    in_response: bool,
+    nested: Nested,
+    nested_key: bool,
+    in_nested: bool,
 }
 
 const fn repeat(byte: u8) -> u64 {
@@ -156,22 +181,24 @@ impl JsonScanner {
             containers: 0,
             nesting: 0,
             key_at: 0,
+            nested_at: 0,
             key_escape: 0,
             key_code: 0,
             is_model: false,
-            response_mode: false,
-            response_key: false,
-            in_response: false,
+            nested: Nested::None,
+            nested_key: false,
+            in_nested: false,
         }
     }
 
     fn begin_key(&mut self) {
         self.state = State::Key;
         self.key_at = 0;
+        self.nested_at = 0;
         self.key_escape = 0;
         self.escaped = false;
         self.is_model = false;
-        self.response_key = false;
+        self.nested_key = false;
     }
 
     /// Scans until the opening quote of a `model` value and returns its offset,
@@ -220,8 +247,8 @@ impl JsonScanner {
                 State::FirstKey | State::NextKey => {
                     if byte == b'"' {
                         self.begin_key();
-                    } else if byte == b'}' && self.in_response && self.state == State::FirstKey {
-                        self.in_response = false;
+                    } else if byte == b'}' && self.in_nested && self.state == State::FirstKey {
+                        self.in_nested = false;
                         self.state = State::AfterValue;
                     } else {
                         self.state = State::Pass;
@@ -235,8 +262,8 @@ impl JsonScanner {
                     };
                 }
                 State::Value => match byte {
-                    b'{' if self.response_key && self.response_mode && !self.in_response => {
-                        self.in_response = true;
+                    b'{' if self.nested_key && !self.in_nested => {
+                        self.in_nested = true;
                         self.state = State::FirstKey;
                     }
                     b'"' if self.is_model => {
@@ -259,8 +286,8 @@ impl JsonScanner {
                 State::AfterValue => {
                     self.state = if byte == b',' {
                         State::NextKey
-                    } else if byte == b'}' && self.in_response {
-                        self.in_response = false;
+                    } else if byte == b'}' && self.in_nested {
+                        self.in_nested = false;
                         State::AfterValue
                     } else {
                         // `}` ends the object: what follows is not rewritten.
@@ -273,22 +300,23 @@ impl JsonScanner {
         None
     }
 
-    /// Consumes key bytes, comparing them with `model` after unescaping.
+    /// Consumes key bytes, comparing them with `model` and with the nested key
+    /// after unescaping. Both matches advance in parallel: `model` and
+    /// `message` share their first byte.
     fn key(&mut self, bytes: &[u8]) -> usize {
         let mut at = 0;
         while let Some(&byte) = bytes.get(at) {
-            if self.key_at == NOT_MODEL {
-                self.response_key = false;
+            if self.key_at == NOT_MODEL && self.nested_at == NOT_MODEL {
                 return at + self.skip_string(&bytes[at..]);
             }
             at += 1;
             match self.key_escape {
                 0 => match byte {
                     b'"' => {
-                        self.is_model =
-                            !self.response_key && usize::from(self.key_at) == MODEL.len();
-                        self.response_key =
-                            self.response_key && usize::from(self.key_at) == b"response".len();
+                        self.is_model = usize::from(self.key_at) == MODEL.len();
+                        let nested = self.nested.key();
+                        self.nested_key =
+                            !nested.is_empty() && usize::from(self.nested_at) == nested.len();
                         self.state = State::AfterKey;
                         return at;
                     }
@@ -300,9 +328,11 @@ impl JsonScanner {
                     self.key_code = 0;
                 }
                 1 => {
-                    // No short escape spells a letter of `model`. The escaped
-                    // byte is consumed here, so `\"` does not close the key.
+                    // No short escape spells a letter of `model` or of the
+                    // nested key. The escaped byte is consumed here, so `\"`
+                    // does not close the key.
                     self.key_at = NOT_MODEL;
+                    self.nested_at = NOT_MODEL;
                     self.key_escape = 0;
                 }
                 digit => match hex(byte) {
@@ -318,6 +348,7 @@ impl JsonScanner {
                     None => {
                         // Not an escape after all: the byte is ordinary again.
                         self.key_at = NOT_MODEL;
+                        self.nested_at = NOT_MODEL;
                         self.key_escape = 0;
                         at -= 1;
                     }
@@ -328,19 +359,16 @@ impl JsonScanner {
     }
 
     fn key_char(&mut self, unit: u16) {
-        if self.key_at == 0 && unit == u16::from(b'r') && self.response_mode && !self.in_response {
-            self.response_key = true;
+        if self.key_at != NOT_MODEL {
+            match MODEL.get(usize::from(self.key_at)) {
+                Some(&expected) if u16::from(expected) == unit => self.key_at += 1,
+                _ => self.key_at = NOT_MODEL,
+            }
         }
-        let key: &[u8] = if self.response_key {
-            b"response"
-        } else {
-            MODEL
-        };
-        match key.get(usize::from(self.key_at)) {
-            Some(&expected) if unit == u16::from(expected) => self.key_at += 1,
-            _ => {
-                self.key_at = NOT_MODEL;
-                self.response_key = false;
+        if self.nested_at != NOT_MODEL {
+            match self.nested.key().get(usize::from(self.nested_at)) {
+                Some(&expected) if u16::from(expected) == unit => self.nested_at += 1,
+                _ => self.nested_at = NOT_MODEL,
             }
         }
     }
@@ -479,7 +507,24 @@ pub struct ModelRewriter {
 
 impl ModelRewriter {
     pub fn nested_response(mut self, enabled: bool) -> Self {
-        self.json.response_mode = enabled;
+        self.json.nested = if enabled {
+            Nested::Response
+        } else {
+            Nested::None
+        };
+        self
+    }
+
+    /// Also rewrites `message.model`, where an Anthropic Messages SSE
+    /// `message_start` event carries the model; a non-stream message has a
+    /// top-level `model` that is always rewritten. Each mode names one nested
+    /// key, so the last call wins.
+    pub fn nested_message(mut self, enabled: bool) -> Self {
+        self.json.nested = if enabled {
+            Nested::Message
+        } else {
+            Nested::None
+        };
         self
     }
 
@@ -571,9 +616,9 @@ impl ModelRewriter {
                             lines.line = Line::Name(0);
                             match matched {
                                 0 => {
-                                    let mode = self.json.response_mode;
+                                    let nested = self.json.nested;
                                     self.json = JsonScanner::new();
-                                    self.json.response_mode = mode;
+                                    self.json.nested = nested;
                                 }
                                 // `data` without a colon is an empty value.
                                 4 => {
@@ -951,6 +996,102 @@ mod tests {
             let splits = random_splits(&mut rng, bytes.len());
             assert_eq!(run(&bytes, false, &splits), whole);
             assert_eq!(run(&bytes, true, &splits), run(&bytes, true, &[]));
+        }
+    }
+
+    /// Runs the message-nested mode: the top-level `model` and `message.model`.
+    fn run_message(input: &[u8], sse: bool, splits: &[usize]) -> Vec<u8> {
+        let mut rewriter = ModelRewriter::new(name(), sse).nested_message(true);
+        let mut out = Vec::new();
+        let mut start = 0;
+        for &split in splits {
+            rewriter.push(Bytes::copy_from_slice(&input[start..split]));
+            while let Some(piece) = rewriter.next_piece() {
+                out.extend_from_slice(&piece);
+            }
+            start = split;
+        }
+        rewriter.push(Bytes::copy_from_slice(&input[start..]));
+        while let Some(piece) = rewriter.next_piece() {
+            out.extend_from_slice(&piece);
+        }
+        out
+    }
+
+    #[test]
+    fn message_model_is_rewritten_with_the_top_level_model() {
+        for (input, expected) in [
+            // Non-stream message: the model is top level.
+            (
+                r#"{"type":"message","model":"up","content":[]}"#,
+                r#"{"type":"message","model":"called","content":[]}"#,
+            ),
+            // `message_start`: the model sits in the message object.
+            (
+                r#"{"type":"message_start","message":{"id":"m","model":"up","usage":{}}}"#,
+                r#"{"type":"message_start","message":{"id":"m","model":"called","usage":{}}}"#,
+            ),
+            // A `message` somewhere else is not the event's message, and a
+            // model nested deeper than the message object stays.
+            (
+                r#"{"a":{"message":{"model":"x"}},"message":{"model":"up","other":{"model":"y"}}}"#,
+                r#"{"a":{"message":{"model":"x"}},"message":{"model":"called","other":{"model":"y"}}}"#,
+            ),
+            // A non-object message is left alone; the top level is still done.
+            (
+                r#"{"message":"up","model":"up"}"#,
+                r#"{"message":"up","model":"called"}"#,
+            ),
+            (r#"{"model":"up"}"#, r#"{"model":"called"}"#),
+            // Duplicate message keys: all replaced.
+            (
+                r#"{"message":{"model":"a"},"message":{"model":"b"}}"#,
+                r#"{"message":{"model":"called"},"message":{"model":"called"}}"#,
+            ),
+            // Escapes in the nested key count.
+            (
+                r#"{"m\u0065ssage":{"model":"up"}}"#,
+                r#"{"m\u0065ssage":{"model":"called"}}"#,
+            ),
+        ] {
+            assert_eq!(
+                String::from_utf8(run_message(input.as_bytes(), false, &[])).unwrap(),
+                expected,
+                "{input}"
+            );
+        }
+    }
+
+    #[test]
+    fn anthropic_message_start_model_is_rewritten_at_every_frame_split() {
+        let input = "event: message_start\r\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m\",\"model\":\"up\",\"usage\":{\"input_tokens\":1}}}\r\n\r\n\
+event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"{\\\"model\\\":\\\"up\\\"}\"}}\n\n\
+event: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":1}}\n\n\
+event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
+        let expected = input.replace(
+            "\"model\":\"up\",\"usage\"",
+            "\"model\":\"called\",\"usage\"",
+        );
+        assert_ne!(expected, input);
+        assert_eq!(
+            String::from_utf8(run_message(input.as_bytes(), true, &[])).unwrap(),
+            expected
+        );
+        for split in 0..=input.len() {
+            assert_eq!(
+                run_message(input.as_bytes(), true, &[split]),
+                expected.as_bytes(),
+                "split {split}"
+            );
+        }
+        let mut rng = fastrand::Rng::with_seed(0x6d657373616765);
+        for _ in 0..200 {
+            let splits = random_splits(&mut rng, input.len());
+            assert_eq!(
+                run_message(input.as_bytes(), true, &splits),
+                expected.as_bytes(),
+                "splits {splits:?}"
+            );
         }
     }
 

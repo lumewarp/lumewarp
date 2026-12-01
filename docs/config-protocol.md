@@ -189,7 +189,9 @@ is reserved in every kind.
   single-attempt pool with no retry and no fallback. `type` is required
   (`MODEL_TYPE_UNSPECIFIED` is `INVALID_CONFIG`) and fixes the endpoints that
   may call the name: LLM `/v1/chat/completions`, `/v1/completions`,
-  `/v1/responses`; EMBEDDING `/v1/embeddings`; TRANSCRIPTION
+  `/v1/responses`, `/v1/messages` (an Anthropic Messages body; a vLLM upstream
+  receives it natively and other kinds are translated to chat completions); EMBEDDING
+  `/v1/embeddings`; TRANSCRIPTION
   `/v1/audio/transcriptions`, `/v1/audio/translations`; DECISION
   `/v1/decisions`, `/v1/systemone`. An alias has its target's type; a router's
   members, split members and fallbacks must share one type, which is the

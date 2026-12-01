@@ -857,3 +857,522 @@ async fn decision_and_systemone_shapes() {
         .unwrap();
     assert_eq!(missing.status(), 400);
 }
+
+async fn scenario_events(server: &Server, path: &str, body: Value, scenario: &str) -> Vec<String> {
+    let response = reqwest::Client::new()
+        .post(format!("{}{path}", server.url))
+        .header("x-mock-scenario", scenario)
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    response
+        .text()
+        .await
+        .unwrap()
+        .split("\n\n")
+        .filter_map(|line| line.strip_prefix("data: ").map(str::to_owned))
+        .collect()
+}
+
+async fn named_events(
+    server: &Server,
+    path: &str,
+    body: Value,
+    scenario: Option<&str>,
+) -> Vec<(String, Value)> {
+    let mut request = reqwest::Client::new()
+        .post(format!("{}{path}", server.url))
+        .json(&body);
+    if let Some(scenario) = scenario {
+        request = request.header("x-mock-scenario", scenario);
+    }
+    let response = request.send().await.unwrap();
+    assert_eq!(response.status(), 200);
+    assert_eq!(response.headers()["content-type"], "text/event-stream");
+    response
+        .text()
+        .await
+        .unwrap()
+        .split("\n\n")
+        .filter(|frame| !frame.is_empty())
+        .map(|frame| {
+            let mut event = String::new();
+            let mut data = String::new();
+            for line in frame.lines() {
+                if let Some(value) = line.strip_prefix("event: ") {
+                    event = value.to_owned();
+                } else if let Some(value) = line.strip_prefix("data: ") {
+                    data.push_str(value);
+                }
+            }
+            (event, serde_json::from_str(&data).unwrap())
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn messages_non_stream_shape_and_query_ignored() {
+    let server = server(&[]).await;
+    let response = reqwest::Client::new()
+        .post(format!("{}/v1/messages?beta=true", server.url))
+        .header("anthropic-version", "2023-06-01")
+        .json(&json!({
+            "model": "claude-mock",
+            "max_tokens": 64,
+            "messages": [{"role": "user", "content": "hi"}],
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    assert_eq!(response.headers()["content-type"], "application/json");
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["type"], "message");
+    assert_eq!(body["role"], "assistant");
+    assert_eq!(body["model"], "claude-mock");
+    assert_eq!(body["stop_reason"], "end_turn");
+    assert_eq!(body["stop_sequence"], Value::Null);
+    assert_eq!(
+        body["content"],
+        json!([{"type": "text", "text": "Hello from mock."}])
+    );
+    assert_eq!(body["usage"]["input_tokens"], 8);
+    assert_eq!(body["usage"]["output_tokens"], 2);
+    assert_eq!(body["usage"]["cache_read_input_tokens"], 0);
+    assert_eq!(body["usage"]["cache_creation_input_tokens"], 0);
+
+    // Some clients send tools: null when they offer no tools.
+    let response = reqwest::Client::new()
+        .post(format!("{}/v1/messages", server.url))
+        .json(&json!({
+            "model": "claude-mock",
+            "max_tokens": 8,
+            "tools": Value::Null,
+            "messages": [],
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+}
+
+#[tokio::test]
+async fn messages_stream_event_order() {
+    let server = server(&[]).await;
+    let events = named_events(
+        &server,
+        "/v1/messages?beta=true",
+        json!({
+            "model": "claude-mock",
+            "max_tokens": 64,
+            "stream": true,
+            "messages": [{"role": "user", "content": "hi"}],
+        }),
+        None,
+    )
+    .await;
+    let names: Vec<&str> = events.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "message_start",
+            "ping",
+            "content_block_start",
+            "content_block_delta",
+            "content_block_delta",
+            "content_block_stop",
+            "message_delta",
+            "message_stop",
+        ]
+    );
+    for (name, data) in &events {
+        assert_eq!(data["type"], name.as_str());
+    }
+    assert_eq!(events[0].1["message"]["model"], "claude-mock");
+    assert_eq!(events[0].1["message"]["stop_reason"], Value::Null);
+    assert_eq!(events[0].1["message"]["usage"]["input_tokens"], 8);
+    assert_eq!(
+        events[2].1["content_block"],
+        json!({"type": "text", "text": ""})
+    );
+    for (_, data) in &events[3..5] {
+        assert_eq!(data["index"], 0);
+        assert_eq!(data["delta"]["type"], "text_delta");
+        assert_eq!(data["delta"]["text"], "hello ");
+    }
+    assert_eq!(events[5].1["index"], 0);
+    assert_eq!(events[6].1["delta"]["stop_reason"], "end_turn");
+    assert_eq!(events[6].1["delta"]["stop_sequence"], Value::Null);
+    assert_eq!(events[6].1["usage"]["output_tokens"], 2);
+}
+
+#[tokio::test]
+async fn messages_tool_use_and_thinking_scenarios() {
+    let server = server(&[]).await;
+    let client = reqwest::Client::new();
+    let url = format!("{}/v1/messages", server.url);
+    let request = json!({
+        "model": "claude-mock",
+        "max_tokens": 64,
+        "tools": [{"name": "echo", "input_schema": {"type": "object"}}],
+        "messages": [{"role": "user", "content": "weather?"}],
+    });
+
+    let mut streaming = request.clone();
+    streaming["stream"] = json!(true);
+    let events = named_events(&server, "/v1/messages", streaming, Some("tool_use")).await;
+    let names: Vec<&str> = events.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "message_start",
+            "ping",
+            "content_block_start",
+            "content_block_delta",
+            "content_block_delta",
+            "content_block_stop",
+            "message_delta",
+            "message_stop",
+        ]
+    );
+    assert_eq!(events[2].1["content_block"]["type"], "tool_use");
+    assert_eq!(events[2].1["content_block"]["name"], "echo");
+    assert_eq!(events[2].1["content_block"]["input"], json!({}));
+    let arguments: String = events[3..5]
+        .iter()
+        .map(|(_, data)| {
+            assert_eq!(data["delta"]["type"], "input_json_delta");
+            data["delta"]["partial_json"].as_str().unwrap().to_owned()
+        })
+        .collect();
+    assert_eq!(arguments, r#"{"location":"Paris"}"#);
+    assert_eq!(events[6].1["delta"]["stop_reason"], "tool_use");
+
+    let body: Value = client
+        .post(&url)
+        .header("x-mock-scenario", "tool_use")
+        .json(&request)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(body["stop_reason"], "tool_use");
+    assert_eq!(
+        body["content"],
+        json!([{
+            "type": "tool_use",
+            "id": "toolu_mock_001",
+            "name": "echo",
+            "input": {"location": "Paris"},
+        }])
+    );
+
+    let mut streaming = request.clone();
+    streaming["stream"] = json!(true);
+    let events = named_events(&server, "/v1/messages", streaming, Some("thinking")).await;
+    let names: Vec<&str> = events.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "message_start",
+            "ping",
+            "content_block_start",
+            "content_block_delta",
+            "content_block_delta",
+            "content_block_stop",
+            "content_block_start",
+            "content_block_delta",
+            "content_block_delta",
+            "content_block_stop",
+            "message_delta",
+            "message_stop",
+        ]
+    );
+    assert_eq!(events[2].1["index"], 0);
+    assert_eq!(events[2].1["content_block"]["type"], "thinking");
+    assert_eq!(events[3].1["delta"]["type"], "thinking_delta");
+    assert!(events[3].1["delta"]["thinking"].is_string());
+    assert_eq!(events[4].1["delta"]["type"], "signature_delta");
+    assert!(events[4].1["delta"]["signature"].is_string());
+    assert_eq!(events[5].1["index"], 0);
+    assert_eq!(events[6].1["index"], 1);
+    assert_eq!(events[6].1["content_block"]["type"], "text");
+    for (_, data) in &events[7..9] {
+        assert_eq!(data["index"], 1);
+        assert_eq!(data["delta"]["type"], "text_delta");
+    }
+    assert_eq!(events[9].1["index"], 1);
+    assert_eq!(events[10].1["delta"]["stop_reason"], "end_turn");
+
+    let body: Value = client
+        .post(&url)
+        .header("x-mock-scenario", "thinking")
+        .json(&request)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(body["content"][0]["type"], "thinking");
+    assert!(body["content"][0]["signature"].is_string());
+    assert_eq!(body["content"][1]["type"], "text");
+    assert_eq!(body["stop_reason"], "end_turn");
+}
+
+#[tokio::test]
+async fn messages_errors_use_anthropic_shape() {
+    let server = server(&[]).await;
+    let client = reqwest::Client::new();
+    let url = format!("{}/v1/messages", server.url);
+    let response = client.post(&url).body("not-json").send().await.unwrap();
+    assert_eq!(response.status(), 400);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["type"], "error");
+    assert_eq!(body["error"]["type"], "invalid_request_error");
+    assert!(body["error"]["message"].is_string());
+
+    let response = client
+        .post(&url)
+        .json(&json!({"model": "x", "max_tokens": 0, "messages": []}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 400);
+    assert_eq!(
+        response.json::<Value>().await.unwrap()["error"]["type"],
+        "invalid_request_error"
+    );
+
+    let response = client
+        .post(&url)
+        .header("x-mock-fail", "429")
+        .json(&json!({"model": "x", "max_tokens": 8, "messages": []}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 429);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["type"], "error");
+    assert_eq!(body["error"]["type"], "api_error");
+
+    let response = client
+        .post(format!("{}/v1/messages/count_tokens", server.url))
+        .json(&json!({"model": "x", "messages": []}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 404);
+    assert_eq!(
+        response.json::<Value>().await.unwrap()["error"]["type"],
+        "not_found_error"
+    );
+
+    // Other endpoints keep the OpenAI-shaped error.
+    let response = client
+        .post(format!("{}/v1/missing", server.url))
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 404);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["error"]["message"], "Unknown endpoint");
+    assert!(body["type"].is_null());
+}
+
+#[tokio::test]
+async fn messages_echo_reflects_headers_and_body() {
+    let server = server(&["--echo"]).await;
+    let raw = r#"{"model":"claude-mock","max_tokens":64,"messages":[{"role":"user","content":"hi"}],"thinking":{"type":"adaptive"}}"#;
+    let echo: Value = reqwest::Client::new()
+        .post(format!("{}/v1/messages?beta=true", server.url))
+        .header("content-type", "application/json")
+        .header("anthropic-beta", "interleaved-thinking-2025-05-14")
+        .body(raw)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(echo["path"], "/v1/messages");
+    assert_eq!(
+        echo["headers"]["anthropic-beta"],
+        "interleaved-thinking-2025-05-14"
+    );
+    assert_eq!(echo["body"], serde_json::from_str::<Value>(raw).unwrap());
+}
+
+#[tokio::test]
+async fn chat_reasoning_scenario_stream_and_non_stream() {
+    let server = server(&[]).await;
+    let client = reqwest::Client::new();
+    let url = format!("{}/v1/chat/completions", server.url);
+    let body: Value = client
+        .post(&url)
+        .header("x-mock-scenario", "reasoning")
+        .json(&json!({"model": "mock"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(body["object"], "chat.completion");
+    assert!(body["choices"][0]["message"]["reasoning_content"].is_string());
+    assert_eq!(body["choices"][0]["message"]["content"], "Hello from mock.");
+    assert_eq!(body["choices"][0]["finish_reason"], "stop");
+
+    for include_usage in [false, true] {
+        let events = scenario_events(
+            &server,
+            "/v1/chat/completions",
+            json!({
+                "model": "mock",
+                "stream": true,
+                "stream_options": {"include_usage": include_usage},
+            }),
+            "reasoning",
+        )
+        .await;
+        assert_eq!(events.last().unwrap(), "[DONE]");
+        let first: Value = serde_json::from_str(&events[0]).unwrap();
+        assert!(first["choices"][0]["delta"]["reasoning_content"].is_string());
+        for data in &events[1..3] {
+            let chunk: Value = serde_json::from_str(data).unwrap();
+            assert_eq!(chunk["choices"][0]["delta"]["content"], "hello ");
+        }
+        let finish: Value = serde_json::from_str(&events[3]).unwrap();
+        assert_eq!(finish["choices"][0]["finish_reason"], "stop");
+        if include_usage {
+            let usage: Value = serde_json::from_str(&events[4]).unwrap();
+            assert_eq!(usage["choices"], json!([]));
+            assert_eq!(usage["usage"]["completion_tokens"], 2);
+            assert_eq!(events.len(), 6);
+        } else {
+            assert_eq!(events.len(), 5);
+        }
+    }
+}
+
+#[tokio::test]
+async fn chat_tool_calls_scenario_stream_and_non_stream() {
+    let server = server(&[]).await;
+    let client = reqwest::Client::new();
+    let url = format!("{}/v1/chat/completions", server.url);
+    let request = json!({
+        "model": "mock",
+        "tools": [{"type": "function", "function": {"name": "echo", "parameters": {}}}],
+    });
+    let body: Value = client
+        .post(&url)
+        .header("x-mock-scenario", "tool_calls")
+        .json(&request)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(body["choices"][0]["finish_reason"], "tool_calls");
+    let call = &body["choices"][0]["message"]["tool_calls"][0];
+    assert_eq!(call["type"], "function");
+    assert_eq!(call["function"]["name"], "echo");
+    assert_eq!(call["function"]["arguments"], r#"{"location":"Paris"}"#);
+
+    let mut streaming = request.clone();
+    streaming["stream"] = json!(true);
+    streaming["stream_options"] = json!({"include_usage": true});
+    let events = scenario_events(&server, "/v1/chat/completions", streaming, "tool_calls").await;
+    assert_eq!(events.last().unwrap(), "[DONE]");
+    let first: Value = serde_json::from_str(&events[0]).unwrap();
+    assert_eq!(
+        first["choices"][0]["delta"]["tool_calls"][0]["function"]["name"],
+        "echo"
+    );
+    let arguments: String = events[1..3]
+        .iter()
+        .map(|data| {
+            let chunk: Value = serde_json::from_str(data).unwrap();
+            chunk["choices"][0]["delta"]["tool_calls"][0]["function"]["arguments"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect();
+    assert_eq!(arguments, r#"{"location":"Paris"}"#);
+    let finish: Value = serde_json::from_str(&events[3]).unwrap();
+    assert_eq!(finish["choices"][0]["finish_reason"], "tool_calls");
+    let usage: Value = serde_json::from_str(&events[4]).unwrap();
+    assert_eq!(usage["choices"], json!([]));
+    assert_eq!(usage["usage"]["completion_tokens"], 2);
+    assert_eq!(events.len(), 6);
+}
+
+#[tokio::test]
+async fn messages_headers_first_uses_prefill_delay() {
+    let server = server(&["--headers-first", "--latency-ms", "200"]).await;
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(2))
+        .build()
+        .unwrap();
+    let start = Instant::now();
+    let mut response = client
+        .post(format!("{}/v1/messages?beta=true", server.url))
+        .json(&json!({"model": "mock", "max_tokens": 8, "stream": true}))
+        .send()
+        .await
+        .unwrap();
+    let headers_at = start.elapsed();
+    assert_eq!(response.status(), 200);
+    assert_eq!(response.headers()["content-type"], "text/event-stream");
+    assert!(
+        headers_at < Duration::from_millis(50),
+        "headers took {headers_at:?}"
+    );
+    let first = response.chunk().await.unwrap().unwrap();
+    assert!(start.elapsed() >= Duration::from_millis(200));
+    assert!(String::from_utf8_lossy(&first).contains("event: message_start"));
+    let rest = response.text().await.unwrap();
+    assert!(rest.contains("event: message_stop"));
+}
+
+#[tokio::test]
+async fn default_chat_output_stays_byte_identical() {
+    let server = server(&[]).await;
+    let client = reqwest::Client::new();
+    let text = client
+        .post(format!("{}/v1/chat/completions", server.url))
+        .json(&json!({"model": "mock"}))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert_eq!(
+        text,
+        r#"{"choices":[{"finish_reason":"stop","index":0,"message":{"content":"Hello from mock.","role":"assistant"}}],"created":1700000000,"id":"mock-001","model":"mock","object":"chat.completion","usage":{"completion_tokens":2,"prompt_tokens":8,"total_tokens":10}}"#
+    );
+    let events = events(
+        &server,
+        "/v1/chat/completions",
+        json!({"model": "mock", "stream": true}),
+    )
+    .await;
+    let chunk = r#"{"choices":[{"delta":{"content":"hello "},"finish_reason":null,"index":0}],"created":1700000000,"id":"mock-001","model":"mock","object":"chat.completion.chunk","usage":null}"#;
+    assert_eq!(
+        events,
+        [
+            chunk,
+            chunk,
+            r#"{"choices":[{"delta":{},"finish_reason":"stop","index":0}],"created":1700000000,"id":"mock-001","model":"mock","object":"chat.completion.chunk","usage":null}"#,
+            "[DONE]",
+        ]
+    );
+}

@@ -60,6 +60,15 @@ impl AuthError {
         }
     }
 
+    /// The client-visible message of this error.
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::InvalidApiKey => "Invalid or missing API key",
+            Self::ModelNotAllowed => "This API key is not allowed to use the requested model",
+            Self::InsufficientQuota => "Budget exceeded for this API key",
+        }
+    }
+
     pub fn status(self) -> StatusCode {
         match self {
             Self::InvalidApiKey => StatusCode::UNAUTHORIZED,
@@ -71,23 +80,7 @@ impl AuthError {
 
 impl From<AuthError> for Response<ProxyBody> {
     fn from(err: AuthError) -> Self {
-        match err {
-            AuthError::InvalidApiKey => error::json(
-                err.status(),
-                "invalid_api_key",
-                "Invalid or missing API key",
-            ),
-            AuthError::ModelNotAllowed => error::json(
-                err.status(),
-                "model_not_allowed",
-                "This API key is not allowed to use the requested model",
-            ),
-            AuthError::InsufficientQuota => error::json(
-                err.status(),
-                "insufficient_quota",
-                "Budget exceeded for this API key",
-            ),
-        }
+        error::json(err.status(), err.code(), err.message())
     }
 }
 
@@ -124,6 +117,9 @@ impl From<AuthRejection> for Response<ProxyBody> {
 /// The only inbound credential the MCP and A2A endpoints accept (D5, L8).
 pub const MCP_KEY_HEADER: &str = "x-lumewarp-key";
 
+/// Anthropic clients send their key here instead of a bearer.
+pub const API_KEY_HEADER: &str = "x-api-key";
+
 /// Playground delegation tokens are LLM-only (`audience`-free, five minutes,
 /// issued for the Playground); MCP and A2A never accept one.
 const PLAYGROUND_PREFIX: &str = "lwpg.";
@@ -139,17 +135,64 @@ fn bearer(headers: &HeaderMap) -> Option<&str> {
     (scheme.eq_ignore_ascii_case("Bearer") && !key.is_empty()).then_some(key)
 }
 
+/// Exactly one non-empty `x-api-key`, none when the header is absent. Two
+/// headers, an empty value or a Playground token are all invalid; a Playground
+/// token is only ever verified as a bearer.
+fn api_key(headers: &HeaderMap) -> Result<Option<&str>, AuthError> {
+    let mut values = headers.get_all(API_KEY_HEADER).iter();
+    let Some(value) = values.next() else {
+        return Ok(None);
+    };
+    if values.next().is_some() {
+        return Err(AuthError::InvalidApiKey);
+    }
+    let secret = value.to_str().map_err(|_| AuthError::InvalidApiKey)?;
+    if secret.is_empty() || secret.starts_with(PLAYGROUND_PREFIX) {
+        return Err(AuthError::InvalidApiKey);
+    }
+    Ok(Some(secret))
+}
+
 /// One sha256 and one map lookup; no allocation besides the `Arc` clone.
 /// Expiry uses the coarse clock (an atomic load, at most a few ms stale).
+#[cfg(test)]
 pub fn authenticate(
     routing_table: &RoutingTable,
     headers: &HeaderMap,
 ) -> Result<Caller, AuthRejection> {
+    authenticate_endpoint(routing_table, headers, false)
+}
+
+/// [`authenticate`], plus the Anthropic Messages credential rule: for that
+/// endpoint only, exactly one `x-api-key` is accepted as the key when no
+/// `Authorization` is present, or alongside a bearer carrying the same secret.
+/// Two different keys, or two `x-api-key` headers, are a 401, so a client
+/// cannot silently mean two different keys.
+pub fn authenticate_endpoint(
+    routing_table: &RoutingTable,
+    headers: &HeaderMap,
+    messages: bool,
+) -> Result<Caller, AuthRejection> {
     if routing_table.auth_mode == AuthMode::Open {
         return Ok(Caller::Anonymous);
     }
-    let key = bearer(headers).ok_or(AuthError::InvalidApiKey)?;
-    if key.starts_with("lwpg.") {
+    let header_key = if messages {
+        api_key(headers).map_err(AuthRejection::from)?
+    } else {
+        None
+    };
+    let (key, playground) = match (headers.contains_key(header::AUTHORIZATION), header_key) {
+        // Claude Code's `apiKeyHelper` sends its secret in both headers; the
+        // same key twice is one credential, two different keys are refused.
+        (true, Some(secret)) => match bearer(headers) {
+            Some(key) if key == secret => (secret, false),
+            _ => return Err(AuthError::InvalidApiKey.into()),
+        },
+        (true, None) => (bearer(headers).ok_or(AuthError::InvalidApiKey)?, true),
+        (false, Some(secret)) => (secret, false),
+        (false, None) => return Err(AuthError::InvalidApiKey.into()),
+    };
+    if playground && key.starts_with(PLAYGROUND_PREFIX) {
         let result = authenticate_playground(routing_table, key);
         routing_table.runtime.metrics.playground[usize::from(result.is_err())].inc();
         return result;

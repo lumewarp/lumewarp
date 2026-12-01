@@ -7,7 +7,12 @@
 //! - `messages[*].content`: a string, or an array of `{"type": "text", ...}`
 //!   parts whose `text` is scanned;
 //! - `prompt`: a string, or an array of strings;
-//! - `input`: a string, or an array of strings (responses/embeddings).
+//! - `input`: a string, or an array of strings (responses/embeddings);
+//! - on the Anthropic Messages endpoint (`request-info.endpoint ==
+//!   "messages"`): the top-level `system` (a string, or an array of
+//!   `{"type": "text", ...}` blocks) and every `tool_result` block's
+//!   `content` (a string, or an array of text blocks). `tool_use.input` is
+//!   JSON, not text, and is left alone.
 //!
 //! A body that is not a JSON object is allowed unchanged: the gateway has
 //! already validated it before calling a guardrail. The scanners are
@@ -215,8 +220,37 @@ impl PiiRedact {
         }
     }
 
-    /// Whether the body carried a match, rewriting the strings in place.
-    fn scan_body(&self, body: &mut Value) -> bool {
+    /// The Anthropic-only places: the top-level `system` and `tool_result`
+    /// content. Text blocks in `messages[*].content` are already covered by
+    /// [`Self::scan_content`].
+    fn scan_anthropic(&self, body: &mut Value) -> bool {
+        let mut changed = false;
+        if let Some(system) = body.get_mut("system") {
+            changed |= self.scan_content(system);
+        }
+        let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut) else {
+            return changed;
+        };
+        for message in messages {
+            let Some(Value::Array(parts)) = message.get_mut("content") else {
+                continue;
+            };
+            for part in parts {
+                if part.get("type").and_then(Value::as_str) != Some("tool_result") {
+                    continue;
+                }
+                if let Some(content) = part.get_mut("content") {
+                    changed |= self.scan_content(content);
+                }
+            }
+        }
+        changed
+    }
+
+    /// Whether the body carried a match, rewriting the strings in place. The
+    /// Anthropic-only places are scanned only when the request came in on the
+    /// Anthropic Messages endpoint.
+    fn scan_body(&self, body: &mut Value, anthropic: bool) -> bool {
         let mut changed = false;
         if let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut) {
             for message in messages {
@@ -229,6 +263,9 @@ impl PiiRedact {
             if let Some(value) = body.get_mut(field) {
                 changed |= self.scan_strings(value);
             }
+        }
+        if anthropic {
+            changed |= self.scan_anthropic(body);
         }
         changed
     }
@@ -252,13 +289,14 @@ impl ConfigureLlmMiddleware<Params> for PiiRedact {
 impl LlmMiddleware for PiiRedact {
     fn on_request(
         &self,
-        _request: llm_types::RequestInfo,
+        request: llm_types::RequestInfo,
         body: Vec<u8>,
     ) -> Result<llm_types::RequestAction, llm_types::Deny> {
         let Ok(mut value) = serde_json::from_slice::<Value>(&body) else {
             return Ok(llm_types::RequestAction::Allow);
         };
-        if !value.is_object() || !self.scan_body(&mut value) {
+        let anthropic = request.endpoint == "messages";
+        if !value.is_object() || !self.scan_body(&mut value, anthropic) {
             return Ok(llm_types::RequestAction::Allow);
         }
         match self.action {
@@ -307,7 +345,19 @@ mod tests {
     }
 
     fn run(plugin: &PiiRedact, body: &[u8]) -> Result<llm_types::RequestAction, llm_types::Deny> {
-        plugin.on_request(request(), body.to_vec())
+        run_at(plugin, "chat_completions", body)
+    }
+
+    fn run_at(
+        plugin: &PiiRedact,
+        endpoint: &str,
+        body: &[u8],
+    ) -> Result<llm_types::RequestAction, llm_types::Deny> {
+        let request = llm_types::RequestInfo {
+            endpoint: endpoint.into(),
+            ..request()
+        };
+        plugin.on_request(request, body.to_vec())
     }
 
     fn rewritten(action: llm_types::RequestAction) -> Value {
@@ -392,6 +442,81 @@ mod tests {
             run(&plugin(Action::Deny), b"[1,2,3]").unwrap(),
             llm_types::RequestAction::Allow
         ));
+    }
+
+    #[test]
+    fn anthropic_system_is_redacted() {
+        let body = br#"{"model":"claude","max_tokens":16,"system":"reach me at a@b.co","messages":[{"role":"user","content":"hi"}]}"#;
+        let value = rewritten(run_at(&plugin(Action::Redact), "messages", body).unwrap());
+        assert_eq!(value["system"], "reach me at [EMAIL]");
+        assert_eq!(value["messages"][0]["content"], "hi");
+        assert_eq!(value["model"], "claude");
+        assert_eq!(value["max_tokens"], 16);
+
+        let body = br#"{"model":"claude","max_tokens":16,"system":[{"type":"text","text":"call +1 (555) 123-4567"},{"type":"text","text":"then a@b.co","cache_control":{"type":"ephemeral"}}],"messages":[]}"#;
+        let value = rewritten(run_at(&plugin(Action::Redact), "messages", body).unwrap());
+        assert_eq!(value["system"][0]["text"], "call [PHONE]");
+        assert_eq!(value["system"][1]["text"], "then [EMAIL]");
+        assert_eq!(value["system"][1]["cache_control"]["type"], "ephemeral");
+    }
+
+    #[test]
+    fn anthropic_messages_text_blocks_are_redacted() {
+        let body = br#"{"model":"claude","max_tokens":16,"messages":[{"role":"user","content":[{"type":"text","text":"write to a@b.co"}]}]}"#;
+        let value = rewritten(run_at(&plugin(Action::Redact), "messages", body).unwrap());
+        assert_eq!(
+            value["messages"][0]["content"][0]["text"],
+            "write to [EMAIL]"
+        );
+        assert_eq!(value["messages"][0]["content"][0]["type"], "text");
+    }
+
+    #[test]
+    fn anthropic_tool_result_content_is_redacted() {
+        let body = br#"{"model":"claude","max_tokens":16,"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"mail a@b.co"},{"type":"tool_result","tool_use_id":"toolu_2","content":[{"type":"text","text":"call +1 (555) 123-4567"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AAAA"}}]}]}]}"#;
+        let value = rewritten(run_at(&plugin(Action::Redact), "messages", body).unwrap());
+        assert_eq!(
+            value["messages"][0]["content"][0]["content"],
+            "mail [EMAIL]"
+        );
+        assert_eq!(
+            value["messages"][0]["content"][1]["content"][0]["text"],
+            "call [PHONE]"
+        );
+        assert_eq!(
+            value["messages"][0]["content"][1]["content"][1]["type"],
+            "image"
+        );
+        assert_eq!(
+            value["messages"][0]["content"][1]["content"][1]["source"]["data"],
+            "AAAA"
+        );
+    }
+
+    #[test]
+    fn anthropic_tool_use_input_is_left_alone() {
+        let body = br#"{"model":"claude","max_tokens":16,"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"send","input":{"to":"a@b.co"}}]}]}"#;
+        assert!(matches!(
+            run_at(&plugin(Action::Redact), "messages", body).unwrap(),
+            llm_types::RequestAction::Allow
+        ));
+    }
+
+    #[test]
+    fn anthropic_system_is_only_scanned_for_the_messages_endpoint() {
+        let body = br#"{"model":"m","system":"a@b.co","messages":[]}"#;
+        assert!(matches!(
+            run_at(&plugin(Action::Redact), "chat_completions", body).unwrap(),
+            llm_types::RequestAction::Allow
+        ));
+    }
+
+    #[test]
+    fn deny_mode_refuses_an_anthropic_system_match() {
+        let body = br#"{"model":"claude","max_tokens":16,"system":"a@b.co","messages":[]}"#;
+        let deny = run_at(&plugin(Action::Deny), "messages", body).unwrap_err();
+        assert_eq!(deny.category, DENY_CATEGORY);
+        assert_eq!(deny.message, DENY_MESSAGE);
     }
 
     #[test]

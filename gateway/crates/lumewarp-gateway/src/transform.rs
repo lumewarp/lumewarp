@@ -185,6 +185,28 @@ impl Transform {
             || self.default_level.is_some()
     }
 
+    /// The `max_output_tokens` bound on an Anthropic Messages body's
+    /// `max_tokens`. The passthrough path runs none of the OpenAI body rules
+    /// (`default_body_json`, reasoning), only this bound.
+    pub fn check_messages(&self, body: &[u8]) -> Result<(), Rejected> {
+        let Some(limit) = self.max_output_tokens else {
+            return Ok(());
+        };
+        let text = std::str::from_utf8(body).map_err(|_| invalid("Invalid JSON request object"))?;
+        let entries = Entries::parse(text)?;
+        if let Some(raw) = entries.get("max_tokens") {
+            if serde_json::from_str::<f64>(raw).is_ok_and(|n| n > limit as f64) {
+                return Err(Rejected {
+                    reason: "max_output_tokens",
+                    message: format!(
+                        "max_tokens exceeds this model's limit of {limit} output tokens"
+                    ),
+                });
+            }
+        }
+        Ok(())
+    }
+
     /// `body` is the already spliced request (model, stream_options).
     #[cfg(test)]
     pub fn apply(&self, body: Bytes) -> Result<Bytes, Rejected> {

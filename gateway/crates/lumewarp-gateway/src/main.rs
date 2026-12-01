@@ -1,6 +1,7 @@
 mod a2a;
 mod a2a_ids;
 mod affinity;
+mod anthropic;
 mod auth;
 mod balance;
 mod budget;
