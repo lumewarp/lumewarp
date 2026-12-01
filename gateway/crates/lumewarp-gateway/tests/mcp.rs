@@ -155,6 +155,7 @@ impl Gw {
             .env("MCP_TEST_STATIC_TOKEN", "static-test-token")
             .env("LUMEWARP_PLUGIN_SECRET_MCP_TEST", "mock-hmac-secret")
             .env_remove("LUMEWARP_A2A_MIDDLEWARE_DIR")
+            .env_remove("LUMEWARP_LLM_MIDDLEWARE_DIR")
             .stdout(Stdio::null())
             .stderr(Stdio::from(stderr))
             .spawn()

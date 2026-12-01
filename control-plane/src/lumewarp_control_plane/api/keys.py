@@ -37,6 +37,7 @@ from lumewarp_control_plane.api.common import (
     parse_uuid_cursor,
     validation_error,
 )
+from lumewarp_control_plane.api.guardrails import guardrail_names_by_key
 from lumewarp_control_plane.api.key_refs import key_refs
 from lumewarp_control_plane.api.openapi import RATE_LIMITED
 from lumewarp_control_plane.api.policy import (
@@ -690,6 +691,13 @@ class KeyOut(KeyOutBase):
         description="The owner's effective models, the most the key can be narrowed to;"
         " null = every name in the catalog.",
     )
+    guardrails: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Names of the guardrails this key runs before routing, in execution order: its"
+            " org, team and key bindings, each level by name. A called name may add its own."
+        ),
+    )
 
 
 class KeyCreated(KeyCreatedBase):
@@ -705,6 +713,7 @@ def _key_out(
     org_name: str | None,
     owner_models: list[str] | None,
     violations: list[str] | None = None,
+    guardrails: list[str] | None = None,
 ) -> KeyOut:
     out = KeyOut(
         **KeyOutBase.model_validate(key).model_dump(),
@@ -714,6 +723,7 @@ def _key_out(
         org_id=org_id,
         org_name=org_name,
         owner_models=owner_models,
+        guardrails=guardrails or [],
     )
     out.rule_violations = violations or []
     return out
@@ -737,6 +747,7 @@ async def _out(session: AsyncSession, key: ApiKey) -> KeyOut:
         ref.org_name,
         (await _owner_models(session, [key]))[key.id],
         violations,
+        (await guardrail_names_by_key(session, [key]))[key.id],
     )
 
 
@@ -767,6 +778,9 @@ async def _page(
     teams = {row[2].id: row[2] for row in page_rows}
     owner_models = await _owner_models(session, page_keys)
     violations = await _violations_for(session, page_keys, teams)
+    guardrails = await guardrail_names_by_key(
+        session, page_keys, {team.id: team.org_id for team in teams.values()}
+    )
     return Page[KeyOut](
         items=[
             _key_out(
@@ -778,6 +792,7 @@ async def _page(
                 org_name,
                 owner_models[key.id],
                 violations.get(key.id),
+                guardrails[key.id],
             )
             for key, active, team, org_name, account_name in page_rows
         ],

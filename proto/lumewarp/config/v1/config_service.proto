@@ -165,6 +165,8 @@ enum PluginKind {
   PLUGIN_KIND_UPSTREAM_AUTH = 2;
   // Capability "a2a_middleware:<name>"; used by A2aAgent.middleware.
   PLUGIN_KIND_A2A_MIDDLEWARE = 3;
+  // Capability "llm_middleware:<name>"; used by GuardrailPolicy.plugin.
+  PLUGIN_KIND_LLM_MIDDLEWARE = 4;
 }
 
 // Declared by a plugin's manifest (or by the gateway for a built-in). The
@@ -321,4 +323,7 @@ message Delta {
   repeated string remove_a2a_agents = 20;
   // Snapshot.budget_as_of_unix_ms, replaced wholesale like created_at_unix_ms.
   int64 budget_as_of_unix_ms = 21;
+  // Keyed by GuardrailPolicy.id (a rename keeps the id, so it is an upsert).
+  repeated GuardrailPolicy upsert_guardrails = 22;
+  repeated string remove_guardrails = 23;
 }

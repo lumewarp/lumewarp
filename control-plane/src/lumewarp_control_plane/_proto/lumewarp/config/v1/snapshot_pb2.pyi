@@ -50,6 +50,18 @@ class KeyStatus(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     KEY_STATUS_BUDGET_EXCEEDED: _ClassVar[KeyStatus]
     KEY_STATUS_SUSPENDED: _ClassVar[KeyStatus]
 
+class GuardrailMode(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+    __slots__ = ()
+    GUARDRAIL_MODE_UNSPECIFIED: _ClassVar[GuardrailMode]
+    GUARDRAIL_MODE_ENFORCE: _ClassVar[GuardrailMode]
+    GUARDRAIL_MODE_MONITOR: _ClassVar[GuardrailMode]
+
+class GuardrailOnError(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+    __slots__ = ()
+    GUARDRAIL_ON_ERROR_UNSPECIFIED: _ClassVar[GuardrailOnError]
+    GUARDRAIL_ON_ERROR_FAIL_CLOSED: _ClassVar[GuardrailOnError]
+    GUARDRAIL_ON_ERROR_FAIL_OPEN: _ClassVar[GuardrailOnError]
+
 class McpReviewMode(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     __slots__ = ()
     MCP_REVIEW_MODE_UNSPECIFIED: _ClassVar[McpReviewMode]
@@ -94,6 +106,12 @@ KEY_STATUS_ACTIVE: KeyStatus
 KEY_STATUS_REVOKED: KeyStatus
 KEY_STATUS_BUDGET_EXCEEDED: KeyStatus
 KEY_STATUS_SUSPENDED: KeyStatus
+GUARDRAIL_MODE_UNSPECIFIED: GuardrailMode
+GUARDRAIL_MODE_ENFORCE: GuardrailMode
+GUARDRAIL_MODE_MONITOR: GuardrailMode
+GUARDRAIL_ON_ERROR_UNSPECIFIED: GuardrailOnError
+GUARDRAIL_ON_ERROR_FAIL_CLOSED: GuardrailOnError
+GUARDRAIL_ON_ERROR_FAIL_OPEN: GuardrailOnError
 MCP_REVIEW_MODE_UNSPECIFIED: McpReviewMode
 MCP_REVIEW_MODE_TOFU: McpReviewMode
 MCP_REVIEW_MODE_MANUAL: McpReviewMode
@@ -107,7 +125,7 @@ MCP_DEFINITION_STATE_PENDING: McpDefinitionState
 MCP_DEFINITION_STATE_REJECTED: McpDefinitionState
 
 class Snapshot(_message.Message):
-    __slots__ = ("version", "upstreams", "models", "routers", "api_keys", "teams", "created_at_unix_ms", "required_capabilities", "zone", "aliases", "mcp_servers", "a2a_agents", "budget_as_of_unix_ms")
+    __slots__ = ("version", "upstreams", "models", "routers", "api_keys", "teams", "created_at_unix_ms", "required_capabilities", "zone", "aliases", "mcp_servers", "a2a_agents", "budget_as_of_unix_ms", "guardrails")
     VERSION_FIELD_NUMBER: _ClassVar[int]
     UPSTREAMS_FIELD_NUMBER: _ClassVar[int]
     MODELS_FIELD_NUMBER: _ClassVar[int]
@@ -121,6 +139,7 @@ class Snapshot(_message.Message):
     MCP_SERVERS_FIELD_NUMBER: _ClassVar[int]
     A2A_AGENTS_FIELD_NUMBER: _ClassVar[int]
     BUDGET_AS_OF_UNIX_MS_FIELD_NUMBER: _ClassVar[int]
+    GUARDRAILS_FIELD_NUMBER: _ClassVar[int]
     version: int
     upstreams: _containers.RepeatedCompositeFieldContainer[Upstream]
     models: _containers.RepeatedCompositeFieldContainer[Model]
@@ -134,7 +153,8 @@ class Snapshot(_message.Message):
     mcp_servers: _containers.RepeatedCompositeFieldContainer[McpServer]
     a2a_agents: _containers.RepeatedCompositeFieldContainer[A2aAgent]
     budget_as_of_unix_ms: int
-    def __init__(self, version: _Optional[int] = ..., upstreams: _Optional[_Iterable[_Union[Upstream, _Mapping]]] = ..., models: _Optional[_Iterable[_Union[Model, _Mapping]]] = ..., routers: _Optional[_Iterable[_Union[Router, _Mapping]]] = ..., api_keys: _Optional[_Iterable[_Union[ApiKey, _Mapping]]] = ..., teams: _Optional[_Iterable[_Union[Team, _Mapping]]] = ..., created_at_unix_ms: _Optional[int] = ..., required_capabilities: _Optional[_Iterable[str]] = ..., zone: _Optional[str] = ..., aliases: _Optional[_Iterable[_Union[Alias, _Mapping]]] = ..., mcp_servers: _Optional[_Iterable[_Union[McpServer, _Mapping]]] = ..., a2a_agents: _Optional[_Iterable[_Union[A2aAgent, _Mapping]]] = ..., budget_as_of_unix_ms: _Optional[int] = ...) -> None: ...
+    guardrails: _containers.RepeatedCompositeFieldContainer[GuardrailPolicy]
+    def __init__(self, version: _Optional[int] = ..., upstreams: _Optional[_Iterable[_Union[Upstream, _Mapping]]] = ..., models: _Optional[_Iterable[_Union[Model, _Mapping]]] = ..., routers: _Optional[_Iterable[_Union[Router, _Mapping]]] = ..., api_keys: _Optional[_Iterable[_Union[ApiKey, _Mapping]]] = ..., teams: _Optional[_Iterable[_Union[Team, _Mapping]]] = ..., created_at_unix_ms: _Optional[int] = ..., required_capabilities: _Optional[_Iterable[str]] = ..., zone: _Optional[str] = ..., aliases: _Optional[_Iterable[_Union[Alias, _Mapping]]] = ..., mcp_servers: _Optional[_Iterable[_Union[McpServer, _Mapping]]] = ..., a2a_agents: _Optional[_Iterable[_Union[A2aAgent, _Mapping]]] = ..., budget_as_of_unix_ms: _Optional[int] = ..., guardrails: _Optional[_Iterable[_Union[GuardrailPolicy, _Mapping]]] = ...) -> None: ...
 
 class Upstream(_message.Message):
     __slots__ = ("name", "kind", "base_url", "api_key_ref", "timeout_ms", "stream_usage_mode", "health_check", "circuit_breaker", "metrics_url", "api_key_ciphertext", "auth")
@@ -185,7 +205,7 @@ class CircuitBreaker(_message.Message):
     def __init__(self, failure_threshold: _Optional[int] = ..., open_ms: _Optional[int] = ...) -> None: ...
 
 class Model(_message.Message):
-    __slots__ = ("name", "upstream", "upstream_model", "price", "max_output_tokens", "default_body_json", "reasoning_effort", "chat_check", "type")
+    __slots__ = ("name", "upstream", "upstream_model", "price", "max_output_tokens", "default_body_json", "reasoning_effort", "chat_check", "type", "guardrail_ids")
     NAME_FIELD_NUMBER: _ClassVar[int]
     UPSTREAM_FIELD_NUMBER: _ClassVar[int]
     UPSTREAM_MODEL_FIELD_NUMBER: _ClassVar[int]
@@ -195,6 +215,7 @@ class Model(_message.Message):
     REASONING_EFFORT_FIELD_NUMBER: _ClassVar[int]
     CHAT_CHECK_FIELD_NUMBER: _ClassVar[int]
     TYPE_FIELD_NUMBER: _ClassVar[int]
+    GUARDRAIL_IDS_FIELD_NUMBER: _ClassVar[int]
     name: str
     upstream: str
     upstream_model: str
@@ -204,7 +225,8 @@ class Model(_message.Message):
     reasoning_effort: ReasoningEffort
     chat_check: ChatCheck
     type: ModelType
-    def __init__(self, name: _Optional[str] = ..., upstream: _Optional[str] = ..., upstream_model: _Optional[str] = ..., price: _Optional[_Union[Price, _Mapping]] = ..., max_output_tokens: _Optional[int] = ..., default_body_json: _Optional[str] = ..., reasoning_effort: _Optional[_Union[ReasoningEffort, _Mapping]] = ..., chat_check: _Optional[_Union[ChatCheck, _Mapping]] = ..., type: _Optional[_Union[ModelType, str]] = ...) -> None: ...
+    guardrail_ids: _containers.RepeatedScalarFieldContainer[str]
+    def __init__(self, name: _Optional[str] = ..., upstream: _Optional[str] = ..., upstream_model: _Optional[str] = ..., price: _Optional[_Union[Price, _Mapping]] = ..., max_output_tokens: _Optional[int] = ..., default_body_json: _Optional[str] = ..., reasoning_effort: _Optional[_Union[ReasoningEffort, _Mapping]] = ..., chat_check: _Optional[_Union[ChatCheck, _Mapping]] = ..., type: _Optional[_Union[ModelType, str]] = ..., guardrail_ids: _Optional[_Iterable[str]] = ...) -> None: ...
 
 class ChatCheck(_message.Message):
     __slots__ = ("interval_ms", "timeout_ms", "unhealthy_threshold", "healthy_threshold")
@@ -246,12 +268,14 @@ class Price(_message.Message):
     def __init__(self, input_nano_usd_per_mtok: _Optional[int] = ..., output_nano_usd_per_mtok: _Optional[int] = ..., nano_usd_per_audio_second: _Optional[int] = ...) -> None: ...
 
 class Alias(_message.Message):
-    __slots__ = ("name", "target")
+    __slots__ = ("name", "target", "guardrail_ids")
     NAME_FIELD_NUMBER: _ClassVar[int]
     TARGET_FIELD_NUMBER: _ClassVar[int]
+    GUARDRAIL_IDS_FIELD_NUMBER: _ClassVar[int]
     name: str
     target: str
-    def __init__(self, name: _Optional[str] = ..., target: _Optional[str] = ...) -> None: ...
+    guardrail_ids: _containers.RepeatedScalarFieldContainer[str]
+    def __init__(self, name: _Optional[str] = ..., target: _Optional[str] = ..., guardrail_ids: _Optional[_Iterable[str]] = ...) -> None: ...
 
 class RouterMember(_message.Message):
     __slots__ = ("model", "weight", "params_json")
@@ -264,7 +288,7 @@ class RouterMember(_message.Message):
     def __init__(self, model: _Optional[str] = ..., weight: _Optional[int] = ..., params_json: _Optional[str] = ...) -> None: ...
 
 class Router(_message.Message):
-    __slots__ = ("name", "members", "strategy", "params_json", "retry", "fallbacks", "traffic_split", "sticky", "sticky_header", "plugin_timeout_ms", "reasoning_default_level", "session_affinity", "session_affinity_header")
+    __slots__ = ("name", "members", "strategy", "params_json", "retry", "fallbacks", "traffic_split", "sticky", "sticky_header", "plugin_timeout_ms", "reasoning_default_level", "session_affinity", "session_affinity_header", "guardrail_ids")
     NAME_FIELD_NUMBER: _ClassVar[int]
     MEMBERS_FIELD_NUMBER: _ClassVar[int]
     STRATEGY_FIELD_NUMBER: _ClassVar[int]
@@ -278,6 +302,7 @@ class Router(_message.Message):
     REASONING_DEFAULT_LEVEL_FIELD_NUMBER: _ClassVar[int]
     SESSION_AFFINITY_FIELD_NUMBER: _ClassVar[int]
     SESSION_AFFINITY_HEADER_FIELD_NUMBER: _ClassVar[int]
+    GUARDRAIL_IDS_FIELD_NUMBER: _ClassVar[int]
     name: str
     members: _containers.RepeatedCompositeFieldContainer[RouterMember]
     strategy: str
@@ -291,7 +316,8 @@ class Router(_message.Message):
     reasoning_default_level: str
     session_affinity: bool
     session_affinity_header: str
-    def __init__(self, name: _Optional[str] = ..., members: _Optional[_Iterable[_Union[RouterMember, _Mapping]]] = ..., strategy: _Optional[str] = ..., params_json: _Optional[str] = ..., retry: _Optional[_Union[RetryPolicy, _Mapping]] = ..., fallbacks: _Optional[_Iterable[str]] = ..., traffic_split: _Optional[_Iterable[_Union[TrafficSplit, _Mapping]]] = ..., sticky: _Optional[_Union[StickyBy, str]] = ..., sticky_header: _Optional[str] = ..., plugin_timeout_ms: _Optional[int] = ..., reasoning_default_level: _Optional[str] = ..., session_affinity: _Optional[bool] = ..., session_affinity_header: _Optional[str] = ...) -> None: ...
+    guardrail_ids: _containers.RepeatedScalarFieldContainer[str]
+    def __init__(self, name: _Optional[str] = ..., members: _Optional[_Iterable[_Union[RouterMember, _Mapping]]] = ..., strategy: _Optional[str] = ..., params_json: _Optional[str] = ..., retry: _Optional[_Union[RetryPolicy, _Mapping]] = ..., fallbacks: _Optional[_Iterable[str]] = ..., traffic_split: _Optional[_Iterable[_Union[TrafficSplit, _Mapping]]] = ..., sticky: _Optional[_Union[StickyBy, str]] = ..., sticky_header: _Optional[str] = ..., plugin_timeout_ms: _Optional[int] = ..., reasoning_default_level: _Optional[str] = ..., session_affinity: _Optional[bool] = ..., session_affinity_header: _Optional[str] = ..., guardrail_ids: _Optional[_Iterable[str]] = ...) -> None: ...
 
 class RetryPolicy(_message.Message):
     __slots__ = ("max_attempts", "retry_on_status", "total_timeout_ms")
@@ -342,7 +368,7 @@ class ApiKey(_message.Message):
     def __init__(self, key_id: _Optional[str] = ..., key_hash: _Optional[bytes] = ..., team_id: _Optional[str] = ..., status: _Optional[_Union[KeyStatus, str]] = ..., expires_at_unix_ms: _Optional[int] = ..., policy: _Optional[_Union[EffectivePolicy, _Mapping]] = ..., previous_key_hash: _Optional[bytes] = ..., previous_key_expires_at_unix_ms: _Optional[int] = ...) -> None: ...
 
 class EffectivePolicy(_message.Message):
-    __slots__ = ("allow_all_models", "allowed_models", "rate_limit_scopes", "budget_window_end_unix_ms", "allow_all_mcp", "mcp_grants", "allow_all_agents", "allowed_agents", "budget_scopes")
+    __slots__ = ("allow_all_models", "allowed_models", "rate_limit_scopes", "budget_window_end_unix_ms", "allow_all_mcp", "mcp_grants", "allow_all_agents", "allowed_agents", "budget_scopes", "guardrail_ids")
     ALLOW_ALL_MODELS_FIELD_NUMBER: _ClassVar[int]
     ALLOWED_MODELS_FIELD_NUMBER: _ClassVar[int]
     RATE_LIMIT_SCOPES_FIELD_NUMBER: _ClassVar[int]
@@ -352,6 +378,7 @@ class EffectivePolicy(_message.Message):
     ALLOW_ALL_AGENTS_FIELD_NUMBER: _ClassVar[int]
     ALLOWED_AGENTS_FIELD_NUMBER: _ClassVar[int]
     BUDGET_SCOPES_FIELD_NUMBER: _ClassVar[int]
+    GUARDRAIL_IDS_FIELD_NUMBER: _ClassVar[int]
     allow_all_models: bool
     allowed_models: _containers.RepeatedScalarFieldContainer[str]
     rate_limit_scopes: _containers.RepeatedCompositeFieldContainer[RateLimitScope]
@@ -361,7 +388,8 @@ class EffectivePolicy(_message.Message):
     allow_all_agents: bool
     allowed_agents: _containers.RepeatedScalarFieldContainer[str]
     budget_scopes: _containers.RepeatedCompositeFieldContainer[BudgetScope]
-    def __init__(self, allow_all_models: _Optional[bool] = ..., allowed_models: _Optional[_Iterable[str]] = ..., rate_limit_scopes: _Optional[_Iterable[_Union[RateLimitScope, _Mapping]]] = ..., budget_window_end_unix_ms: _Optional[int] = ..., allow_all_mcp: _Optional[bool] = ..., mcp_grants: _Optional[_Iterable[_Union[McpGrant, _Mapping]]] = ..., allow_all_agents: _Optional[bool] = ..., allowed_agents: _Optional[_Iterable[str]] = ..., budget_scopes: _Optional[_Iterable[_Union[BudgetScope, _Mapping]]] = ...) -> None: ...
+    guardrail_ids: _containers.RepeatedScalarFieldContainer[str]
+    def __init__(self, allow_all_models: _Optional[bool] = ..., allowed_models: _Optional[_Iterable[str]] = ..., rate_limit_scopes: _Optional[_Iterable[_Union[RateLimitScope, _Mapping]]] = ..., budget_window_end_unix_ms: _Optional[int] = ..., allow_all_mcp: _Optional[bool] = ..., mcp_grants: _Optional[_Iterable[_Union[McpGrant, _Mapping]]] = ..., allow_all_agents: _Optional[bool] = ..., allowed_agents: _Optional[_Iterable[str]] = ..., budget_scopes: _Optional[_Iterable[_Union[BudgetScope, _Mapping]]] = ..., guardrail_ids: _Optional[_Iterable[str]] = ...) -> None: ...
 
 class McpGrant(_message.Message):
     __slots__ = ("server", "all_tools", "tools")
@@ -392,6 +420,22 @@ class UpstreamAuth(_message.Message):
     secret_ref: str
     secret_ciphertext: bytes
     def __init__(self, plugin: _Optional[_Union[PluginRef, _Mapping]] = ..., secret_ref: _Optional[str] = ..., secret_ciphertext: _Optional[bytes] = ...) -> None: ...
+
+class GuardrailPolicy(_message.Message):
+    __slots__ = ("id", "name", "mode", "plugin", "on_error", "max_body_bytes")
+    ID_FIELD_NUMBER: _ClassVar[int]
+    NAME_FIELD_NUMBER: _ClassVar[int]
+    MODE_FIELD_NUMBER: _ClassVar[int]
+    PLUGIN_FIELD_NUMBER: _ClassVar[int]
+    ON_ERROR_FIELD_NUMBER: _ClassVar[int]
+    MAX_BODY_BYTES_FIELD_NUMBER: _ClassVar[int]
+    id: str
+    name: str
+    mode: GuardrailMode
+    plugin: PluginRef
+    on_error: GuardrailOnError
+    max_body_bytes: int
+    def __init__(self, id: _Optional[str] = ..., name: _Optional[str] = ..., mode: _Optional[_Union[GuardrailMode, str]] = ..., plugin: _Optional[_Union[PluginRef, _Mapping]] = ..., on_error: _Optional[_Union[GuardrailOnError, str]] = ..., max_body_bytes: _Optional[int] = ...) -> None: ...
 
 class McpDefinition(_message.Message):
     __slots__ = ("kind", "name", "hash", "state")

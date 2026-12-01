@@ -428,17 +428,20 @@ async def test_a_hello_with_every_kind_is_stored_and_served(
     client, report, committed: AsyncSession, api_scope: str
 ):
     router, auth, middleware = _name("router"), _name("auth"), _name("middleware")
+    llm = _name("llm")
     await report(
         "all-kinds",
         {
             router: FAILOVER,
             ("upstream-auth", auth): (AUTH, None),
             ("a2a-middleware", middleware): (MIDDLEWARE, None),
+            ("llm-middleware", llm): (MIDDLEWARE, None),
         },
         connected=True,
     )
     assert {item["kind"] for item in _plugins(client)} == {kind.value for kind in PluginKind}
     assert {item["kind"] for item in _plugins(client, "a2a-middleware")} == {"a2a-middleware"}
+    assert {item["kind"] for item in _plugins(client, "llm-middleware")} == {"llm-middleware"}
     stored = {
         (row.kind, row.name): row
         for row in await committed.scalars(
@@ -449,6 +452,7 @@ async def test_a_hello_with_every_kind_is_stored_and_served(
         (PluginKind.ROUTER_STRATEGY, router),
         (PluginKind.UPSTREAM_AUTH, auth),
         (PluginKind.A2A_MIDDLEWARE, middleware),
+        (PluginKind.LLM_MIDDLEWARE, llm),
     }
     assert stored[(PluginKind.UPSTREAM_AUTH, auth)].descriptor["params_schema"] == AUTH
     got = _plugin(client, auth, PluginKind.UPSTREAM_AUTH)

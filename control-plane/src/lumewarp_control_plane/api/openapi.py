@@ -89,6 +89,11 @@ TAGS = [
         "grant as one unit.",
     },
     {
+        "name": "guardrails",
+        "description": "Request-path guardrail definitions (a WASM `llm-middleware` plugin) "
+        "and their bindings to an org, a team, a key or a catalog name in one zone.",
+    },
+    {
         "name": "mcp",
         "description": "MCP servers and A2A agents proxied by the gateway, and the review of "
         "MCP tool and prompt definitions.",

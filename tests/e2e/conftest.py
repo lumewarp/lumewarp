@@ -1,4 +1,5 @@
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -17,6 +18,13 @@ collect_ignore = [] if os.environ.get("E2E_IDENTITY") == "1" else LIVE_IDP_TESTS
 # plugin directory, so the other tests see only the built-in strategies.
 ROUTER_PLUGIN_DIR = ROOT / "gateway/target/plugins/router"
 ROUTER_PLUGINS = ("priority-failover.wasm", "cheapest-first.wasm")
+
+# The llm-middleware example and the trap fixture. A gateway loads one directory per kind,
+# so a test that uses both copies them into one directory.
+LLM_MIDDLEWARE_SOURCES = (
+    ROOT / "gateway/target/plugins/llm-middleware/pii-redact.wasm",
+    ROOT / "gateway/target/plugins-test/llm-middleware/misbehave.wasm",
+)
 
 
 @pytest.hookimpl(wrapper=True, tryfirst=True)
@@ -52,6 +60,22 @@ def router_plugin_dir() -> Path:
             returncode=2,
         )
     return ROUTER_PLUGIN_DIR
+
+
+@pytest.fixture(scope="session")
+def llm_plugin_dir(tmp_path_factory) -> Path:
+    """The redaction example and the trap fixture in one directory for one gateway."""
+    missing = [path for path in LLM_MIDDLEWARE_SOURCES if not path.exists()]
+    if missing:
+        pytest.exit(
+            f"missing {', '.join(str(path) for path in missing)}; "
+            "build them with bash gateway/plugins/build.sh --tests (scripts/e2e-core.sh does)",
+            returncode=2,
+        )
+    directory = tmp_path_factory.mktemp("llm-middleware")
+    for source in LLM_MIDDLEWARE_SOURCES:
+        shutil.copy2(source, directory / source.name)
+    return directory
 
 
 @pytest.fixture

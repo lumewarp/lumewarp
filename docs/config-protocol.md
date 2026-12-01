@@ -47,7 +47,7 @@ gateway                                   control plane
 - `Welcome` is the first message on every accepted stream and carries the control-plane-assigned gateway id. The first config update follows it. A delta is sent only when `Hello.zone` matches the authenticated metadata zone, `have_version` is retained there, `have_version <= desired` and `Hello.have_digest` equals that zone's stored digest for `have_version`; otherwise full. Until the first ACK after a full, the session has **no** delta base (a NACKed full is never followed by a delta).
 - Digest = `config_versions.digest` (sha256 of the control plane's serialized payload). It is sent as `ConfigUpdate.target_digest`; the gateway treats it as opaque, persists it with the snapshot and echoes it in `Hello.have_digest` (serialization is not byte-identical across languages, so the gateway never recomputes it). `have_version > desired` (control plane restored from backup) → full.
 
-- `Hello.plugins` lists a `PluginDescriptor` per plugin the gateway has: built-ins and the WASM components loaded from its three plugin directories at startup. A descriptor carries the kind (`router-strategy`, `upstream-auth`, `a2a-middleware`), name, title, description, `builtin`, the params JSON Schema, the router-only `uses_weight`/`needs`/member schema, the component's `wasm_sha256` (empty for built-ins) and a `digest` that changes whenever any other field does. `Hello.plugin_abi` is the WIT package major version the gateway hosts (1). The list is untrusted and only informs the API and UI, which validate writes against its schemas: nothing in it can end the stream, and it does not gate snapshots, which `supported_capabilities` and the gateway's own `configure` still do. [Gateway plugins](plugins.md) has the manifest and schema rules.
+- `Hello.plugins` lists a `PluginDescriptor` per plugin the gateway has: built-ins and the WASM components loaded from its four plugin directories at startup. A descriptor carries the kind (`router-strategy`, `upstream-auth`, `a2a-middleware`, `llm-middleware`), name, title, description, `builtin`, the params JSON Schema, the router-only `uses_weight`/`needs`/member schema, the component's `wasm_sha256` (empty for built-ins) and a `digest` that changes whenever any other field does. `Hello.plugin_abi` is the WIT package major version the gateway hosts (1). The list is untrusted and only informs the API and UI, which validate writes against its schemas: nothing in it can end the stream, and it does not gate snapshots, which `supported_capabilities` and the gateway's own `configure` still do. [Gateway plugins](plugins.md) has the manifest and schema rules.
   - Normalized off the event loop: at most 128 plugins per kind per gateway, descriptors first, then that kind's capabilities, names matching `^[a-z][a-z0-9_]{0,62}$`; each schema capped at 16 KiB and restricted to a subset, or dropped. The rest is ignored, logged and counted in `lumewarp_cp_gateway_plugins_ignored_total`. Other capabilities are capped at 64, of at most 128 characters each. The session's stored capabilities list every kept plugin.
   - The status row and the stored descriptors change in one transaction, under that row's lock, and only for the session owning the row. Every accepted stream has its own assigned id and row, so reconnects do not replace the prior stream's row. A reader sees one Hello, never parts of two.
   - A Hello supplies the capabilities and plugin descriptors for its stream's row. A disconnected row remains for 24 hours and is then deleted with its plugin reports. A connected gateway has what its Hello lists; a disconnected row retains its last report.
@@ -60,7 +60,7 @@ gateway                                   control plane
   - `PERSIST_FAILED` → retry the same version with exponential backoff (1 s → 60 s).
 - ACK timeout: 30 s, then the control plane closes the stream; the gateway reconnects with backoff (0.5 s → 30 s, full jitter).
 - Keepalive: the gateway sends an HTTP/2 PING every 30 s, also while the stream is idle, and drops the connection if no ACK arrives within 10 s. The control plane must accept pings without data at least every 10 s (`grpc.http2.min_ping_interval_without_data_ms`, `grpc.keepalive_permit_without_calls`); gRPC core's default (5 min) answers them with GOAWAY `too_many_pings` and resets the stream every few minutes. The control plane pings every 60 s (20 s timeout) to notice gateways that vanished. Any L7 proxy between them must allow the same ping rate.
-- Delta semantics: upserts replace the whole entity by key (name / key_id / team id); removes delete by key; MCP servers and A2A agents are keyed by name, and removing one drops its grants from the next compile; `created_at_unix_ms`, `required_capabilities` and `budget_as_of_unix_ms` replace the target metadata. Removing an entity that does not exist is not an error. A delta whose result fails validation is NACKed `INVALID_CONFIG`.
+- Delta semantics: upserts replace the whole entity by key (name / key_id / team id); removes delete by key; MCP servers and A2A agents are keyed by name, and removing one drops its grants from the next compile; guardrails are keyed by `id`; `created_at_unix_ms`, `required_capabilities` and `budget_as_of_unix_ms` replace the target metadata. Removing an entity that does not exist is not an error. A delta whose result fails validation is NACKed `INVALID_CONFIG`.
 
 ### Credential warnings
 
@@ -232,6 +232,25 @@ too. A rename therefore changes affected keys, which go out in the same delta
 with the upserts and removes of the renamed entry and of whatever references it.
 `GET /v1/models` lists every name the key may call, of any kind, sorted.
 
+`Model`, `Alias` and `Router` each carry `guardrail_ids`, and
+`EffectivePolicy.guardrail_ids` carries the org, team and key bindings of that
+key's owner. An alias does not inherit the target's ids.
+
+### Guardrails
+
+`Snapshot.guardrails` holds `GuardrailPolicy { id, name, mode, plugin,
+on_error, max_body_bytes }`, referenced by id from the fields above. Names are
+unique among guardrails and match `^[a-z][a-z0-9_-]{0,62}$`; an id that no
+entry carries, a duplicate name, an unknown mode or `on_error`, an empty
+plugin name or a missing `llm_middleware:<plugin>` capability is
+`INVALID_CONFIG`. `max_body_bytes` defaults to 4 MiB and may not exceed 32 MiB.
+The run order, the four-guardrail bound and the decisions are described in
+[Guardrails](./admin/guardrails.md); the plugin contract in
+[LLM middleware](./plugins.md#llm-middleware). The capability `guardrail`
+gates every field here, and `llm_middleware:<name>` gates each `plugin.name`.
+
+Standalone YAML has no guardrails.
+
 ### MCP servers and A2A agents
 
 A snapshot also carries the MCP servers and A2A agents the gateway proxies. A
@@ -292,11 +311,12 @@ Standalone YAML has no previous-hash field.
 
 The gateway advertises `retry`, `fallbacks`, `health_check`, `circuit_breaker`,
 `traffic_split`, `vllm_load`, `rotation_grace`, `model_chat_check`, `model_types`,
-`audio_price`, `router_reasoning_default`, `mcp`, `a2a`, `upstream_probe`,
-`strategy:<name>`, `auth:<name>` and `a2a_middleware:<name>`: the last three name
-plugins the gateway has (built-ins included), `mcp`/`a2a` gate MCP servers
-and A2A agents, and `upstream_probe` says it can run a saved Test now. Compilers
-add a capability only when it is used:
+`audio_price`, `router_reasoning_default`, `guardrail`, `mcp`, `a2a`,
+`upstream_probe`, `strategy:<name>`, `auth:<name>`, `a2a_middleware:<name>` and
+`llm_middleware:<name>`: the last four name plugins the gateway has (built-ins
+included), `mcp`/`a2a` gate MCP servers and A2A agents, `guardrail` gates the
+guardrail fields, and `upstream_probe` says it can run a saved Test now.
+Compilers add a capability only when it is used:
 
 | Capability | Fields |
 | --- | --- |
@@ -317,6 +337,8 @@ add a capability only when it is used:
 | `auth:<name>` | Any MCP server, A2A agent or LLM upstream whose `auth.plugin = <name>` |
 | `upstream_probe` | No snapshot field; gateways advertise it when they can answer a `ProbeRequest` |
 | `a2a_middleware:<name>` | Any A2A agent whose `middleware.plugin = <name>` |
+| `guardrail` | Nonempty `Snapshot.guardrails` or any `guardrail_ids` |
+| `llm_middleware:<name>` | Any `GuardrailPolicy.plugin.name = <name>` |
 
 Using a field without its capability is `INVALID_CONFIG`; requiring an
 unsupported capability is `UNSUPPORTED_FEATURE`, and so is a `Router.strategy`
@@ -407,7 +429,7 @@ swaps; scrapers, like probes, are diffed only after a snapshot is accepted.
 
 ## Gateway: boot
 
-- The three plugin directories are read before any configuration is applied (a
+- The four plugin directories are read before any configuration is applied (a
   persisted snapshot in control-plane mode, the YAML in standalone mode). A
   configured directory that is missing or unreadable, a file that does not
   implement its directory's world, a duplicate or built-in name, an unsupported

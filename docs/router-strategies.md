@@ -4,7 +4,7 @@ A strategy decides which member of a router serves a request. Four are native co
 
 A strategy defines only its own settings. Names, the member list, weights, retries, fallbacks, traffic splits and stickiness belong to the gateway, so the guarantees around them (retry only before the first response byte, the retry budget) are not re-implemented per strategy.
 
-[Gateway plugins](plugins.md) is the reference for the WIT world, the manifest, the schema subset, the sandbox and how the three plugin directories are loaded. This page is the router-strategy part: the contract, validation on write, building and installing a component, and the bench.
+[Gateway plugins](plugins.md) is the reference for the WIT world, the manifest, the schema subset, the sandbox and how the four plugin directories are loaded. This page is the router-strategy part: the contract, validation on write, building and installing a component, and the bench.
 
 ## The contract
 
@@ -267,7 +267,7 @@ Then, from the repo root (the gateway binary itself needs no special feature; it
 
 ## Changing a built-in
 
-Built-ins go through the same `register!` declaration in `lumewarp-plugin-sdk`/`lumewarp-router-api` and keep native dispatch, without crossing into WebAssembly. Their descriptor is committed for gateway-less validation. After changing one, with the three plugin directories unset so only built-ins are listed:
+Built-ins go through the same `register!` declaration in `lumewarp-plugin-sdk`/`lumewarp-router-api` and keep native dispatch, without crossing into WebAssembly. Their descriptor is committed for gateway-less validation. After changing one, with the four plugin directories unset so only built-ins are listed:
 
     cd gateway && cargo run -p lumewarp-gateway -- plugins --json \
       > ../control-plane/src/lumewarp_control_plane/compiler/builtin_plugins.json

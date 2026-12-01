@@ -140,8 +140,8 @@ def test_every_rest_operation_is_classified(client) -> None:
     }
     assert not EXPOSED_OPERATIONS & set(NOT_EXPOSED)
     assert EXPOSED_OPERATIONS | set(NOT_EXPOSED) == operation_ids
-    assert (len(TOOLS), len(EXPOSED_OPERATIONS), len(NOT_EXPOSED)) == (27, 27, 91)
-    assert len(operation_ids) == 118
+    assert (len(TOOLS), len(EXPOSED_OPERATIONS), len(NOT_EXPOSED)) == (27, 27, 100)
+    assert len(operation_ids) == 127
     # The only writes are the caller's own keys.
     assert {tool.name for tool in TOOLS if tool.kind is Kind.WRITE} == MY_KEY_WRITES
     assert all(tool.min_role is MinRole.USER for tool in TOOLS if tool.kind is Kind.WRITE)

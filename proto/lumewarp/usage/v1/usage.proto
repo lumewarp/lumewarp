@@ -106,6 +106,15 @@ message UsageEvent {
   // Time to the first forwarded non-empty data frame of a successful stream, in
   // milliseconds; 0 when the request did not stream or no frame was sent.
   uint32 ttft_ms = 34;
+  // The guardrail decision that affected this request: `denied`,
+  // `rewritten`, `monitor_denied`, `error_open` or `error_closed`. Empty when no
+  // guardrail ran or every guardrail allowed the request. With several
+  // guardrails the most severe decision is kept, in this order: `denied`,
+  // `error_closed`, `monitor_denied`, `error_open`, `rewritten`; the first
+  // guardrail to produce it wins a tie. Never the body or its content.
+  string guardrail_action = 35;
+  // The guardrail that produced `guardrail_action`; empty with no action.
+  string guardrail_name = 36;
 }
 
 enum TrafficKind {

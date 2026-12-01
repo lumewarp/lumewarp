@@ -166,9 +166,9 @@ gateway:
   usageSpool:
     # Bytes after which the newest events are dropped (LUMEWARP_USAGE_SPOOL_MAX_BYTES); 0 = unlimited; empty = the gateway default (1 GiB).
     maxBytes: ""
-  # WASM plugins (router strategies, upstream auth, A2A middleware): `.wasm` files read once at startup, so a replaced file needs a pod restart.
+  # WASM plugins (router strategies, upstream auth, A2A middleware, LLM guardrails): `.wasm` files read once at startup, so a replaced file needs a pod restart.
   plugins:
-    # Existing volume source rendered as is (mounted at /etc/lumewarp/plugins with router/, auth/ and a2a-middleware/ below it, all three must exist); empty = no plugins.
+    # Existing volume source rendered as is (mounted at /etc/lumewarp/plugins with router/, auth/, a2a-middleware/ and llm-middleware/ below it, all four must exist); empty = no plugins.
     volume: {}
     # Process-wide WASM memory budget in bytes; empty = the gateway default (1 GiB).
     memoryLimitBytes: ""

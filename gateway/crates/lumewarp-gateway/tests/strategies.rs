@@ -39,6 +39,7 @@ async fn looping_plugin_times_out_and_request_is_served_by_fallback() {
             .env("LUMEWARP_ROUTER_PLUGIN_DIR", plugin_dir)
             .env_remove("LUMEWARP_AUTH_PLUGIN_DIR")
             .env_remove("LUMEWARP_A2A_MIDDLEWARE_DIR")
+            .env_remove("LUMEWARP_LLM_MIDDLEWARE_DIR")
             .spawn()
             .unwrap(),
     );
@@ -129,6 +130,7 @@ async fn an_ineligible_pick_answer_is_a_trap_and_the_fallback_serves() {
             .env("LUMEWARP_ROUTER_PLUGIN_DIR", plugin_dir)
             .env_remove("LUMEWARP_AUTH_PLUGIN_DIR")
             .env_remove("LUMEWARP_A2A_MIDDLEWARE_DIR")
+            .env_remove("LUMEWARP_LLM_MIDDLEWARE_DIR")
             .spawn()
             .unwrap(),
     );
@@ -190,6 +192,7 @@ fn command() -> Command {
         "LUMEWARP_ROUTER_PLUGIN_DIR",
         "LUMEWARP_AUTH_PLUGIN_DIR",
         "LUMEWARP_A2A_MIDDLEWARE_DIR",
+        "LUMEWARP_LLM_MIDDLEWARE_DIR",
         "LUMEWARP_CONFIG",
         "LUMEWARP_CONTROL_PLANE",
     ] {

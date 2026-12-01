@@ -19,6 +19,7 @@ const KINDS: { kind: PluginKind; title: string }[] = [
   { kind: "router-strategy", title: "Router strategies" },
   { kind: "upstream-auth", title: "Upstream auth" },
   { kind: "a2a-middleware", title: "A2A middleware" },
+  { kind: "llm-middleware", title: "LLM middleware" },
 ];
 
 export function Plugins() {

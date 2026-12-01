@@ -54,6 +54,7 @@ PLUGIN_KINDS = (
     PluginKind.ROUTER_STRATEGY,
     PluginKind.UPSTREAM_AUTH,
     PluginKind.A2A_MIDDLEWARE,
+    PluginKind.LLM_MIDDLEWARE,
 )
 # The capability a plugin advertises: `<prefix>:<name>`, and the request field a write names
 # it in, which is what an error message points at.
@@ -61,11 +62,13 @@ CAPABILITY_PREFIX = {
     PluginKind.ROUTER_STRATEGY: "strategy",
     PluginKind.UPSTREAM_AUTH: "auth",
     PluginKind.A2A_MIDDLEWARE: "a2a_middleware",
+    PluginKind.LLM_MIDDLEWARE: "llm_middleware",
 }
 FIELD_NAME = {
     PluginKind.ROUTER_STRATEGY: "strategy",
     PluginKind.UPSTREAM_AUTH: "plugin",
     PluginKind.A2A_MIDDLEWARE: "plugin",
+    PluginKind.LLM_MIDDLEWARE: "plugin",
 }
 # `lumewarp_cp_gateway_plugins_ignored_total{kind}` also counts what belongs to no kind: a
 # descriptor whose kind is unusable, or a non-plugin capability over its own limit.
@@ -100,6 +103,7 @@ RESERVED_PARAMS: dict[PluginKind, str] = {
     PluginKind.ROUTER_STRATEGY: "headers",
     PluginKind.UPSTREAM_AUTH: "allowed_origins",
     PluginKind.A2A_MIDDLEWARE: "",
+    PluginKind.LLM_MIDDLEWARE: "",
 }
 MAX_ALLOWED_ORIGINS = 32
 _ORIGIN_SCHEMES = ("http", "https")
@@ -114,6 +118,7 @@ _PROTO_KIND_NAMES = {
     "PLUGIN_KIND_ROUTER_STRATEGY": PluginKind.ROUTER_STRATEGY,
     "PLUGIN_KIND_UPSTREAM_AUTH": PluginKind.UPSTREAM_AUTH,
     "PLUGIN_KIND_A2A_MIDDLEWARE": PluginKind.A2A_MIDDLEWARE,
+    "PLUGIN_KIND_LLM_MIDDLEWARE": PluginKind.LLM_MIDDLEWARE,
 }
 
 

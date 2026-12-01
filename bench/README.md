@@ -708,10 +708,14 @@ the total p99 gate is 2000 ms and `--strict` makes it non-zero.
 `feature_costs.py` runs `baseline`, `native-router` (built-in weighted over the
 same five members), `wasm-router` (cheapest-first plugin over those members),
 `rewrite`, `cp-1key`, `cp-10kkeys`, `cp-key-limit` (the same rpm limit without
-Redis) and `cp-shared-limits` (that limit with Redis). Each row's Δ is against
-its `reference`: native vs baseline isolates the router topology, WASM vs
-native isolates the router implementation, 10k vs one key isolates snapshot
-size, and Redis vs key-limit isolates shared-limit counting. Repetitions are
+Redis), `cp-shared-limits` (that limit with Redis) and `wasm-guardrail` (the
+`cp-1key` setup plus one enforcing `pii-redact` guardrail bound to the key's
+team; the harness starts the gateway with the component directory and the run
+fails unless the gateway records a guardrail decision before the load). Each
+row's Δ is against its `reference`: native vs baseline isolates the router
+topology, WASM vs native isolates the router implementation, 10k vs one key
+isolates snapshot size, Redis vs key-limit isolates shared-limit counting, and
+wasm-guardrail vs cp-1key isolates the WASM request hook. Repetitions are
 not interleaved, so Δ is a difference of medians, not a paired difference. A
 non-zero `lumewarp_shared_limits_fallback` after the load flags the shared
 limits row; oha candidates outside `OHA_BIN`/`PATH` are sha256-verified.

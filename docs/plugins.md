@@ -11,12 +11,13 @@ Built-ins are native code inside the gateway, reported as plugins so the control
 | `router-strategy` | `lumewarp:plugin/router@1.0.0` | `LUMEWARP_ROUTER_PLUGIN_DIR` | `strategy:<name>` | `weighted`, `least_in_flight`, `lowest_latency`, `vllm_load` |
 | `upstream-auth` | `lumewarp:plugin/auth@1.0.0` | `LUMEWARP_AUTH_PLUGIN_DIR` | `auth:<name>` | `none`, `static_bearer`, `passthrough` |
 | `a2a-middleware` | `lumewarp:plugin/middleware@1.0.0` | `LUMEWARP_A2A_MIDDLEWARE_DIR` | `a2a_middleware:<name>` | none |
+| `llm-middleware` | `lumewarp:plugin/llm@1.0.0` | `LUMEWARP_LLM_MIDDLEWARE_DIR` | `llm_middleware:<name>` | none |
 
 For `upstream-auth`, the built-ins exist only for MCP servers and A2A agents. An LLM upstream accepts only a WASM plugin; a static bearer there is the upstream's API key field.
 
-One file is one plugin: it implements exactly one world and exports `manifest()`. A name is configuration — a router stores it in `strategy`, an MCP server, A2A agent or LLM upstream in `auth.plugin`, and an A2A agent also in `middleware.plugin` — so renaming or repurposing one is a breaking change.
+One file is one plugin: it implements exactly one world and exports `manifest()`. A name is configuration — a router stores it in `strategy`, an MCP server, A2A agent or LLM upstream in `auth.plugin`, an A2A agent also in `middleware.plugin`, and a guardrail in `GuardrailPolicy.plugin` — so renaming or repurposing one is a breaking change.
 
-The gateway advertises `strategy:<name>`, `auth:<name>` or `a2a_middleware:<name>` for every plugin it has, built-ins included. The gateway also advertises `mcp` and `a2a`: a snapshot that carries an MCP server requires `mcp`, and one that carries an A2A agent requires `a2a`. Requiring a capability the gateway does not advertise is NACKed `UNSUPPORTED_FEATURE`; using a field without its capability is `INVALID_CONFIG`. See "Routing capabilities" in [config-protocol.md](config-protocol.md).
+The gateway advertises `strategy:<name>`, `auth:<name>`, `a2a_middleware:<name>` or `llm_middleware:<name>` for every plugin it has, built-ins included. The gateway also advertises `mcp` and `a2a`: a snapshot that carries an MCP server requires `mcp`, and one that carries an A2A agent requires `a2a`. Requiring a capability the gateway does not advertise is NACKed `UNSUPPORTED_FEATURE`; using a field without its capability is `INVALID_CONFIG`. See "Routing capabilities" in [config-protocol.md](config-protocol.md).
 
 A router strategy runs on the LLM request path, so the four built-in strategies are dispatched inline; an LLM request reaches WebAssembly when a router names a WASM strategy or its upstream has a WASM auth plugin whose result is not cached. Traffic splits, retries, fallbacks, stickiness and circuit breakers belong to the gateway, never to a strategy.
 
@@ -45,7 +46,7 @@ The rules behind definition review, including what a TOFU gateway decides on its
 
 ## Loading
 
-The gateway reads the three directories during startup, before it applies any configuration (a persisted snapshot in control-plane mode, the YAML in standalone mode). Every file whose name ends in `.wasm` in a directory is loaded, its `manifest()` is called once, and the result is checked; other files are ignored, and a variable that is unset or empty loads nothing of its kind.
+The gateway reads the four directories during startup, before it applies any configuration (a persisted snapshot in control-plane mode, the YAML in standalone mode). Every file whose name ends in `.wasm` in a directory is loaded, its `manifest()` is called once, and the result is checked; other files are ignored, and a variable that is unset or empty loads nothing of its kind.
 
 The gateway refuses to start when a file
 
@@ -121,7 +122,7 @@ The Rust SDK builds this object from `register!` and `schemars`, so a manifest c
 
 ### What the gateway reports
 
-`Hello.plugins` carries a `PluginDescriptor` per plugin, built-ins included with `builtin: true` and an empty `wasm_sha256`. A router descriptor flattens the manifest (`params_schema_json`, `router.uses_weight`, `router.needs`, `router.member_schema_json`); the other kinds have no `router`. The descriptor adds the hex sha256 of the file and a `digest` that changes whenever any other field does. `Hello.plugin_abi` carries the ABI. `supported_capabilities` gains `strategy:<name>`, `auth:<name>` or `a2a_middleware:<name>` for every plugin.
+`Hello.plugins` carries a `PluginDescriptor` per plugin, built-ins included with `builtin: true` and an empty `wasm_sha256`. A router descriptor flattens the manifest (`params_schema_json`, `router.uses_weight`, `router.needs`, `router.member_schema_json`); the other kinds have no `router`. The descriptor adds the hex sha256 of the file and a `digest` that changes whenever any other field does. `Hello.plugin_abi` carries the ABI. `supported_capabilities` gains `strategy:<name>`, `auth:<name>`, `a2a_middleware:<name>` or `llm_middleware:<name>` for every plugin.
 
 `digest` and `wasm_sha256` are diagnostic: nothing verifies them against the content, and nothing is trusted, cached or skipped because of them.
 
@@ -197,6 +198,7 @@ Failure behaves per kind:
 | `router-strategy` | Treated as `pick` returning `none`: the request takes the gateway's fall-through paths. | Same fall-through as a trap. | A `pick` cannot return an error. |
 | `upstream-auth` | 502 and an auth failure. An LLM upstream answers 502 `upstream_auth_failed`. | MCP/A2A: 504. An LLM upstream answers 502 `upstream_auth_failed`. | 502 and an auth failure; an LLM upstream uses `upstream_auth_failed`. |
 | `a2a-middleware` | The client gets 502; when the response stream is already under way, its last event is a JSON-RPC error instead. | The client gets 504; when the response stream is already under way, its last event is a JSON-RPC error instead. | The hook's `rpc-error`, or a result the gateway refuses, is sent as a JSON-RPC error; on a stream already under way, as its last event. |
+| `llm-middleware` | The guardrail's `on_error`: `fail_open` skips it, `fail_closed` answers 503 `guardrail_unavailable`. | Same as a trap. | A `deny` is a decision, not a failure: `enforce` answers 400 `content_policy_violation`, `monitor` records it and continues. |
 
 A breaker pauses a plugin after consecutive trap, error or timeout results; while it is open, a router `pick` does not run and takes the fall-through paths.
 
@@ -301,6 +303,22 @@ A hook returns an `rpc-error` instead of a body: the client receives a JSON-RPC 
 Dropping an event is how a middleware removes content — an artifact part of a given MIME type, for example — without rewriting the ones around it. Only a `TaskArtifactUpdateEvent` may be dropped; returning `none` for any other event type is an error, because the task and status events around it carry the stream's state.
 
 A middleware sees the method and the bodies, and nothing else: no headers, no settings beyond its own params, no I/O.
+
+## LLM middleware
+
+A guardrail is a WASM component that inspects the LLM request body before routing and allows it, replaces it or denies the request. At most four run for one request: the key's bindings (org, then team, then key) followed by the bindings of the called name (model, alias or router), deduplicated; `GuardrailPolicy` carries the plugin, its settings, `mode` and `on_error`. A snapshot that carries a guardrail requires `guardrail` and `llm_middleware:<name>`; a gateway without the plugin NACKs that version for itself only. `configure` runs once per guardrail when a version is applied and the value is dropped when the policy changes or disappears; an error refuses the version. The call timeout is `GuardrailPolicy.plugin.timeout_ms` (0 = 60 s). Standalone YAML has no guardrails.
+
+The gateway parses the request body and resolves the called name before the call, so `request-info` names the called name and the endpoint; `served-model` is `none` because routing has not run yet. A body larger than the guardrail's `max_body_bytes` (default 4 MiB, at most 32 MiB) fails without entering the sandbox. `on-request` returns `allow`, a replacement body or a `deny`. The gateway re-parses a replacement body and treats a changed `model` or `stream` field, or a changed `stream_options.include_usage` request, as a failed call; the original name's grants, type check and rate-limit decision still apply. The host bounds a `deny`: `category` is `[a-z0-9_-]`, truncated to 64 bytes, otherwise `other`; `message` is truncated to 1 KiB and is what the client sees in `enforce` mode (`400 content_policy_violation`). A `monitor` guardrail records the decision and continues unchanged, and its `rewrite` is not applied. A host failure (trap, timeout, open breaker, oversized body or rewrite) follows `on_error`: `fail_open` skips the guardrail, `fail_closed` answers 503 `guardrail_unavailable`. A deny is a decision, not a failure, and does not trip the breaker.
+
+| Hook | |
+| --- | --- |
+| `on-request(request-info, body)` | The request body before routing, with the called name, the optional served model, team and key ids (empty when anonymous), the endpoint and whether the client asked for a stream. |
+
+The decision is recorded in the usage event (`guardrail_action`, `guardrail_name`), in the `guardrail` span and in the plugin call metrics; the body is never logged. A guardrail sees the body and its own settings, and nothing else: no headers, no credentials, no I/O.
+
+The world is `llm` and the exported interface is `llm-middleware`: `manifest`, `policy-info`, `request-info`, the `request-action` variant (`allow` or `rewrite(list<u8>)`), the `deny` record and the `policy` resource (`configure`, `on-request`). The WIT field is written `%stream` because `stream` is a keyword in the current WIT grammar; the ABI name and the generated field are `stream`. There is no host import.
+
+The example `pii-redact` finds email addresses and phone numbers with small hand-written ASCII scanners rather than the `regex` crate: `regex` builds a `std::collections::HashMap` whose seed asks WASI for entropy, which traps inside the sandbox like any other `HashMap::new()` (see [Sandbox](#sandbox)). A plugin that needs a real regex should enable a fixed-seed hasher or use a matcher that does not allocate one.
 
 ## MCP definition review
 
@@ -446,6 +464,7 @@ Each kind has one configuration trait and one behaviour trait:
 | `router-strategy` | `Configure<Params, MemberParams>` and `Strategy` |
 | `upstream-auth` | `ConfigureAuth<Params>` and `Authenticator` |
 | `a2a-middleware` | `ConfigureMiddleware<Params>` and `Middleware` |
+| `llm-middleware` | `ConfigureLlmMiddleware<Params>` and `LlmMiddleware` |
 
 `Strategy::pick` takes `&RequestInfo`, `&Candidates` and `&mut dyn RngCore` and returns `Option<usize>`; `Configure::configure` takes `&RouterInfo`, the params and one member-params value per member. `Authenticator::authorize` takes an owned `OutboundRequest` and returns `Result<AuthResult, String>`; `ConfigureAuth::configure` takes `&TargetInfo` and the params. `Middleware`'s hooks take the method as a `String` and the body as `Vec<u8>` and return `Result<Vec<u8>, RpcError>`, or `Result<Option<Vec<u8>>, RpcError>` for the stream event; `ConfigureMiddleware::configure` takes `&AgentInfo` and the params.
 
@@ -457,7 +476,7 @@ Each kind has one configuration trait and one behaviour trait:
 | `params` | The type `configure` receives, and what `params_schema` comes from. `lumewarp_plugin_sdk::NoParams` when there are none. |
 | `needs_body` | `upstream-auth` only: the manifest's `needs_body`; true when `authorize` reads the LLM request body. Omitted means false. |
 | `member_params` | Router strategies only: the per-member type, and what `member_schema` comes from. |
-| `strategy` / `authenticator` / `middleware` | The type implementing the kind's trait. |
+| `strategy` / `authenticator` / `middleware` | The type implementing the kind's trait (`llm-middleware` uses `middleware:` too). |
 
 The other two kinds use the same fields, without `member_params`, `uses_weight` or `needs`. Each has its own `Params` type and a type implementing the kind's traits:
 
@@ -497,10 +516,12 @@ lumewarp_plugin_sdk::register! {
 | `gateway/plugins/auth/fixture` | `upstream-auth`; cache, `http-fetch`, `secret`, error and timeout modes |
 | `gateway/plugins/a2a-middleware/noop-test` | `a2a-middleware`; passes bodies through |
 | `gateway/plugins/a2a-middleware/strip-artifacts/fixtures/misbehave` | `a2a-middleware`; method, id, push, drop and slow modes |
+| `gateway/plugins/llm-middleware/pii-redact` | `llm-middleware`; redacts or denies email addresses and phone numbers in request text with hand-written scanners (no regex crate: its hash map traps in the sandbox) |
+| `gateway/plugins/llm-middleware/pii-redact/fixtures/misbehave` | `llm-middleware`; pass, deny, trap, spin and stuck-`configure` modes |
 
 `loop-test`, `misbehave-test`, `noop-test`, `fixture` and the `misbehave` fixtures are test
-fixtures, built only with `--tests`; the two router strategies, `hmac-signature` and
-`strip-artifacts` are examples built by default.
+fixtures, built only with `--tests`; the two router strategies, `hmac-signature`,
+`strip-artifacts` and `pii-redact` are examples built by default.
 
 `cheapest-first` is also the worked example of `.claude/skills/port-router-to-rust/SKILL.md`, which turns a policy that already runs in Python into a plugin crate.
 

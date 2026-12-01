@@ -27,6 +27,10 @@ export type Router = Schemas["RouterOut"];
 export type A2aAgent = Schemas["A2aAgentOut"];
 export type Alias = Schemas["AliasOut"];
 export type ModelGroup = Schemas["ModelGroupOut"];
+export type Guardrail = Schemas["GuardrailOut"];
+export type GuardrailAttachment = Schemas["GuardrailAttachmentOut"];
+/** Exactly one scope a guardrail is bound to, as `POST .../attachments` and `GET /guardrail-attachments` take it. */
+export type GuardrailScope = { org_id: string } | { team_id: string } | { key_id: string } | { name_id: string };
 /** A gateway plugin of any kind; its title, description and schema are untrusted gateway data. */
 export type Plugin = Schemas["PluginOut"];
 export type PluginKind = Schemas["PluginKind"];
@@ -240,6 +244,25 @@ export const api = {
   createAlias: (body: Schemas["AliasCreate"]) => unwrap(client.POST("/api/v1/aliases", { body })),
   updateAlias: (id: string, body: Schemas["AliasUpdate"]) => unwrap(client.PATCH("/api/v1/aliases/{alias_id}", { params: { path: { alias_id: id } }, body })),
   deleteAlias: (id: string) => unwrap(client.DELETE("/api/v1/aliases/{alias_id}", { params: { path: { alias_id: id } } })),
+
+  guardrails: () => listAll((c) => unwrap(client.GET("/api/v1/guardrails", { params: { query: q(c) } }))),
+  guardrail: (id: string) => unwrap(client.GET("/api/v1/guardrails/{guardrail_id}", { params: { path: { guardrail_id: id } } })),
+  createGuardrail: (body: Schemas["GuardrailCreate"]) => unwrap(client.POST("/api/v1/guardrails", { body })),
+  updateGuardrail: (id: string, body: Schemas["GuardrailUpdate"]) =>
+    unwrap(client.PATCH("/api/v1/guardrails/{guardrail_id}", { params: { path: { guardrail_id: id } }, body })),
+  deleteGuardrail: (id: string) => unwrap(client.DELETE("/api/v1/guardrails/{guardrail_id}", { params: { path: { guardrail_id: id } } })),
+  /** Every binding of one guardrail (installation admins), optionally in one zone. */
+  guardrailAttachments: (id: string, zone?: string) =>
+    listAll((c) =>
+      unwrap(client.GET("/api/v1/guardrails/{guardrail_id}/attachments", { params: { path: { guardrail_id: id }, query: { ...q(c), ...(zone ? { zone } : {}) } } })),
+    ),
+  attachGuardrail: (id: string, zone: string, scope: GuardrailScope) =>
+    unwrap(client.POST("/api/v1/guardrails/{guardrail_id}/attachments", { params: { path: { guardrail_id: id } }, body: { zone, ...scope } })),
+  detachGuardrail: (id: string, attachmentId: string) =>
+    unwrap(client.DELETE("/api/v1/guardrails/{guardrail_id}/attachments/{attachment_id}", { params: { path: { guardrail_id: id, attachment_id: attachmentId } } })),
+  /** The guardrails bound directly to one scope in one zone, in the order they run. */
+  guardrailsForScope: (zone: string, scope: GuardrailScope) =>
+    unwrap(client.GET("/api/v1/guardrail-attachments", { params: { query: { zone, ...scope } } })).then((page) => page.items),
 
   /** Every plugin of one kind, or all three kinds: built-ins plus what connected gateways report. */
   plugins: async (kind?: PluginKind, zone?: string) =>

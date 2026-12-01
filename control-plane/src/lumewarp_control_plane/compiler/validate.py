@@ -47,6 +47,7 @@ SUPPORTED_CAPABILITIES: frozenset[str] = frozenset(
         "model_types",
         "audio_price",
         "router_reasoning_default",
+        "guardrail",
         "mcp",
         "a2a",
         *(f"strategy:{name}" for name in BUILTIN_PLUGINS[PluginKind.ROUTER_STRATEGY]),
@@ -54,7 +55,7 @@ SUPPORTED_CAPABILITIES: frozenset[str] = frozenset(
 )
 # A capability whose suffix is a plugin name: any well-formed name is accepted here, because
 # whether a gateway loaded it is a deployment fact the control plane cannot check.
-PLUGIN_CAPABILITY_PREFIXES = ("strategy:", "auth:", "a2a_middleware:")
+PLUGIN_CAPABILITY_PREFIXES = ("strategy:", "auth:", "a2a_middleware:", "llm_middleware:")
 # The gateway's bounds for MCP servers and A2A agents (targets.rs).
 TARGET_NAME = re.compile(r"[a-z][a-z0-9_-]{0,62}")
 BUILTIN_AUTH = frozenset({"none", "static_bearer", "passthrough"})
@@ -270,6 +271,12 @@ def capabilities_used(snap: pb.Snapshot) -> list[str]:
         if r.reasoning_default_level:
             used.add("router_reasoning_default")
         used.add(f"strategy:{r.strategy}")
+    # A guardrail is a request-path feature: the definition needs `guardrail`, and its
+    # plugin is a fact only a gateway that loaded it can serve (`UNSUPPORTED_FEATURE`).
+    for guardrail in snap.guardrails:
+        used.add("guardrail")
+        if guardrail.plugin.plugin:
+            used.add(f"llm_middleware:{guardrail.plugin.plugin}")
     if any(k.previous_key_hash for k in snap.api_keys):
         used.add("rotation_grace")
     # `EffectivePolicy.budget_scopes` and `Snapshot.budget_as_of_unix_ms` are not listed

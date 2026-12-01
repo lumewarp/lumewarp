@@ -22,6 +22,9 @@ YAML strings is not implemented. Every model must explicitly declare its `type`.
 | `teams` | `[]` | Teams: the bounded `team` metric label and shared rate-limit scopes. |
 | `keys` | `[]` | Virtual keys with status, expiry, model allowlist and rate limits. |
 
+Guardrails are not in this schema: they are bound to orgs, teams, keys and catalog names,
+which exist only in control-plane mode.
+
 ## Server
 
 | Field | Default | Meaning |

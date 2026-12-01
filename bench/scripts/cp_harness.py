@@ -247,6 +247,8 @@ GATEWAY_CONFIG_MOUNT = "/etc/lumewarp/local.yaml"
 GATEWAY_STATE_MOUNT = "/var/lib/lumewarp/state"
 GATEWAY_NOFILE = "1048576:1048576"
 SHARED_LIMITS_ENV = "LUMEWARP_SHARED_LIMITS_REDIS_URL"
+LLM_MIDDLEWARE_ENV = "LUMEWARP_LLM_MIDDLEWARE_DIR"
+LLM_MIDDLEWARE_MOUNT = "/plugins/llm-middleware"
 
 
 def default_runtime(env: dict[str, str] | None = None) -> str:
@@ -298,6 +300,7 @@ def docker_gateway_argv(
     state_dir: Path,
     grpc_port: int,
     shared_limits_url: str | None,
+    llm_middleware_dir: Path | None = None,
 ) -> list[str]:
     """`docker run -d` argv for the gateway; the Redis URL travels as env, not argv."""
     state_dir = Path(state_dir)
@@ -319,6 +322,13 @@ def docker_gateway_argv(
     if cpuset:
         argv += ["--cpuset-cpus", cpuset]
     argv += env_flags(gateway_env_names(shared_limits_url))
+    if llm_middleware_dir is not None:
+        argv += [
+            "-v",
+            f"{Path(llm_middleware_dir).resolve()}:{LLM_MIDDLEWARE_MOUNT}:ro",
+            "-e",
+            f"{LLM_MIDDLEWARE_ENV}={LLM_MIDDLEWARE_MOUNT}",
+        ]
     argv += [
         "-v",
         f"{state_dir / 'gateway.yaml'}:{GATEWAY_CONFIG_MOUNT}:ro",
@@ -776,12 +786,16 @@ class Harness:
             "LUMEWARP_METRICS_BIND": f"127.0.0.1:{self.metrics_port}",
         }
         self.cp_env = {**self.base_env, **self.cp_vars}
+        llm_middleware = getattr(args, "llm_middleware_dir", None)
+        self.llm_middleware_dir = Path(llm_middleware).resolve() if llm_middleware else None
         self.gateway_env = {
             **self.base_env,
             ZONE_TOKEN_ENV: self.gateway_token,
             "LUMEWARP_ENCRYPTION_KEY": self.encryption_key,
             "RUST_LOG": "info",
         }
+        if self.llm_middleware_dir is not None and self.runtime == "host":
+            self.gateway_env[LLM_MIDDLEWARE_ENV] = str(self.llm_middleware_dir)
         self.shared_limits_url = os.environ.get("BENCH_SHARED_LIMITS_REDIS_URL") or None
         if self.runtime == "container" and self.shared_limits_url:
             # Read by the gateway's clap `env`; keeps a password out of `ps`.
@@ -1229,6 +1243,7 @@ COMMIT;
             state_dir=self.state_dir,
             grpc_port=self.grpc_port,
             shared_limits_url=self.shared_limits_url,
+            llm_middleware_dir=self.llm_middleware_dir,
         )
         self._run_detached(argv, self.gateway_env, self.gateway_container_name, "gateway", "gateway.log")
         wait_http(
@@ -1421,6 +1436,15 @@ def build_parser() -> argparse.ArgumentParser:
     up.add_argument("--state-dir", required=True)
     up.add_argument("--gateway-port", required=True, type=int)
     up.add_argument("--mock-url", required=True)
+    up.add_argument(
+        "--llm-middleware-dir",
+        default=None,
+        help=(
+            "host directory of llm-middleware components; exported as "
+            "LUMEWARP_LLM_MIDDLEWARE_DIR (mounted at /plugins/llm-middleware for --runtime "
+            "container)"
+        ),
+    )
     up.add_argument("--cpuset-gateway", default=None)
     up.add_argument("--cpuset-db", default=None)
     up.add_argument("--cpuset-cp", default=None)

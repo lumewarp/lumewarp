@@ -16,7 +16,8 @@ reported as `invalid_request_error`.
 
 Each code also has a **source**, recorded as `error_source` on
 [`lumewarp_requests_total`](./metrics.md#gateway) and with the code in the request log:
-`upstream` for the `upstream_*` codes, `policy` for the 403 and 429 codes, `client` for
+`upstream` for the `upstream_*` codes, `policy` for the 403 and 429 codes, `guardrail` for
+`content_policy_violation` and `guardrail_unavailable`, `client` for
 every other 4xx and `gateway` for 5xx. The code itself is the metric's `code` label and the
 usage event's `error_code`. A status that an upstream answered and the gateway passed through
 unchanged has no code of the table above; it is recorded as `upstream_<status>`

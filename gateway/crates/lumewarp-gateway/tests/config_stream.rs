@@ -611,6 +611,7 @@ async fn delta_changes_aliases_on_the_stream() {
     hello(&mut conn).await;
     let mut first = snapshot(1, &[("k1", "secret-1")]);
     first.aliases = vec![Alias {
+        guardrail_ids: Vec::new(),
         name: "old-name".into(),
         target: "m1".into(),
     }];
@@ -633,6 +634,7 @@ async fn delta_changes_aliases_on_the_stream() {
         unreachable!()
     };
     d.upsert_aliases = vec![Alias {
+        guardrail_ids: Vec::new(),
         name: "new-name".into(),
         target: "d".into(),
     }];

@@ -49,6 +49,8 @@ the whole process, so counters are never reset by a config change.
 | `lumewarp_target_credential_missing` | Gauge | `kind` (`mcp`, `a2a`), `target`; `1` while an MCP server or A2A agent has no resolvable credential. |
 | `lumewarp_budget_guard_rejections_total` | Counter | `scope_kind` (`org`, `team`, `member`, `service_account`, `other`); requests the local budget guard refused with 429 `insufficient_quota`. |
 | `lumewarp_budget_guard_scopes` | Gauge | None; budget scopes this gateway tracks, refreshed once a second. |
+| `lumewarp_guardrail_decisions_total` | Counter | `guardrail`, `action` (`allow`, `denied`, `rewritten`, `monitor_denied`, `error_open`, `error_closed`); one per `llm-middleware` call, including calls a monitor mode then ignores. |
+| `lumewarp_guardrail_duration_seconds` | Histogram | `guardrail`; one guardrail call, from dispatch to its answer, including a failure. |
 | `lumewarp_usage_capture_total` | Counter | `state` (`unspecified`, `reported`, `missing`, `partial`, `invalid`); metering gaps. |
 | `lumewarp_tokens_total` | Counter | `requested`, `team`, `direction` (`input`/`output`) |
 | `lumewarp_spend_total` | Counter | `team`; USD. |
@@ -91,6 +93,8 @@ Label semantics:
 - `error_source` says who an unsuccessful request is to blame on: `none` for a success,
   `client` (a malformed or unauthenticated request, a 4xx other than 403 and 429, or a client
   that went away), `policy` (403 and 429: a name, a limit or a budget refused it),
+  `guardrail` (`content_policy_violation` and `guardrail_unavailable`: a guardrail refused
+  the request or could not run),
   `upstream` (an `upstream_*` gateway code, or a non-2xx status the upstream answered and
   the gateway passed through) or `gateway` (everything else, 5xx included).
 - `code` is the stable code of the error: one of the gateway's own
@@ -169,7 +173,7 @@ these names.
 | `lumewarp_cp_outbox_pending` | gauge | `zone` | Pending `config_outbox` rows in each zone; one `COUNT` every 5 s by a background task, never per scrape. |
 | `lumewarp_cp_gateway_sessions` | gauge | `zone` | Connected config-stream sessions per zone in this process (`grpc/` session registry). |
 | `lumewarp_cp_gateway_acks_total` | counter | `zone`, `result` = `ack` \| `nack` | Each valid ACK/NACK of a pending update in a zone. Protocol errors are not counted. |
-| `lumewarp_cp_gateway_plugins_ignored_total` | counter | `kind` = `router-strategy` \| `upstream-auth` \| `a2a-middleware` \| `other` | Entries of a `Hello` ignored: past the per-gateway limit of 128 per kind, an invalid name, or (for `other`) a descriptor whose kind is unusable or a non-plugin capability over its own limit of 64. The stream stays up. |
+| `lumewarp_cp_gateway_plugins_ignored_total` | counter | `kind` = `router-strategy` \| `upstream-auth` \| `a2a-middleware` \| `llm-middleware` \| `other` | Entries of a `Hello` ignored: past the per-gateway limit of 128 per kind, an invalid name, or (for `other`) a descriptor whose kind is unusable or a non-plugin capability over its own limit of 64. The stream stays up. |
 | `lumewarp_cp_mcp_catalog_definitions_total` | counter | `result` = `approved` \| `pending` \| `known` | MCP definitions stored from a gateway `CatalogReport` or Discover now (`known`: the exact hash was already there). |
 | `lumewarp_cp_mcp_catalog_discarded_total` | counter | `reason` = `unknown_target` \| `stale_id` \| `stale_version` \| `hash_mismatch` \| `invalid` \| `pending_limit` \| `definition_limit` \| `report_limit` | Definition reports dropped by validation or bounds. |
 | `lumewarp_cp_mcp_definition_reviews_total` | counter | `action` = `approve` \| `reject` | Administrator decisions on pending definitions. |

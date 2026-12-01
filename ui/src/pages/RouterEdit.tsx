@@ -3,6 +3,7 @@ import { TriangleAlert } from "lucide-react";
 import { useCallback, useMemo, useState } from "react";
 import { api, type Model, type Plugin, type Router } from "../api";
 import { PageLoading } from "./Access";
+import { GuardrailSection } from "../components/Guardrails";
 import { EditPage, Section } from "../components/EditPage";
 import { CheckField, Field, NumberField, required, SelectControl, SelectField, TextField, useForm } from "../components/Form";
 import { JsonEditor, NumberInput, SchemaFields } from "../components/SchemaForm";
@@ -814,6 +815,7 @@ function RouterForm({ existing, strategies, models }: { existing?: Router; strat
           />
         )}
       </Section>
+      {existing && <GuardrailSection zone={zone} zoneLabel={zoneRow?.name || zone} nameId={existing.id} />}
     </EditPage>
   );
 }

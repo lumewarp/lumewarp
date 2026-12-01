@@ -268,6 +268,29 @@ class PluginKind(enum.StrEnum):
     ROUTER_STRATEGY = "router-strategy"
     UPSTREAM_AUTH = "upstream-auth"
     A2A_MIDDLEWARE = "a2a-middleware"
+    LLM_MIDDLEWARE = "llm-middleware"
+
+
+class GuardrailMode(enum.StrEnum):
+    """What a guardrail's deny or rewrite does (proto GuardrailMode).
+
+    ENFORCE answers a deny with 400 `content_policy_violation` and applies a rewrite;
+    MONITOR records the decision and lets the request continue unchanged.
+    """
+
+    ENFORCE = "enforce"
+    MONITOR = "monitor"
+
+
+class GuardrailOnError(enum.StrEnum):
+    """What a failed guardrail call (timeout, trap, open breaker, oversized body) means.
+
+    A failure is never a deny: FAIL_CLOSED answers 503 `guardrail_unavailable`,
+    FAIL_OPEN records it and continues without that guardrail.
+    """
+
+    FAIL_CLOSED = "fail_closed"
+    FAIL_OPEN = "fail_open"
 
 
 class TrafficKind(enum.StrEnum):
@@ -1917,6 +1940,122 @@ class PolicyGroupGrant(Base):
     key_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("api_keys.id", ondelete="CASCADE"))
 
 
+class Guardrail(TimestampMixin, Base):
+    """A request-path check: a WASM `llm-middleware` plugin the gateway runs before routing.
+
+    Global like a model group (no zone, not in the rollback sidecar): the same definition is
+    attached in any zone. `plugin`/`params` name the plugin and its settings, validated by
+    `validate_plugin_params(PluginKind.LLM_MIDDLEWARE)` on every write; `params` never holds a
+    secret. `mode` decides whether a deny or rewrite is enforced or only recorded, `on_error`
+    what a failed call means, and `max_body_bytes` the largest body the plugin is given.
+    Deleting removes its attachments (audited), never a key or a name.
+    """
+
+    __tablename__ = "guardrails"
+    __table_args__ = (
+        CheckConstraint("mode IN ('enforce', 'monitor')", name="guardrail_mode"),
+        CheckConstraint("on_error IN ('fail_closed', 'fail_open')", name="guardrail_on_error"),
+        CheckConstraint("timeout_ms BETWEEN 0 AND 2147483647", name="timeout_bound"),
+        CheckConstraint("max_body_bytes BETWEEN 1 AND 33554432", name="max_body_bytes_range"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid7)
+    # Its own namespace: a guardrail name is not a callable name.
+    name: Mapped[str] = mapped_column(String(200), nullable=False, unique=True)
+    mode: Mapped[GuardrailMode] = mapped_column(
+        _enum(GuardrailMode, "guardrail_mode"),
+        nullable=False,
+        default=GuardrailMode.ENFORCE,
+        server_default=GuardrailMode.ENFORCE.value,
+    )
+    # A WASM llm-middleware plugin (compiler/plugins.py); never a built-in.
+    plugin: Mapped[str] = mapped_column(String(63), nullable=False)
+    # Plugin settings: a JSON object, at most 16 KiB. Never a credential.
+    params: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb")
+    )
+    # How long one on-request call may run (proto PluginRef.timeout_ms); 0 = 60 s.
+    timeout_ms: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    on_error: Mapped[GuardrailOnError] = mapped_column(
+        _enum(GuardrailOnError, "guardrail_on_error"),
+        nullable=False,
+        default=GuardrailOnError.FAIL_CLOSED,
+        server_default=GuardrailOnError.FAIL_CLOSED.value,
+    )
+    # A larger request body is not passed to the plugin and counts as a failed call.
+    max_body_bytes: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=4 * 1024 * 1024, server_default="4194304"
+    )
+
+
+class GuardrailAttachment(Base):
+    """One guardrail bound to one scope in one zone.
+
+    Exactly one of `org_id`, `team_id`, `key_id` and `name_id` is set: an org, a team, a
+    key, or a catalog name (model, alias or router). The binding is per zone because a
+    gateway only sees its own zone's snapshot. A key's list is its org, team and key
+    bindings; a called name adds its own. Compile order is org -> team -> key -> name, each
+    level in guardrail-name order, deduplicated; the API refuses a binding that would take
+    any request over four (compiler/guardrails.py::cap_violation).
+    """
+
+    __tablename__ = "guardrail_attachments"
+    __table_args__ = (
+        CheckConstraint(
+            "(org_id IS NOT NULL)::int + (team_id IS NOT NULL)::int"
+            " + (key_id IS NOT NULL)::int + (name_id IS NOT NULL)::int = 1",
+            name="one_scope",
+        ),
+        Index(
+            "uq_guardrail_attachments_org",
+            "guardrail_id",
+            "zone",
+            "org_id",
+            unique=True,
+            postgresql_where=text("org_id IS NOT NULL"),
+        ),
+        Index(
+            "uq_guardrail_attachments_team",
+            "guardrail_id",
+            "zone",
+            "team_id",
+            unique=True,
+            postgresql_where=text("team_id IS NOT NULL"),
+        ),
+        Index(
+            "uq_guardrail_attachments_key",
+            "guardrail_id",
+            "zone",
+            "key_id",
+            unique=True,
+            postgresql_where=text("key_id IS NOT NULL"),
+        ),
+        Index(
+            "uq_guardrail_attachments_name",
+            "guardrail_id",
+            "zone",
+            "name_id",
+            unique=True,
+            postgresql_where=text("name_id IS NOT NULL"),
+        ),
+        Index(None, "zone"),
+        Index(None, "guardrail_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid7)
+    guardrail_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("guardrails.id", ondelete="CASCADE"), nullable=False
+    )
+    zone: Mapped[str] = mapped_column(ForeignKey("zones.id", ondelete="RESTRICT"), nullable=False)
+    org_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("orgs.id", ondelete="CASCADE"))
+    team_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("teams.id", ondelete="CASCADE"))
+    key_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("api_keys.id", ondelete="CASCADE"))
+    name_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("catalog_names.id", ondelete="CASCADE")
+    )
+    created_at: Mapped[datetime] = _now()
+
+
 def _current_name(id_column) -> Any:
     return (
         select(CatalogName.name)
@@ -2457,6 +2596,11 @@ class UsageEvent(Base):
         Index("ix_usage_events_kind_ts", "kind", "ts"),
         Index("ix_usage_events_ts_request_id", "ts", "request_id"),
         CheckConstraint("attempts >= 0", name="attempts_nonneg"),
+        CheckConstraint(
+            "guardrail_action IS NULL OR guardrail_action IN"
+            " ('denied', 'rewritten', 'monitor_denied', 'error_open', 'error_closed')",
+            name="guardrail_action",
+        ),
         {"postgresql_partition_by": "RANGE (ts)"},
     )
 
@@ -2518,6 +2662,11 @@ class UsageEvent(Base):
     # Time to the first forwarded non-empty stream frame; NULL when not streamed or
     # never sent, and on rows that predate the field.
     ttft_ms: Mapped[int | None] = mapped_column(Integer)
+    # The guardrail decision that affected this request (`denied`, `rewritten`,
+    # `monitor_denied`, `error_open`, `error_closed`); NULL when no guardrail acted or the
+    # gateway predates guardrails. `guardrail_name` names the guardrail that produced it.
+    guardrail_action: Mapped[str | None] = mapped_column(String(32))
+    guardrail_name: Mapped[str | None] = mapped_column(String(200))
     endpoint: Mapped[str] = mapped_column(String(64), nullable=False)
     status: Mapped[int] = mapped_column(SmallInteger, nullable=False)
     stream: Mapped[bool] = mapped_column(Boolean, nullable=False)

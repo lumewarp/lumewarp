@@ -10,6 +10,7 @@ mod endpoint;
 mod error;
 mod gateway_id;
 mod grants;
+mod guardrail;
 mod health;
 mod mcp;
 mod mcp_hash;
@@ -175,7 +176,7 @@ enum Command {
 fn list_strategies(json: bool) -> anyhow::Result<()> {
     let descriptors = lumewarp_plugin_host::global().descriptors();
     let manifest = descriptors.iter().map(|d| serde_json::json!({
-        "kind": match d.kind { 1 => "router-strategy", 2 => "upstream-auth", _ => "a2a-middleware" }, "name": d.name, "title": d.title, "description": d.description,
+        "kind": match d.kind { 1 => "router-strategy", 2 => "upstream-auth", 3 => "a2a-middleware", 4 => "llm-middleware", _ => "unknown" }, "name": d.name, "title": d.title, "description": d.description,
         "builtin": d.builtin, "params_schema_json": d.params_schema_json,
         "router": d.router.as_ref().map(|r| serde_json::json!({"uses_weight": r.uses_weight, "needs": r.needs, "member_schema_json": r.member_schema_json})),
         "wasm_sha256": d.wasm_sha256, "digest": d.digest,

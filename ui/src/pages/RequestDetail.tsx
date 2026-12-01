@@ -1,8 +1,9 @@
-import { ArrowDownToLineIcon, BoxIcon, CornerDownRightIcon, GitForkIcon, ReplyIcon, ServerIcon, UndoDotIcon } from "lucide-react";
+import { ArrowDownToLineIcon, BoxIcon, CornerDownRightIcon, GitForkIcon, ReplyIcon, ServerIcon, ShieldAlertIcon, UndoDotIcon } from "lucide-react";
 import type { ReactNode } from "react";
 
 import type { RequestRow, Schemas } from "../api";
 import { Badge, fmtUsd } from "../components/Bits";
+import { ACTION_TONE, guardrailActionLabel } from "../components/Guardrails";
 import { KeyPill } from "../components/KeyPill";
 import { DescriptionDetails, DescriptionList, DescriptionTerm } from "../components/ui/description-list";
 import { HelpTip } from "../components/ui/help-tip";
@@ -77,6 +78,15 @@ function steps(row: RequestRow): Step[] {
       tone: "info",
     },
   ];
+  if (row.guardrail_action)
+    out.push({
+      key: "guardrail",
+      icon: ShieldAlertIcon,
+      label: "Guardrail",
+      name: <span data-testid="request-detail-guardrail">{row.guardrail_name || "—"}</span>,
+      detail: <span data-testid="request-detail-guardrail-action">{guardrailActionLabel(row.guardrail_action)}</span>,
+      tone: ACTION_TONE[row.guardrail_action] ?? "muted",
+    });
   if (row.alias) out.push({ key: "alias", icon: CornerDownRightIcon, label: "Alias", name: row.alias });
   if (row.router) out.push({ key: "router", icon: GitForkIcon, label: "Router", name: row.router });
   if (row.fallback) out.push({ key: "fallback", icon: UndoDotIcon, label: "Fallback", name: "Served by the router's fallback", tone: "warn" });

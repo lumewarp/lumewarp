@@ -333,6 +333,34 @@ BY_MODEL: dict[tuple[str, str], str] = {
     ("A2aAgentUpdate", "timeout_ms"): (
         "Time allowed for one upstream request, in ms; 0 = the gateway default."
     ),
+    ("GuardrailCreate", "mode"): (
+        "`enforce` answers a deny with 400 and applies a rewrite; `monitor` records the"
+        " decision and continues unchanged."
+    ),
+    ("GuardrailUpdate", "mode"): (
+        "`enforce` answers a deny with 400 and applies a rewrite; `monitor` records the"
+        " decision and continues unchanged."
+    ),
+    ("GuardrailCreate", "timeout_ms"): (
+        "One on-request call's timeout in ms; 0 = the gateway's 60 s default."
+    ),
+    ("GuardrailUpdate", "timeout_ms"): (
+        "One on-request call's timeout in ms; 0 = the gateway's 60 s default."
+    ),
+    ("GuardrailCreate", "on_error"): (
+        "A failed call: `fail_closed` answers 503 guardrail_unavailable, `fail_open` records"
+        " it and continues without this guardrail."
+    ),
+    ("GuardrailUpdate", "on_error"): (
+        "A failed call: `fail_closed` answers 503 guardrail_unavailable, `fail_open` records"
+        " it and continues without this guardrail."
+    ),
+    ("GuardrailCreate", "max_body_bytes"): (
+        "A larger request body is not passed to the plugin and counts as a failed call."
+    ),
+    ("GuardrailUpdate", "max_body_bytes"): (
+        "A larger request body is not passed to the plugin and counts as a failed call."
+    ),
 }
 
 

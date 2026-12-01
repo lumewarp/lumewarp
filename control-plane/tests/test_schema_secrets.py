@@ -70,6 +70,9 @@ CLASSIFIED: dict[tuple[str, str], ColumnClass] = {
     ("incidents", "zone_id"): ColumnClass.PUBLIC,
     # A fixed gateway error code or `upstream_<status>`.
     ("usage_events", "error_code"): ColumnClass.PROTOCOL,
+    # A fixed action word and the guardrail's public name; never request content.
+    ("usage_events", "guardrail_action"): ColumnClass.PROTOCOL,
+    ("usage_events", "guardrail_name"): ColumnClass.PUBLIC,
     ("mcp_definitions", "definition_json"): ColumnClass.PROTOCOL,
     ("mcp_definitions", "name"): ColumnClass.PUBLIC,
     ("mcp_servers", "auth_params"): ColumnClass.CONFIG,
@@ -92,6 +95,11 @@ CLASSIFIED: dict[tuple[str, str], ColumnClass] = {
     ("catalog_name_history", "old_name"): ColumnClass.PUBLIC,
     ("catalog_names", "name"): ColumnClass.PUBLIC,
     ("model_groups", "description"): ColumnClass.PUBLIC,
+    ("guardrail_attachments", "zone"): ColumnClass.PUBLIC,
+    ("guardrails", "name"): ColumnClass.PUBLIC,
+    ("guardrails", "plugin"): ColumnClass.PUBLIC,
+    # Guardrail plugin settings, compiled into the snapshot like router member params.
+    ("guardrails", "params"): ColumnClass.CONFIG,
     ("model_groups", "name"): ColumnClass.PUBLIC,
     ("config_outbox", "last_error"): ColumnClass.ERROR_CLASS,
     ("config_outbox", "reason"): ColumnClass.PUBLIC,
