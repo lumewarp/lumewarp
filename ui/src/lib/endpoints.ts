@@ -3,6 +3,7 @@ export const ENDPOINTS = [
   { value: "chat_completions", label: "Chat completions" },
   { value: "completions", label: "Completions" },
   { value: "responses", label: "Responses" },
+  { value: "messages", label: "Messages" },
   { value: "embeddings", label: "Embeddings" },
   { value: "audio_transcriptions", label: "Audio transcriptions" },
   { value: "audio_translations", label: "Audio translations" },

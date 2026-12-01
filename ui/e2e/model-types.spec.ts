@@ -183,6 +183,11 @@ test("usage groups and filters by endpoint and model type", async ({ page, reque
   await moreFilters(page);
   await pick(page, "Endpoint", "Audio transcriptions");
   await filtered;
+
+  const messages = page.waitForRequest((r) => r.url().includes("/api/v1/usage") && r.url().includes("endpoint=messages"));
+  await moreFilters(page);
+  await pick(page, "Endpoint", "Messages");
+  await messages;
   await pick(page, "Group by", "Model type");
   await expect(page.getByRole("combobox", { name: "Group by" })).toHaveText("Model type");
 });

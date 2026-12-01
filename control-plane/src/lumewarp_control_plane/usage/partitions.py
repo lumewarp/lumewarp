@@ -111,6 +111,7 @@ ENDPOINT_MODEL_TYPES: dict[str, str] = {
     "chat_completions": "llm",
     "completions": "llm",
     "responses": "llm",
+    "messages": "llm",
     "embeddings": "embedding",
     "audio_transcriptions": "transcription",
     "audio_translations": "transcription",

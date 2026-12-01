@@ -766,7 +766,7 @@ def _llm_event(
 ) -> usage_pb2.UsageEvent:
     requested, served, alias, router = _pick_llm(rng)
     spec = MODEL_NAMES[served]
-    stream = endpoint == "chat_completions" and rng.random() < 0.65
+    stream = endpoint in ("chat_completions", "messages") and rng.random() < 0.65
     failed = rng.random()
     fallback = False
     attempts = 1
@@ -948,8 +948,10 @@ def _one_event(
     ts: datetime,
 ) -> usage_pb2.UsageEvent:
     roll = rng.random()
-    if roll < 0.68:
+    if roll < 0.62:
         return _llm_event(rng, key, request_id=request_id, ts=ts, endpoint="chat_completions")
+    if roll < 0.68:
+        return _llm_event(rng, key, request_id=request_id, ts=ts, endpoint="messages")
     if roll < 0.71:
         return _llm_event(rng, key, request_id=request_id, ts=ts, endpoint="completions")
     if roll < 0.86:

@@ -259,6 +259,30 @@ async def test_audio_ingest_dimensions_and_filters(client, committed, api_scope)
     assert query(client, group_by="team").json()["items"][0]["audio_ms"] == 1250
 
 
+async def test_messages_ingest_rolls_up_as_llm(client, committed, api_scope):
+    from lumewarp_control_plane.models import UsageRollup
+
+    key = await key_for(committed)
+    event = wire(key, timestamp=TS, endpoint="messages")
+    await ingest(committed, "gw", [event], zone=api_scope)
+    await committed.commit()
+    rollup = (
+        await committed.scalars(
+            select(UsageRollup).where(
+                UsageRollup.team_id == key.team_id, UsageRollup.endpoint == "messages"
+            )
+        )
+    ).all()
+    assert [row.model_type for row in rollup] == ["llm"]
+    team = str(key.team_id)
+    by_type = query(client, team_id=team, group_by="model_type")
+    assert by_type.status_code == 200, by_type.text
+    assert [(row["model_type"], row["requests"]) for row in by_type.json()["items"]] == [("llm", 1)]
+    llm = query(client, team_id=team, group_by="endpoint", model_type="llm").json()["items"]
+    assert [(row["endpoint"], row["requests"]) for row in llm] == [("messages", 1)]
+    assert query(client, team_id=team, model_type="embedding").json()["items"] == []
+
+
 async def test_nullable_type_dimension_paginates(client, committed):
     from lumewarp_control_plane.models import TrafficKind
     from tests.api.helpers import usage_event

@@ -6,9 +6,9 @@ groups:
     interval: 1m
     rules:
       - record: lumewarp:model_requests:rate5m
-        expr: "sum by (namespace, zone, requested) (rate(lumewarp_requests_total{endpoint=~\"chat_completions|completions|embeddings|models\"}[5m]) * on (namespace, instance) group_left(zone) max by (namespace, instance, zone) (lumewarp_gateway_info))"
+        expr: "sum by (namespace, zone, requested) (rate(lumewarp_requests_total{endpoint=~\"chat_completions|completions|responses|messages|embeddings|models\"}[5m]) * on (namespace, instance) group_left(zone) max by (namespace, instance, zone) (lumewarp_gateway_info))"
       - record: lumewarp:model_errors:ratio5m
-        expr: "sum by (namespace, zone, requested) (rate(lumewarp_requests_total{status=~\"5..\",endpoint=~\"chat_completions|completions|embeddings|models\"}[5m]) * on (namespace, instance) group_left(zone) max by (namespace, instance, zone) (lumewarp_gateway_info)) / lumewarp:model_requests:rate5m"
+        expr: "sum by (namespace, zone, requested) (rate(lumewarp_requests_total{status=~\"5..\",endpoint=~\"chat_completions|completions|responses|messages|embeddings|models\"}[5m]) * on (namespace, instance) group_left(zone) max by (namespace, instance, zone) (lumewarp_gateway_info)) / lumewarp:model_requests:rate5m"
       - record: lumewarp:gateway_overhead:p99_5m
         expr: "histogram_quantile(0.99, sum by (namespace, endpoint, le) (rate(lumewarp_gateway_overhead_seconds_bucket[5m])))"
       - record: lumewarp:ttft:p99_5m

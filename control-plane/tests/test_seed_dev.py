@@ -134,6 +134,7 @@ def test_generated_events_pass_ingest_validation() -> None:
     assert seen["embeddings"] > 0
     assert seen["audio_transcriptions"] > 0
     assert seen["chat_completions"] > 0
+    assert seen["messages"] > 0
     assert seen["model:llama-3.1-8b"] > 0
     assert seen["alias"] > 0
     assert seen["router"] > 0
