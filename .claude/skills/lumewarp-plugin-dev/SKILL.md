@@ -144,6 +144,11 @@ Replace the example behaviour; keep the structure. What every kind has to get ri
 - `on_request` sees the request body and returns `allow` or a full replacement body. The body
   must keep `model` and `stream`: the gateway re-parses a rewrite and treats a changed value
   as a failed call.
+- `request.endpoint` names the client endpoint. Guardrails run on `chat_completions`,
+  `completions`, `responses` and `messages`. On `messages` the body is the client's original
+  Anthropic Messages body, so prompt text lives in the top-level `system` (a string or text
+  blocks) and in `messages[].content` blocks (`text`, and `tool_result.content`), not only in
+  a chat `messages` array; scan those places too or the guardrail misses the system prompt.
 - A `deny` is a decision, not a failure: `category` (`[a-z0-9_-]`, at most 64 bytes) and
   `message` (at most 1 KiB) are bounded by the host, and the guardrail's `mode` and
   `on_error` decide whether the client sees the message, the request continues, or the
