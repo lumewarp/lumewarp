@@ -132,8 +132,6 @@ spec:
           imagePullPolicy: {{ $plugins.image.pullPolicy }}
           securityContext:
             runAsNonRoot: true
-            runAsUser: 65532
-            runAsGroup: 65532
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             capabilities:

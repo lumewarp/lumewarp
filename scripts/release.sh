@@ -105,6 +105,11 @@ git rev-parse -q --verify "refs/tags/v${version}" >/dev/null && die "tag v${vers
 git -C gateway/plugins rev-parse -q --verify "refs/tags/v${version}" >/dev/null \
   && die "tag v${version} already exists in gateway/plugins"
 
+# The release commit goes on top of the plugin repository's main, so its push fast-forwards.
+git -C gateway/plugins fetch -q origin main
+[[ "$(git -C gateway/plugins rev-parse HEAD)" == "$(git -C gateway/plugins rev-parse FETCH_HEAD)" ]] \
+  || die "gateway/plugins is not at its origin/main; bump the submodule pointer first"
+
 versions "$version" "$version" >/dev/null
 scripts/release.sh --check "$version"
 
@@ -127,13 +132,14 @@ git add gateway/Cargo.toml gateway/Cargo.lock control-plane/pyproject.toml \
 # The example plugins' lockfiles pin the SDK crates' version too: commit and tag them in
 # the submodule, then stage its new pointer here. --allow-empty keeps the tag moving even
 # when no lockfile changed.
+# The images in the plain manifests carry the new version. Generated before the submodule
+# commit so a failure leaves nothing committed or tagged.
+deploy/kubernetes/generate.sh
+git add deploy/kubernetes
 git -C gateway/plugins add -A '*Cargo.lock'
 git -C gateway/plugins commit -q --allow-empty -m "Release v${version}"
 git -C gateway/plugins tag -a "v${version}" -m "Release v${version}"
 git add gateway/plugins
-# The images in the plain manifests carry the new version.
-deploy/kubernetes/generate.sh
-git add deploy/kubernetes
 # --allow-empty: the first release can already carry its version everywhere.
 git commit -q --allow-empty -m "Release v${version}"
 git tag -a "v${version}" -m "Release v${version}"

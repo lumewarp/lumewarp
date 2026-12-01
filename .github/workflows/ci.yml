@@ -307,6 +307,9 @@ jobs:
             llm-middleware/pii-redact; do
             cargo test --locked --manifest-path "plugins/$crate/Cargo.toml"
           done
+      - name: Build the plugins image target (catches what only the pinned 1.89 toolchain rejects)
+        working-directory: .
+        run: docker build -f gateway/Dockerfile --target plugins -t lumewarp-plugins:ci .
       - name: Build the MCP/A2A mock the MCP tests spawn
         run: cargo build --manifest-path ../bench/mock-upstream/Cargo.toml --bin mcp-a2a-mock
       - run: cargo test

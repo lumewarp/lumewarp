@@ -137,7 +137,7 @@ The gateway image reference.
 {{- end }}
 
 {{/*
-The plugins image reference. Empty when gateway.plugins.image.repository is empty.
+The plugins image reference; only rendered when gateway.plugins.image.repository is set.
 */}}
 {{- define "lumewarp.gateway.pluginsImage" -}}
 {{- printf "%s:%s" .Values.gateway.plugins.image.repository (default (default .Chart.AppVersion .Values.global.imageTag) .Values.gateway.plugins.image.tag) }}

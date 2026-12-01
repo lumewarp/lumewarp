@@ -104,8 +104,8 @@ from [Sign-in and authorization](./identity.md) to `.env`, with
 
 ## Example WASM plugins
 
-Each release publishes the five example plugins as
-`ghcr.io/lumewarp/lumewarp-plugins:<version>`. The override file starts a one-shot `plugins`
+Each release after v0.5.0 publishes the five example plugins as
+`ghcr.io/lumewarp/lumewarp-plugins:<version>`; set `LUMEWARP_VERSION` in `.env` to such a release. The override file starts a one-shot `plugins`
 service that copies them into a `gateway-plugins` volume, and points the gateway at the four
 directories on it:
 
@@ -119,7 +119,11 @@ for this deployment: `up` without the override recreates the gateway without the
 mount. Re-run `up -d` after changing `LUMEWARP_VERSION`. A release that drops a plugin leaves
 its file in the volume; after `down`, `docker volume rm lumewarp_gateway-plugins` starts it
 clean without touching the database. A plugin of your own goes into the same volume, under
-`router/`, `auth/`, `a2a-middleware/` or `llm-middleware/`.
+`router/`, `auth/`, `a2a-middleware/` or `llm-middleware/`, copied as UID 65532:
+
+```sh
+docker run --rm -u 65532:65532 -v lumewarp_gateway-plugins:/p -v "$PWD":/s:ro busybox cp /s/my-strategy.wasm /p/router/
+```
 
 ## Operating it
 
