@@ -24,15 +24,23 @@ function run(command, args, options = {}) {
 }
 
 // Building the app does not connect to the database; the URL only has to parse.
+// The OpenAPI command also needs no runtime OIDC configuration: a developer shell's
+// LUMEWARP_OIDC_ISSUER would otherwise demand a secret key that this build does not use.
+const controlPlaneEnv = {
+  ...process.env,
+  LUMEWARP_DATABASE_URL: "postgresql+asyncpg://nobody:nothing@127.0.0.1:1/none",
+};
+for (const name of [
+  "LUMEWARP_OIDC_ISSUER",
+  "LUMEWARP_OIDC_CLIENT_ID",
+  "LUMEWARP_OIDC_CLIENT_SECRET",
+]) {
+  delete controlPlaneEnv[name];
+}
 const controlPlane = run(
   "uv",
   ["run", "--project", "control-plane", "python", "-W", "ignore", "-m", "lumewarp_control_plane", "openapi"],
-  {
-    env: {
-      ...process.env,
-      LUMEWARP_DATABASE_URL: "postgresql+asyncpg://nobody:nothing@127.0.0.1:1/none",
-    },
-  },
+  { env: controlPlaneEnv },
 );
 JSON.parse(controlPlane);
 writeFileSync(resolve(out, "control-plane.json"), controlPlane);
