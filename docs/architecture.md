@@ -215,7 +215,7 @@ API key 建立時綁定一個 zone，rotate 不會更換 zone；compiler 只把�
 - **決策：** plugin 回 `allow`、`rewrite`（新 body）或 `deny`（category、message）。enforce 下 rewrite 換掉 body 後重新解析，不得改 `model`、`stream` 或 `stream_options.include_usage` 是否為 true，否則算失敗；後續 guardrail 與上游看到的是新 body。enforce 下 deny 回 400 `content_policy_violation`（type `invalid_request_error`），message 給 client；monitor 下 deny 記為 `monitor_denied` 並繼續送原請求，rewrite 忽略且不記錄。
 - **失敗：** timeout、trap、breaker 開啟、body 超過 `max_body_bytes`、rewrite 改動 `model`／`stream` 都是失敗；`fail_closed` 回 503 `guardrail_unavailable`（記 `error_closed`），`fail_open` 跳過該 guardrail 繼續（記 `error_open`）。deny 是決策不是失敗，不觸發 breaker。
 - **記錄：** usage 的 `guardrail_action`（`denied`／`error_closed`／`monitor_denied`／`error_open`／`rewritten`，多個時取最嚴重，同級先執行者）與 `guardrail_name`，`error_source=guardrail`，另有 `guardrail` span 與 `lumewarp_guardrail_decisions_total`／`lumewarp_guardrail_duration_seconds`；只有 allow 不記錄，body 永不記錄。
-- **限制：** WASM 沒有 I/O，只能做本機規則（無法呼叫 Presidio、Llama Guard 之類的分類器）；目前只有請求端，沒有回應／串流 hook；standalone YAML 不支援 guardrail。綁定權限：org 由安裝管理員（`org.manage` 是安裝層動作）、team 由 org admin 以上（非 team admin）、key 由 team admin、catalog name 由安裝管理員；定義本身需 `routing.manage`。詳見 [Guardrails](admin/guardrails.md)。
+- **限制：** WASM 沒有 I/O，只能做本機規則（無法呼叫 Presidio、Llama Guard 之類的分類器）；目前只有請求端，沒有回應／串流 hook；standalone YAML 不支援 guardrail。綁定權限：org 由該 org 的 org admin 或安裝管理員（`org.guardrails.set`）、team 由 org admin 以上（非 team admin）、key 由 team admin、catalog name 由安裝管理員；定義本身需 `routing.manage`。詳見 [Guardrails](admin/guardrails.md)。
 
 ## Python plugin
 

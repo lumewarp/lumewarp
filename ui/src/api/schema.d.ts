@@ -1028,9 +1028,10 @@ export interface paths {
          * Create Guardrail Attachment
          * @description Bind the guardrail to one org, team, key or catalog name in one zone.
          *
-         *     The role depends on the scope: an org binding needs an installation admin, a team binding
-         *     an org admin (`team.quota.set`), a key binding the team's admin (a service account's key
-         *     its `SERVICE_ACCOUNT_MANAGE` holder), and a catalog-name binding an installation admin.
+         *     The role depends on the scope: an org binding needs an admin of that org
+         *     (`org.guardrails.set`), a team binding an org admin (`team.quota.set`), a key binding
+         *     the team's admin (a service account's key its `SERVICE_ACCOUNT_MANAGE` holder), and a
+         *     catalog-name binding an installation admin.
          *     The key must belong to the zone; the name must be a current model, alias or router. A
          *     binding that would take any request in the zone over four guardrails is refused with 409
          *     `guardrail_limit`; it is saved only if `GET /guardrail-attachments` then shows it.
@@ -2664,6 +2665,12 @@ export interface components {
              * @description Attach to a catalog name (a model, alias or router) by name id.
              */
             name_id?: string | null;
+            /**
+             * Force
+             * @description Attach even when a gateway of this zone has not reported the guardrail's plugin; those gateways refuse every new config version until they load it.
+             * @default false
+             */
+            force: boolean;
         };
         /** GuardrailAttachmentOut */
         GuardrailAttachmentOut: {

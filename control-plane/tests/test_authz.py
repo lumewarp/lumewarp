@@ -38,6 +38,7 @@ EXPECTED = {
     # Org level: the org admin may do this for a team of its own org, a team admin never.
     Action.TEAM_QUOTA_SET: "YY---",
     Action.TEAM_ADMIN_ASSIGN: "YY---",
+    Action.ORG_GUARDRAILS_SET: "YY---",
     Action.ORG_MANAGE: "Y----",
     Action.INSTALLATION_ADMIN_MANAGE: "Y----",
     Action.USER_MANAGE: "Y----",
@@ -128,6 +129,7 @@ def test_matrix_complete() -> None:
         Action.TEAM_DELETE,
         Action.TEAM_QUOTA_SET,
         Action.TEAM_ADMIN_ASSIGN,
+        Action.ORG_GUARDRAILS_SET,
     }
 
 

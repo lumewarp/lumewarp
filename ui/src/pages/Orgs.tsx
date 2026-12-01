@@ -316,7 +316,7 @@ export function OrgDetail() {
       </Card>
       {!data.deleted_at && (
         <Card className="mb-5 gap-3 p-4 shadow-none" data-testid="org-guardrails">
-          <GuardrailBindings zone={zone} scope={{ org_id: data.id }} canEdit={perms.canManageOrg} label={`Guardrails in ${zoneLabel}`} />
+          <GuardrailBindings zone={zone} scope={{ org_id: data.id }} canEdit={perms.isOrgAdmin} label={`Guardrails in ${zoneLabel}`} />
         </Card>
       )}
 

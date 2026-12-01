@@ -370,6 +370,8 @@ class Action(StrEnum):
     TEAM_DELETE = "team.delete"  # DELETE /teams/{id} archives the team
     TEAM_QUOTA_SET = "team.quota.set"  # models, limits, budget
     TEAM_ADMIN_ASSIGN = "team.admin.assign"  # add/promote/demote/remove an admin
+    # Org admin (and installation admin) of this org: bind and unbind org-level guardrails.
+    ORG_GUARDRAILS_SET = "org.guardrails.set"
     # Any authenticated caller.
     CATALOG_READ = "catalog.read"  # names and kinds, for allowlist pickers
     OWN_TOKENS = "own_tokens.manage"  # own PATs, users/me
@@ -414,6 +416,7 @@ MATRIX: dict[Action, Rule] = {
     Action.TEAM_DELETE: Rule(Level.ORG, Relation.ADMIN),
     Action.TEAM_QUOTA_SET: Rule(Level.ORG, Relation.ADMIN),
     Action.TEAM_ADMIN_ASSIGN: Rule(Level.ORG, Relation.ADMIN),
+    Action.ORG_GUARDRAILS_SET: Rule(Level.ORG, Relation.ADMIN),
     Action.CATALOG_READ: Rule(Level.ANY),
     Action.OWN_TOKENS: Rule(Level.ANY),
     **{

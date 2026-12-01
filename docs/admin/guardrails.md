@@ -111,7 +111,7 @@ may bind follow the existing levels:
 
 | Scope | Who |
 | --- | --- |
-| Org | An installation admin (`org.manage` is an installation-level action); the org's admins see the org's bindings read-only. |
+| Org | The org's admins or an installation admin (`org.guardrails.set`). Anyone else gets `404` for the org. |
 | Team | An org admin or an installation admin, never a team admin (`team.quota.set`). |
 | Key | A team admin of the key's team (or the service account's team), or an org/installation admin. |
 | Catalog name (model, alias or router) | An installation admin (`routing.manage`). |

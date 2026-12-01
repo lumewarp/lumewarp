@@ -11,7 +11,7 @@ Five roles; each level inherits the administration of the level below it.
 | --- | --- | --- |
 | `proxy_admin` | `installation_admins`, one row | Everything (upstreams, routing, gateways, config, users, orgs, installation roles). Only this account or break-glass can transfer the role, or deactivate, delete, change the email of or mint a PAT for it. |
 | `admin` | `installation_admins`, any number | The same installation-level management, except demoting or removing the `proxy_admin` or touching that account; assigns and removes other admins. |
-| org admin | `admin` on `org:<id>` (`org_admins`) | Creates and archives the org's teams, sets their global model grants and per-zone team limits/budgets, assigns team admins, manages members, service accounts and any key in them, reads the org's usage, request log and audit. The org's own policy is read-only. |
+| org admin | `admin` on `org:<id>` (`org_admins`) | Creates and archives the org's teams, sets their global model grants and per-zone team limits/budgets, assigns team admins, manages members, service accounts and any key in them, reads the org's usage, request log and audit, and binds the org's guardrails. The org's own policy is read-only. |
 | team admin | `admin` on `team:<id>` (`team_members.role=admin`) | Team name, member key limits, per-zone member defaults and exceptions, service accounts, any key in the team, members, team usage, request log and audit. Cannot change the team's global model grants or org-level limits. |
 | member | `member` on `team:<id>` (`team_members.role=member`) | Reads the team's basic record and catalog names, creates and manages their own keys within their effective limits, sees their own usage and requests. |
 
@@ -78,6 +78,7 @@ states the role every operation needs.
 | --- | --- | --- | --- | --- |
 | `ORG_MANAGE`, `ZONE_MANAGE`, `INSTALLATION_ADMIN_MANAGE`, `USER_MANAGE`, `ROUTING_MANAGE`, `ROUTING_READ`, `GATEWAY_MANAGE`, `GATEWAY_READ`, `CONFIG_READ`, `CONFIG_ROLLBACK` | yes | | | |
 | `TEAM_CREATE`, `TEAM_DELETE`, `TEAM_QUOTA_SET`, `TEAM_ADMIN_ASSIGN` | yes | its org's teams | | |
+| `ORG_GUARDRAILS_SET` | yes | its own org | | |
 | `TEAM_SETTINGS_UPDATE`, `TEAM_MEMBERS_MANAGE`, `TEAM_ADMIN_READ`, `SERVICE_ACCOUNT_MANAGE`, `KEY_MANAGE_ANY` | yes | inherited | yes | |
 | `TEAM_READ`, `KEY_CREATE_OWN`, `KEY_MANAGE_OWN` | yes | inherited | yes | yes |
 | `CATALOG_READ`, `OWN_TOKENS` | yes | yes | yes | yes |
@@ -90,7 +91,8 @@ target, so an org admin may use them in its own org and a team admin cannot use 
 team admin keeps `TEAM_SETTINGS_UPDATE` (the team name and member key limits). Per-zone member
 defaults are written through `PUT /zones/{zone}/member-defaults`; per-zone org/team/member/SA
 limits and budgets use `PUT /zones/{zone}/limits`. `ORG_MANAGE` is installation-level: create, rename, policy, archive and
-org admin assignment.
+org admin assignment. `ORG_GUARDRAILS_SET` binds and unbinds the org's own
+[guardrails](./guardrails.md); it is org-level, so an org admin may use it on its own org.
 
 `KEY_CREATE_OWN` passes for an org admin (it has the team's read capability), and creating a
 user-owned key then checks key ownership: anyone else gets `422 not a member or admin of this

@@ -257,7 +257,7 @@ export const api = {
       unwrap(client.GET("/api/v1/guardrails/{guardrail_id}/attachments", { params: { path: { guardrail_id: id }, query: { ...q(c), ...(zone ? { zone } : {}) } } })),
     ),
   attachGuardrail: (id: string, zone: string, scope: GuardrailScope) =>
-    unwrap(client.POST("/api/v1/guardrails/{guardrail_id}/attachments", { params: { path: { guardrail_id: id } }, body: { zone, ...scope } })),
+    unwrap(client.POST("/api/v1/guardrails/{guardrail_id}/attachments", { params: { path: { guardrail_id: id } }, body: { zone, ...scope, force: false } })),
   detachGuardrail: (id: string, attachmentId: string) =>
     unwrap(client.DELETE("/api/v1/guardrails/{guardrail_id}/attachments/{attachment_id}", { params: { path: { guardrail_id: id, attachment_id: attachmentId } } })),
   /** The guardrails bound directly to one scope in one zone, in the order they run. */
