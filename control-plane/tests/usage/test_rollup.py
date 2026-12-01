@@ -515,7 +515,15 @@ async def test_late_events_get_a_partition_or_are_dropped_by_retention(
 ):
     key, _ = await _seed(session_factory, f"rollup-late-{uuid7().hex}")
     today = datetime.now(UTC).date()
-    late_day = today - timedelta(days=12)
+    # A day inside retention but outside the maintained window that no fixed-date test
+    # partition already covers (TEST_USAGE_EVENT_DAYS reach into recent months).
+    async with session_factory() as session:
+        existing = await partition_days(session)
+    late_day = next(
+        day
+        for day in (today - timedelta(days=offset) for offset in range(12, 29))
+        if day not in existing
+    )
 
     inside = _event(
         key,
