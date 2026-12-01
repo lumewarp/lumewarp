@@ -231,7 +231,7 @@ async def test_drop_max_parallel_keeps_other_limits_and_removes_empty_rows() -> 
         # The default carrying only max_parallel is gone; the tpm one remains.
         assert defaults == [(empty_team, None, 100)]
         assert key_row == (7, "legacy")
-        assert revision == "0008"
+        assert revision == "0009"
     finally:
         await engine.dispose()
         await drop_database(url)

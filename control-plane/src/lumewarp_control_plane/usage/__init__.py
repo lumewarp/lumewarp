@@ -48,6 +48,7 @@ from lumewarp_control_plane.settings import Settings, get_settings
 from lumewarp_control_plane.usage.catalog import resolve_catalog_ids
 from lumewarp_control_plane.usage.org_budget import enforce_org_budgets
 from lumewarp_control_plane.usage.partitions import (
+    ENDPOINT_MODEL_TYPES,
     PARTITION_DAYS_AFTER,
     PARTITION_DAYS_BEFORE,
     ensure_partition_for,
@@ -258,7 +259,13 @@ def _prepare_event(gateway_id: str, zone: str, event: usage_pb2.UsageEvent) -> _
     ttft_ms = _bounded_int(event.ttft_ms, "ttft_ms", maximum=2**31 - 1)
     if not llm and (prompt_tokens or completion_tokens or audio_ms or cost or event.cost_known):
         raise InvalidUsageBatch("an MCP or A2A event carries no tokens or cost")
-    if event.cost_known and usage_state is not UsageState.REPORTED:
+    # A passthrough endpoint's cost can be known without reported usage: a
+    # per-request price, or a free endpoint (tokenize/detokenize).
+    if (
+        event.cost_known
+        and usage_state is not UsageState.REPORTED
+        and ENDPOINT_MODEL_TYPES.get(event.endpoint) != "passthrough"
+    ):
         raise InvalidUsageBatch("known cost requires reported usage")
     if not event.cost_known and cost != 0:
         raise InvalidUsageBatch("unknown cost must be zero")

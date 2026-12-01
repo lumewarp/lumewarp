@@ -193,12 +193,23 @@ is reserved in every kind.
   receives it natively and other kinds are translated to chat completions); EMBEDDING
   `/v1/embeddings`; TRANSCRIPTION
   `/v1/audio/transcriptions`, `/v1/audio/translations`; DECISION
-  `/v1/decisions`, `/v1/systemone`. An alias has its target's type; a router's
-  members, split members and fallbacks must share one type, which is the
-  router's (`INVALID_CONFIG` otherwise). `max_output_tokens` and
+  `/v1/decisions`, `/v1/systemone`; PASSTHROUGH
+  `/vllm/rerank`, `/vllm/v1/rerank`, `/vllm/v2/rerank`, `/vllm/score`,
+  `/vllm/v1/score`, `/vllm/pooling`, `/vllm/classify`, `/vllm/tokenize`,
+  `/vllm/detokenize` (forwarded to the upstream server root). An alias has its
+  target's type; a router's members, split members and fallbacks must share one type,
+  which is the router's (`INVALID_CONFIG` otherwise). `max_output_tokens` and
   `reasoning_effort` are LLM-only, `default_body_json` is not allowed on
-  TRANSCRIPTION, and a price field outside the type's units is
-  `INVALID_CONFIG`.
+  TRANSCRIPTION or PASSTHROUGH, and a price field outside the type's units is
+  `INVALID_CONFIG`. PASSTHROUGH requires an upstream of kind
+  `UPSTREAM_KIND_VLLM` or `UPSTREAM_KIND_OPENAI_COMPATIBLE`; `OPENAI` is
+  `INVALID_CONFIG`. Its token price is input-only, and `Price.nano_usd_per_request`
+  adds a per-request charge allowed only here and charged only for a completed 2xx
+  response; `tokenize` and `detokenize` are free (cost 0, known). The request body is
+  forwarded unchanged except `model`; the response's top-level `model` is rewritten to
+  the called name. Unknown `/vllm/*` paths are 404 before authentication. A PASSTHROUGH
+  model requires the `model_types` and `passthrough` capabilities; a gateway that does
+  not advertise `passthrough` NACKs the snapshot `UNSUPPORTED_FEATURE`.
 - `Alias { name, target }`: a second name for a model or a router, one level
   only. It shares the target's pool and has no settings of its own.
 - `Router { name, members, strategy, params_json, retry, fallbacks,
@@ -313,7 +324,7 @@ Standalone YAML has no previous-hash field.
 
 The gateway advertises `retry`, `fallbacks`, `health_check`, `circuit_breaker`,
 `traffic_split`, `vllm_load`, `rotation_grace`, `model_chat_check`, `model_types`,
-`audio_price`, `router_reasoning_default`, `guardrail`, `mcp`, `a2a`,
+`passthrough`, `audio_price`, `router_reasoning_default`, `guardrail`, `mcp`, `a2a`,
 `upstream_probe`, `strategy:<name>`, `auth:<name>`, `a2a_middleware:<name>` and
 `llm_middleware:<name>`: the last four name plugins the gateway has (built-ins
 included), `mcp`/`a2a` gate MCP servers and A2A agents, `guardrail` gates the
@@ -331,6 +342,7 @@ Compilers add a capability only when it is used:
 | `rotation_grace` | Nonempty `ApiKey.previous_key_hash` |
 | `model_chat_check` | Present `Model.chat_check` |
 | `model_types` | Any `Model.type` other than `MODEL_TYPE_LLM` |
+| `passthrough` | Any `Model.type = MODEL_TYPE_PASSTHROUGH` (also requires `model_types`) |
 | `audio_price` | Nonzero `Price.nano_usd_per_audio_second` |
 | `router_reasoning_default` | Nonempty `Router.reasoning_default_level` |
 | `mcp` | Nonempty `Snapshot.mcp_servers` |

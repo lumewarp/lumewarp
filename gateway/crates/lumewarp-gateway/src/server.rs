@@ -312,8 +312,10 @@ async fn dispatch(
     }
     // `/v1/` first: the LLM path matches its prefix before any other route is
     // looked at, so the MCP/A2A routes below cost it nothing (no allocation,
-    // no name parsing).
-    let llm = req.uri().path().starts_with("/v1/");
+    // no name parsing). `/vllm/` enters only when the path is one of the
+    // table's passthrough rows; an unknown path stays an unauthenticated 404.
+    let llm = req.uri().path().starts_with("/v1/")
+        || (req.uri().path().starts_with("/vllm/") && endpoint < crate::endpoint::ENDPOINTS.len());
     let request = RequestCtx::new(observation.started);
     // Version 0: nothing loaded yet.
     observation.identified(&request.request_id, routing_table.map_or(0, |t| t.version));

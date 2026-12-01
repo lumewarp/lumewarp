@@ -106,6 +106,7 @@ from lumewarp_control_plane.models import (
     GatewaySession,
     Model,
     ModelDeployment,
+    ModelType,
     PluginKind,
     Router,
     RouterFallback,
@@ -114,6 +115,7 @@ from lumewarp_control_plane.models import (
     RouterSplitMember,
     StickyBy,
     Upstream,
+    UpstreamKind,
     Zone,
 )
 from lumewarp_control_plane.settings import Settings
@@ -412,6 +414,7 @@ _MODEL_PROBE_SUFFIX = {
     "embedding": "/embeddings",
     "transcription": "/audio/transcriptions",
     "decision": "/decisions",
+    "passthrough": "/tokenize",
 }
 
 
@@ -422,6 +425,9 @@ def _probe_timeout_seconds(row: Upstream) -> float:
 
 
 def _model_probe_url(upstream: Upstream, model_type: str) -> str:
+    if model_type == ModelType.PASSTHROUGH:
+        # vLLM serves these beside, not under, its OpenAI API (`/v1`).
+        return f"{upstream_client.root_url(upstream.base_url)}{_MODEL_PROBE_SUFFIX[model_type]}"
     return f"{upstream.base_url.rstrip('/')}{_MODEL_PROBE_SUFFIX[model_type]}"
 
 
@@ -1311,7 +1317,8 @@ async def update_upstream(
     settings: SettingsDep,
 ) -> UpstreamOut:
     """Requires an installation admin. Changing the address or the credential clears the stored
-    health results of the upstream's models.
+    health results of the upstream's models. Changing `kind` to `openai` answers 400
+    `upstream_kind_incompatible` while a passthrough model is deployed on it.
     """
     await authz.require(Action.ROUTING_MANAGE)
     _non_null(body, "name", "kind", "base_url", "timeout_ms", "stream_usage_mode")
@@ -1321,6 +1328,22 @@ async def update_upstream(
         if row is None:
             raise not_found("upstream not found")
         probed = _upstream_probed(row)
+        if "kind" in body.model_fields_set and body.kind == UpstreamKind.OPENAI:
+            passthrough = await session.scalar(
+                select(ModelDeployment.name_id)
+                .join(Model, Model.name_id == ModelDeployment.name_id)
+                .where(
+                    ModelDeployment.upstream_id == row.id,
+                    Model.model_type == ModelType.PASSTHROUGH,
+                )
+                .limit(1)
+            )
+            if passthrough is not None:
+                raise ApiError(
+                    400,
+                    "upstream_kind_incompatible",
+                    "an openai upstream cannot serve a passthrough model",
+                )
         if "name" in body.model_fields_set:
             await _ensure_upstream_name_free(session, row.zone, body.name, exclude=row.id)
         for name in ("name", "kind", "base_url", "timeout_ms", "stream_usage_mode"):
@@ -1494,6 +1517,7 @@ async def create_model(
             model_type=body.model_type,
             price_nano_usd_per_audio_second=body.price_nano_usd_per_audio_second,
             price_input_nano_usd_per_mtok=body.price_input_nano_usd_per_mtok,
+            price_nano_usd_per_request=body.price_nano_usd_per_request,
             price_output_nano_usd_per_mtok=body.price_output_nano_usd_per_mtok,
         )
         _apply_model_settings(row, body, create=True)
@@ -1696,6 +1720,7 @@ async def put_model_deployment(
     """Create or replace the model's deployment in one zone: the upstream model that serves
     it there. Requires an installation admin. The upstream must belong to the same zone;
     changing it clears the deployment's stored Test now result. Only that zone recompiles.
+    A passthrough model on an `openai` upstream answers 400 `upstream_kind_incompatible`.
     """
     await authz.require(Action.ROUTING_MANAGE)
     async with mutation(session):
@@ -1711,6 +1736,12 @@ async def put_model_deployment(
             raise validation_error(
                 "upstream_id",
                 f"upstream {upstream.name!r} belongs to zone {upstream.zone!r}, not {zone!r}",
+            )
+        if row.model_type == ModelType.PASSTHROUGH and upstream.kind == UpstreamKind.OPENAI:
+            raise ApiError(
+                400,
+                "upstream_kind_incompatible",
+                "passthrough models require a vllm or openai_compatible upstream",
             )
         deployment = await session.get(ModelDeployment, (model_id, zone))
         changed = deployment is None or _deployment_probed(deployment, row) != (
@@ -1801,7 +1832,8 @@ async def update_model(
     """Requires an installation admin. A rename keeps every reference, since grants, aliases and
     routers refer to the model by id; `keep_old_name_as_alias` also leaves the old name
     callable. Changing `model_type` answers 409 `model_type_in_use` while a router uses the
-    model.
+    model, and changing it to `passthrough` answers 400 `upstream_kind_incompatible` while the
+    model is deployed on an `openai` upstream.
     """
     await authz.require(Action.ROUTING_MANAGE)
     _non_null(body, "name", "model_type")
@@ -1817,6 +1849,22 @@ async def update_model(
                     select(edge.model_id).where(edge.model_id == row.id).limit(1)
                 ):
                     raise ApiError(409, "model_type_in_use", "model type is in use by a router")
+            if body.model_type == ModelType.PASSTHROUGH:
+                openai = await session.scalar(
+                    select(ModelDeployment.name_id)
+                    .join(Upstream, Upstream.id == ModelDeployment.upstream_id)
+                    .where(
+                        ModelDeployment.name_id == row.id,
+                        Upstream.kind == UpstreamKind.OPENAI,
+                    )
+                    .limit(1)
+                )
+                if openai is not None:
+                    raise ApiError(
+                        400,
+                        "upstream_kind_incompatible",
+                        "passthrough models require vllm or openai_compatible deployments",
+                    )
         renaming = body.name is not None and body.name != row.name
         if body.keep_old_name_as_alias and not renaming:
             raise validation_error("keep_old_name_as_alias", "needs a new name")
@@ -1826,6 +1874,8 @@ async def update_model(
             row.model_type = body.model_type
         if "price_nano_usd_per_audio_second" in body.model_fields_set:
             row.price_nano_usd_per_audio_second = body.price_nano_usd_per_audio_second
+        if "price_nano_usd_per_request" in body.model_fields_set:
+            row.price_nano_usd_per_request = body.price_nano_usd_per_request
         price_in = (
             body.price_input_nano_usd_per_mtok
             if "price_input_nano_usd_per_mtok" in body.model_fields_set

@@ -27,7 +27,7 @@ pub const AUDIO_CONTENT_TYPE: &str = "multipart/form-data; boundary=lumewarp-pro
 pub fn endpoint(kind: i32) -> usize {
     crate::endpoint::ENDPOINTS
         .iter()
-        .position(|e| e.model_type as i32 == kind)
+        .position(|e| e.model_type as i32 == kind && e.probe)
         .expect("validated type")
 }
 pub fn wav() -> &'static [u8] {
@@ -110,12 +110,12 @@ pub async fn run_probe(
         } else {
             Some("application/json")
         };
-        (
-            url_endpoint(&base, spec.upstream_suffix),
-            Method::POST,
-            body(model),
-            content_type,
-        )
+        let uri = if spec.root {
+            crate::router::root_uri(&base, spec.upstream_suffix).expect("validated base URL")
+        } else {
+            url_endpoint(&base, spec.upstream_suffix)
+        };
+        (uri, Method::POST, body(model), content_type)
     };
 
     let mut headers = HeaderMap::new();
@@ -228,12 +228,18 @@ pub fn body(model: &Model) -> Bytes {
         return Bytes::from(bytes);
     }
     let value = match ModelType::try_from(model.r#type).expect("validated type") {
+        ModelType::Llm => {
+            serde_json::json!({"model":model.upstream_model,"messages":[{"role":"user","content":"1 + 1 = ?"}],"max_tokens":if model.max_output_tokens == 0 {16} else {model.max_output_tokens.min(16)},"stream":false})
+        }
         ModelType::Embedding => serde_json::json!({"model":model.upstream_model,"input":"ping"}),
         ModelType::Decision => {
             serde_json::json!({"model":model.upstream_model,"input":"ping","questions":[{"type":"predicate","name":"ok","instructions":"Is the input a word?"}]})
         }
-        _ => {
-            serde_json::json!({"model":model.upstream_model,"messages":[{"role":"user","content":"1 + 1 = ?"}],"max_tokens":if model.max_output_tokens == 0 {16} else {model.max_output_tokens.min(16)},"stream":false})
+        ModelType::Passthrough => {
+            serde_json::json!({"model":model.upstream_model,"prompt":"ping"})
+        }
+        ModelType::Transcription | ModelType::Unspecified => {
+            unreachable!("transcription is multipart and unspecified is invalid")
         }
     };
     Bytes::from(serde_json::to_vec(&value).expect("JSON"))
@@ -246,5 +252,65 @@ mod tests {
         assert_eq!(wav().len(), 32044);
         assert_eq!(&wav()[..44], b"RIFF\x24\x7d\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x80\x3e\0\0\0\x7d\0\0\x02\0\x10\0data\0\x7d\0\0");
         assert!(wav()[44..].iter().all(|&b| b == 0));
+    }
+
+    #[tokio::test]
+    async fn passthrough_probe_posts_ping_to_tokenize() {
+        use http_body_util::{BodyExt, Full};
+        use hyper::{body::Incoming, service::service_fn, Response};
+        use hyper_util::rt::TokioIo;
+        use std::convert::Infallible;
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            hyper::server::conn::http1::Builder::new()
+                .serve_connection(
+                    TokioIo::new(socket),
+                    service_fn(move |request: Request<Incoming>| {
+                        let tx = tx.clone();
+                        async move {
+                            let path = request.uri().path().to_owned();
+                            let body = request.into_body().collect().await.unwrap().to_bytes();
+                            tx.send((path, body)).await.unwrap();
+                            Ok::<_, Infallible>(Response::new(Full::new(Bytes::from_static(b"{}"))))
+                        }
+                    }),
+                )
+                .await
+                .unwrap();
+        });
+
+        let mut upstream = crate::snapshot::tests::upstream("u");
+        upstream.base_url = format!("http://{addr}/v1");
+        let mut model = crate::snapshot::tests::model("m", "u");
+        model.r#type = ModelType::Passthrough as i32;
+        let snapshot = Snapshot {
+            upstreams: vec![upstream],
+            models: vec![model],
+            ..Default::default()
+        };
+        let result = run_probe(
+            &snapshot,
+            &Runtime::new(),
+            &ProbeRequest {
+                request_id: "p1".into(),
+                upstream: "u".into(),
+                model: "m".into(),
+            },
+        )
+        .await;
+        assert!(result.ok, "{result:?}");
+        let (path, body) = rx.recv().await.unwrap();
+        assert_eq!(path, "/tokenize");
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            body,
+            serde_json::json!({"model": "actual", "prompt": "ping"})
+        );
+        server.abort();
     }
 }

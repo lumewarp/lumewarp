@@ -149,9 +149,11 @@ function Length({ model: m }: { model: Model }) {
   return <InOut input={m.max_input_tokens === null ? null : fmtTokens(m.max_input_tokens)} output={m.max_output_tokens === null ? null : fmtTokens(m.max_output_tokens)} title={`Input ${tokens(m.max_input_tokens)}, output ${tokens(m.max_output_tokens)}`} />;
 }
 
-/** Per 1M tokens; embedding has no output price, transcription may add a price per audio second. */
+/** Per 1M tokens; embedding has no output price, transcription may add a price per audio second and passthrough one per request. */
 function Price({ model: m }: { model: Model }) {
   const price = (n: number | null) => (n === null ? null : fmtUsd(n));
   const audio = m.price_nano_usd_per_audio_second === null ? undefined : `${fmtUsd(m.price_nano_usd_per_audio_second)} / s`;
-  return <InOut input={price(m.price_input_nano_usd_per_mtok)} output={price(m.price_output_nano_usd_per_mtok)} extra={audio} title={`Per 1M tokens${audio ? ", audio per second" : ""}`} />;
+  const request = m.price_nano_usd_per_request === null ? undefined : `${fmtUsd(m.price_nano_usd_per_request)} / request`;
+  const extra = [audio, request].filter(Boolean).join(" · ") || undefined;
+  return <InOut input={price(m.price_input_nano_usd_per_mtok)} output={price(m.price_output_nano_usd_per_mtok)} extra={extra} title={`Per 1M tokens${audio ? ", audio per second" : ""}${request ? ", plus per request" : ""}`} />;
 }

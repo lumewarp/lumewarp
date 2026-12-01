@@ -13,6 +13,13 @@ pub struct Endpoint {
     pub model_type: ModelType,
     pub upstream_suffix: &'static str,
     pub body: BodyKind,
+    /// The upstream URI is the server root (the base URL minus one trailing
+    /// `/v1`), for vLLM's root-level endpoints.
+    pub root: bool,
+    /// The row Test now and a model's `chat_check` use for this type.
+    pub probe: bool,
+    /// Whether requests on this endpoint are billed (tokenize/detokenize are not).
+    pub billable: bool,
     /// One line for the OpenAPI document (`openapi.rs`). Required here so an endpoint
     /// cannot be added without appearing in the API reference.
     pub summary: &'static str,
@@ -25,20 +32,29 @@ impl Endpoint {
 }
 
 macro_rules! endpoints {
-    ($(($path:literal, $label:literal, $kind:ident, $suffix:literal, $body:ident, $summary:literal)),* $(,)?) => {
-        pub const ENDPOINTS: &[Endpoint] = &[$(Endpoint { path: $path, label: $label, model_type: ModelType::$kind, upstream_suffix: $suffix, body: BodyKind::$body, summary: $summary }),*];
+    ($(($path:literal, $label:literal, $kind:ident, $suffix:literal, $body:ident, $root:literal, $probe:literal, $billable:literal, $summary:literal)),* $(,)?) => {
+        pub const ENDPOINTS: &[Endpoint] = &[$(Endpoint { path: $path, label: $label, model_type: ModelType::$kind, upstream_suffix: $suffix, body: BodyKind::$body, root: $root, probe: $probe, billable: $billable, summary: $summary }),*];
     };
 }
 endpoints! {
-    ("/v1/chat/completions", "chat_completions", Llm, "/chat/completions", Json, "Chat completion"),
-    ("/v1/completions", "completions", Llm, "/completions", Json, "Text completion"),
-    ("/v1/embeddings", "embeddings", Embedding, "/embeddings", Json, "Embeddings"),
-    ("/v1/responses", "responses", Llm, "/responses", Json, "Response (OpenAI Responses API)"),
-    ("/v1/messages", "messages", Llm, "/messages", Json, "Anthropic Messages"),
-    ("/v1/audio/transcriptions", "audio_transcriptions", Transcription, "/audio/transcriptions", Multipart, "Transcribe audio"),
-    ("/v1/audio/translations", "audio_translations", Transcription, "/audio/translations", Multipart, "Translate audio to English text"),
-    ("/v1/decisions", "decisions", Decision, "/decisions", Json, "Decision"),
-    ("/v1/systemone", "systemone", Decision, "/systemone", Json, "System-one decision"),
+    ("/v1/chat/completions", "chat_completions", Llm, "/chat/completions", Json, false, true, true, "Chat completion"),
+    ("/v1/completions", "completions", Llm, "/completions", Json, false, false, true, "Text completion"),
+    ("/v1/embeddings", "embeddings", Embedding, "/embeddings", Json, false, true, true, "Embeddings"),
+    ("/v1/responses", "responses", Llm, "/responses", Json, false, false, true, "Response (OpenAI Responses API)"),
+    ("/v1/messages", "messages", Llm, "/messages", Json, false, false, true, "Anthropic Messages"),
+    ("/v1/audio/transcriptions", "audio_transcriptions", Transcription, "/audio/transcriptions", Multipart, false, true, true, "Transcribe audio"),
+    ("/v1/audio/translations", "audio_translations", Transcription, "/audio/translations", Multipart, false, false, true, "Translate audio to English text"),
+    ("/v1/decisions", "decisions", Decision, "/decisions", Json, false, true, true, "Decision"),
+    ("/v1/systemone", "systemone", Decision, "/systemone", Json, false, false, true, "System-one decision"),
+    ("/vllm/rerank", "vllm_rerank", Passthrough, "/rerank", Json, true, false, true, "Rerank documents against a query"),
+    ("/vllm/v1/rerank", "vllm_v1_rerank", Passthrough, "/v1/rerank", Json, true, false, true, "Rerank documents against a query (v1 path)"),
+    ("/vllm/v2/rerank", "vllm_v2_rerank", Passthrough, "/v2/rerank", Json, true, false, true, "Rerank documents against a query (v2 path)"),
+    ("/vllm/score", "vllm_score", Passthrough, "/score", Json, true, false, true, "Score text pairs"),
+    ("/vllm/v1/score", "vllm_v1_score", Passthrough, "/v1/score", Json, true, false, true, "Score text pairs (v1 path)"),
+    ("/vllm/pooling", "vllm_pooling", Passthrough, "/pooling", Json, true, false, true, "Pool embeddings"),
+    ("/vllm/classify", "vllm_classify", Passthrough, "/classify", Json, true, false, true, "Classify text"),
+    ("/vllm/tokenize", "vllm_tokenize", Passthrough, "/tokenize", Json, true, true, false, "Tokenize text"),
+    ("/vllm/detokenize", "vllm_detokenize", Passthrough, "/detokenize", Json, true, false, false, "Detokenize tokens"),
 }
 pub const API_ENDPOINTS: [&str; ENDPOINTS.len() + 4] = {
     let mut labels = [""; ENDPOINTS.len() + 4];
@@ -77,6 +93,7 @@ pub fn type_name(kind: ModelType) -> &'static str {
         ModelType::Embedding => "embedding",
         ModelType::Transcription => "transcription",
         ModelType::Decision => "decision",
+        ModelType::Passthrough => "passthrough",
         ModelType::Unspecified => unreachable!("validated type"),
     }
 }

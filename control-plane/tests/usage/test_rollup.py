@@ -312,6 +312,14 @@ async def test_ingest_rollup_matches_the_detail_aggregation(session_factory: Ses
         tool="",
         duration_ms=40,
     )
+    rerank = _event(
+        key_a,
+        ts=datetime(2026, 3, 10, 11, 20, tzinfo=UTC),
+        endpoint="vllm_rerank",
+        prompt_tokens=3,
+        completion_tokens=0,
+        cost_nano_usd=42,
+    )
     # A second zone, and a rejection that never chose a model (4xx + rejected).
     other_zone_ok = _event(
         key_b,
@@ -342,19 +350,19 @@ async def test_ingest_rollup_matches_the_detail_aggregation(session_factory: Ses
         accepted = await ingest(
             session,
             "gateway-a",
-            [success, failed, fell_back, mcp_ok, mcp_failed, a2a_ok],
+            [success, failed, fell_back, mcp_ok, mcp_failed, a2a_ok, rerank],
             zone=key_a.zone,
         )
-        assert accepted == 6
+        assert accepted == 7
     async with session_factory() as session, session.begin():
         assert await ingest(session, "gateway-b", [other_zone_ok, rejected], zone=key_b.zone) == 2
 
     key_ids = {key_a.id, key_b.id}
     detail = await _detail(session_factory, key_ids)
-    assert len(detail) == 8
+    assert len(detail) == 9
     expected = _expected(detail)
     rows = await _rollup(session_factory, key_ids)
-    assert len(rows) == len(expected) == 8
+    assert len(rows) == len(expected) == 9
 
     seen_dims: dict[str, set[str]] = {"kind": set(), "endpoint": set(), "status_class": set()}
     by_hour: dict[datetime, UsageRollup] = {}
@@ -376,7 +384,7 @@ async def test_ingest_rollup_matches_the_detail_aggregation(session_factory: Ses
     assert not expected
     # MCP and A2A are rolled up too: the write happens before the LLM-only totals path.
     assert seen_dims["kind"] == {"llm", "mcp", "a2a"}
-    assert {"chat_completions", "embeddings", "mcp", "a2a"} <= seen_dims["endpoint"]
+    assert {"chat_completions", "embeddings", "mcp", "a2a", "vllm_rerank"} <= seen_dims["endpoint"]
     assert seen_dims["status_class"] == {"2xx", "4xx", "5xx"}
 
     # Histogram bucket edges include the upper bound: 4 ms is the first bucket, 8 ms the

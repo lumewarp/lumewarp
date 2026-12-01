@@ -85,6 +85,7 @@ def test_supported_capabilities_match_gateway() -> None:
         "model_types",
         "audio_price",
         "router_reasoning_default",
+        "passthrough",
         "guardrail",
         "mcp",
         "a2a",
@@ -381,6 +382,7 @@ async def test_all_capabilities_together(factory) -> None:
             "rotation_grace",
             "model_types",
             "audio_price",
+            "passthrough",
             # MCP/A2A and guardrail capabilities appear only when one exists.
             "mcp",
             "a2a",
@@ -661,6 +663,7 @@ def test_validate_accepts_full_routing_snapshot() -> None:
             "rotation_grace",
             "model_types",
             "audio_price",
+            "passthrough",
             "mcp",
             "a2a",
             "guardrail",

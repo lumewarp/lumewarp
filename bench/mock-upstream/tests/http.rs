@@ -858,6 +858,173 @@ async fn decision_and_systemone_shapes() {
     assert_eq!(missing.status(), 400);
 }
 
+#[tokio::test]
+async fn passthrough_vllm_root_endpoint_shapes() {
+    let server = server(&[]).await;
+    let client = reqwest::Client::new();
+
+    let tokenize: Value = client
+        .post(format!("{}/tokenize", server.url))
+        .json(&json!({"model":"mock","prompt":"hello world"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(tokenize["count"].as_u64(), Some(2));
+    assert_eq!(tokenize["tokens"], json!([1, 2]));
+    assert_eq!(tokenize["max_model_len"].as_u64(), Some(4096));
+    assert!(tokenize["token_strs"].is_null());
+    assert!(tokenize.get("usage").is_none());
+    assert!(tokenize.get("model").is_none());
+
+    let detokenize: Value = client
+        .post(format!("{}/detokenize", server.url))
+        .json(&json!({"model":"mock","tokens":[1, 2, 3]}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(detokenize["prompt"], "mock detokenized 3 tokens");
+
+    for path in ["/rerank", "/v1/rerank", "/v2/rerank"] {
+        let body: Value = client
+            .post(format!("{}{path}", server.url))
+            .json(&json!({"model":"rerank-model","query":"q","documents":["first",{"text":"second"}]}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(body["id"], "rerank-mock-001", "{path}");
+        assert_eq!(body["model"], "rerank-model", "{path}");
+        assert_eq!(
+            body["usage"],
+            json!({"prompt_tokens": 8, "total_tokens": 8}),
+            "{path}"
+        );
+        let results = body["results"].as_array().unwrap();
+        assert_eq!(results.len(), 2, "{path}");
+        assert_eq!(results[0]["index"].as_u64(), Some(0));
+        assert_eq!(results[0]["document"]["text"], "first");
+        assert_eq!(results[1]["document"]["text"], "second");
+        assert!(
+            results[0]["relevance_score"].as_f64().unwrap()
+                > results[1]["relevance_score"].as_f64().unwrap()
+        );
+    }
+
+    for path in ["/score", "/v1/score"] {
+        let body: Value = client
+            .post(format!("{}{path}", server.url))
+            .json(&json!({"model":"score-model","text_1":"a","text_2":"b"}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(body["id"], "score-mock-001", "{path}");
+        assert_eq!(body["object"], "list", "{path}");
+        assert_eq!(body["created"].as_u64(), Some(1_700_000_000));
+        assert_eq!(body["model"], "score-model");
+        let data = body["data"].as_array().unwrap();
+        assert_eq!(data.len(), 1, "{path}");
+        assert_eq!(data[0]["index"].as_u64(), Some(0));
+        assert_eq!(data[0]["object"], "score");
+        assert!(data[0]["score"].as_f64().unwrap() > 0.0);
+        assert_eq!(
+            body["usage"],
+            json!({"prompt_tokens": 8, "total_tokens": 8, "completion_tokens": 0})
+        );
+    }
+
+    let pooling: Value = client
+        .post(format!("{}/pooling", server.url))
+        .json(&json!({"model":"pool-model","input":"hello"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(pooling["id"], "pool-mock-001");
+    assert_eq!(pooling["model"], "pool-model");
+    assert_eq!(pooling["data"][0]["object"], "pooling");
+    let vector = pooling["data"][0]["data"].as_array().unwrap();
+    assert_eq!(vector.len(), 16);
+    assert!(vector.iter().all(|value| value.as_f64() == Some(0.0)));
+    assert_eq!(
+        pooling["usage"],
+        json!({"prompt_tokens": 8, "total_tokens": 8, "completion_tokens": 0})
+    );
+
+    let classify: Value = client
+        .post(format!("{}/classify", server.url))
+        .json(&json!({"model":"classify-model","input":"hello"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(classify["id"], "classify-mock-001");
+    assert_eq!(classify["model"], "classify-model");
+    assert_eq!(classify["data"][0]["label"], "positive");
+    assert_eq!(classify["data"][0]["probs"], json!([0.9, 0.1]));
+    assert_eq!(classify["data"][0]["num_classes"].as_u64(), Some(2));
+    assert_eq!(
+        classify["usage"],
+        json!({"prompt_tokens": 8, "total_tokens": 8, "completion_tokens": 0})
+    );
+
+    let missing = client
+        .post(format!("{}/vllm/load_lora_adapter", server.url))
+        .json(&json!({"model":"mock"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing.status(), 404);
+}
+
+#[tokio::test]
+async fn passthrough_echo_reflects_headers_and_body() {
+    let server = server(&["--echo"]).await;
+    let raw = r#"{"model":"mock","documents":[{"text":"a"}],"unknown":{"n":1}}"#;
+    let echo: Value = reqwest::Client::new()
+        .post(format!("{}/v1/rerank", server.url))
+        .header("x-custom", "preserved")
+        .body(raw)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(echo["method"], "POST");
+    assert_eq!(echo["path"], "/v1/rerank");
+    assert_eq!(echo["headers"]["x-custom"], "preserved");
+    assert_eq!(echo["body"], serde_json::from_str::<Value>(raw).unwrap());
+}
+
+#[tokio::test]
+async fn passthrough_honours_fixed_latency() {
+    let server = server(&["--latency-ms", "200"]).await;
+    let start = Instant::now();
+    let response = reqwest::Client::new()
+        .post(format!("{}/tokenize", server.url))
+        .json(&json!({"model":"mock","prompt":"hello"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    assert!(start.elapsed() >= Duration::from_millis(200));
+}
+
 async fn scenario_events(server: &Server, path: &str, body: Value, scenario: &str) -> Vec<String> {
     let response = reqwest::Client::new()
         .post(format!("{}{path}", server.url))

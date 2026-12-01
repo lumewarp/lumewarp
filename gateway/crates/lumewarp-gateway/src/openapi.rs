@@ -656,4 +656,27 @@ mod tests {
         ids.dedup();
         assert_eq!(ids.len(), total);
     }
+
+    #[test]
+    fn passthrough_paths_and_type_are_documented() {
+        let document = document();
+        for (path, label) in [
+            ("/vllm/rerank", "vllm_rerank"),
+            ("/vllm/v1/rerank", "vllm_v1_rerank"),
+            ("/vllm/v2/rerank", "vllm_v2_rerank"),
+            ("/vllm/score", "vllm_score"),
+            ("/vllm/v1/score", "vllm_v1_score"),
+            ("/vllm/pooling", "vllm_pooling"),
+            ("/vllm/classify", "vllm_classify"),
+            ("/vllm/tokenize", "vllm_tokenize"),
+            ("/vllm/detokenize", "vllm_detokenize"),
+        ] {
+            assert_eq!(document["paths"][path]["post"]["operationId"], label);
+        }
+        let types = document["components"]["schemas"]["ModelList"]["properties"]["data"]["items"]
+            ["properties"]["type"]["enum"]
+            .as_array()
+            .unwrap();
+        assert!(types.iter().any(|kind| kind == "passthrough"));
+    }
 }

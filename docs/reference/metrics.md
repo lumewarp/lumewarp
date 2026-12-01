@@ -81,7 +81,9 @@ Label semantics:
   endpoints use `requested=""` / `model=""`. Arbitrary client names never become
   labels; they are kept only in the usage event.
 - `endpoint` is `chat_completions`, `completions`, `responses`, `messages`, `embeddings`,
-  `audio_transcriptions`, `audio_translations`, `decisions`, `systemone`, or `models`; local
+  `audio_transcriptions`, `audio_translations`, `decisions`, `systemone`,
+  `vllm_rerank`, `vllm_v1_rerank`, `vllm_v2_rerank`, `vllm_score`, `vllm_v1_score`,
+  `vllm_pooling`, `vllm_classify`, `vllm_tokenize`, `vllm_detokenize`, or `models`; local
   health/admin/other paths use bounded `healthz`, `metrics`, or `other` labels.
 - `model` is the configured model name, also in `lumewarp_fallbacks_total`, where
   `router` is the router whose fallback was used, whatever name the client called.

@@ -16,13 +16,13 @@ from lumewarp_control_plane.compiler.validate import (
 )
 from lumewarp_control_plane.models import UsageEvent
 from lumewarp_control_plane.usage import ingest
-from tests.api.helpers import ADMIN_AUTH, suffix
+from tests.api.helpers import ADMIN_AUTH, app_zone, create_model, suffix
 from tests.api.test_model_health import _model, _test, _upstream
 from tests.api.test_usage import query
 from tests.usage.test_catalog_provenance import TS, key_for, wire
 
 
-@pytest.mark.parametrize("kind", ["llm", "embedding", "transcription", "decision"])
+@pytest.mark.parametrize("kind", ["llm", "embedding", "transcription", "decision", "passthrough"])
 def test_explicit_type_round_trip(client, kind):
     up = _upstream(client)
     body = {"name": suffix()}
@@ -58,6 +58,13 @@ def test_explicit_type_round_trip(client, kind):
         ("transcription", {"max_output_tokens": 10}),
         ("embedding", {"reasoning": {"mode": "strip"}}),
         ("decision", {"max_output_tokens": 10}),
+        ("passthrough", {"default_body": {"top_k": 1}}),
+        ("passthrough", {"price_output_nano_usd_per_mtok": 1}),
+        ("passthrough", {"price_nano_usd_per_audio_second": 1}),
+        ("passthrough", {"price_nano_usd_per_request": -1}),
+        ("llm", {"price_nano_usd_per_request": 1}),
+        ("passthrough", {"max_output_tokens": 10}),
+        ("passthrough", {"reasoning": {"mode": "strip"}}),
     ],
 )
 def test_invalid_type_settings_on_create_and_patch(client, kind, settings):
@@ -87,11 +94,49 @@ def test_invalid_type_settings_on_create_and_patch(client, kind, settings):
                 "price_nano_usd_per_audio_second": 3,
             },
         ),
+        ("passthrough", {"price_input_nano_usd_per_mtok": 1}),
+        ("passthrough", {"price_nano_usd_per_request": 5}),
+        (
+            "passthrough",
+            {"price_input_nano_usd_per_mtok": 1, "price_nano_usd_per_request": 5},
+        ),
     ],
 )
 def test_valid_type_prices(client, kind, settings):
     model = _model(client, _upstream(client), model_type=kind, **settings)
     assert all(model[key] == value for key, value in settings.items())
+
+
+def test_passthrough_deployment_rejects_openai_upstream(client):
+    openai = _upstream(client, kind="openai")
+    model = create_model(client, openai["id"], model_type="passthrough", deploy=False)
+    response = client.put(
+        f"/api/v1/models/{model['id']}/deployments/{app_zone(client)}",
+        json={"upstream_id": openai["id"], "upstream_model": "qwen"},
+        headers=ADMIN_AUTH,
+    )
+    assert response.status_code == 400, response.text
+    assert response.json()["error"]["code"] == "upstream_kind_incompatible"
+
+
+def test_type_change_to_passthrough_rejects_openai_deployment(client):
+    openai = _upstream(client, kind="openai")
+    model = _model(client, openai, model_type="llm")
+    response = client.patch(
+        f"/api/v1/models/{model['id']}", json={"model_type": "passthrough"}, headers=ADMIN_AUTH
+    )
+    assert response.status_code == 400, response.text
+    assert response.json()["error"]["code"] == "upstream_kind_incompatible"
+
+
+def test_upstream_kind_change_to_openai_rejects_passthrough_deployment(client):
+    up = _upstream(client)
+    _model(client, up, model_type="passthrough")
+    response = client.patch(
+        f"/api/v1/upstreams/{up['id']}", json={"kind": "openai"}, headers=ADMIN_AUTH
+    )
+    assert response.status_code == 400, response.text
+    assert response.json()["error"]["code"] == "upstream_kind_incompatible"
 
 
 def test_type_change_merges_settings_before_any_autoflush(client):
@@ -167,7 +212,7 @@ def test_router_homogeneity_and_referenced_type_change(client, edge):
     assert "share one model_type" in response.text
 
 
-@pytest.mark.parametrize("kind", ["embedding", "decision", "transcription"])
+@pytest.mark.parametrize("kind", ["embedding", "decision", "transcription", "passthrough"])
 def test_test_now_uses_type_probe(client, monkeypatch, kind):
     calls = []
 
@@ -188,6 +233,9 @@ def test_test_now_uses_type_probe(client, monkeypatch, kind):
         assert len(wav) == 32044 and wav[44:] == bytes(32000)
         assert struct.unpack("<I", wav[24:28])[0] == 16000
         assert b"response_format" in raw and b"json" in raw
+    elif kind == "passthrough":
+        assert request.url.path == "/tokenize"
+        assert json.loads(request.content) == {"model": "qwen", "prompt": "ping"}
     else:
         assert request.url.path == ("/v1/embeddings" if kind == "embedding" else "/v1/decisions")
         body = json.loads(request.content)
@@ -199,7 +247,20 @@ def test_test_now_uses_type_probe(client, monkeypatch, kind):
 
 
 @pytest.mark.parametrize(
-    "problem", ["missing_type", "mixed", "audio", "output", "reasoning", "body", "embedding_price"]
+    "problem",
+    [
+        "missing_type",
+        "mixed",
+        "audio",
+        "output",
+        "reasoning",
+        "body",
+        "embedding_price",
+        "passthrough_openai",
+        "passthrough_body",
+        "passthrough_output",
+        "passthrough_request_price",
+    ],
 )
 def test_snapshot_type_validation(problem):
     snap = pb.Snapshot(
@@ -219,6 +280,17 @@ def test_snapshot_type_validation(problem):
         snap.routers[0].fallbacks.append("b")
     elif problem == "audio":
         snap.models[0].price.nano_usd_per_audio_second = 1
+    elif problem == "passthrough_openai":
+        snap.upstreams[0].kind = pb.UPSTREAM_KIND_OPENAI
+        snap.models[0].type = pb.MODEL_TYPE_PASSTHROUGH
+    elif problem == "passthrough_body":
+        snap.models[0].type = pb.MODEL_TYPE_PASSTHROUGH
+        snap.models[0].default_body_json = "{}"
+    elif problem == "passthrough_output":
+        snap.models[0].type = pb.MODEL_TYPE_PASSTHROUGH
+        snap.models[0].price.output_nano_usd_per_mtok = 1
+    elif problem == "passthrough_request_price":
+        snap.models[0].price.nano_usd_per_request = 1
     else:
         model = snap.models[0]
         model.type = pb.MODEL_TYPE_TRANSCRIPTION
@@ -281,6 +353,34 @@ async def test_messages_ingest_rolls_up_as_llm(client, committed, api_scope):
     llm = query(client, team_id=team, group_by="endpoint", model_type="llm").json()["items"]
     assert [(row["endpoint"], row["requests"]) for row in llm] == [("messages", 1)]
     assert query(client, team_id=team, model_type="embedding").json()["items"] == []
+
+
+async def test_vllm_rerank_ingest_rolls_up_as_passthrough(client, committed, api_scope):
+    from lumewarp_control_plane.models import UsageRollup
+
+    key = await key_for(committed)
+    event = wire(key, timestamp=TS, endpoint="vllm_rerank")
+    await ingest(committed, "gw", [event], zone=api_scope)
+    await committed.commit()
+    rollup = (
+        await committed.scalars(
+            select(UsageRollup).where(
+                UsageRollup.team_id == key.team_id,
+                UsageRollup.endpoint == "vllm_rerank",
+            )
+        )
+    ).all()
+    assert [row.model_type for row in rollup] == ["passthrough"]
+    team = str(key.team_id)
+    by_type = query(client, team_id=team, group_by="model_type")
+    assert by_type.status_code == 200, by_type.text
+    assert [(row["model_type"], row["requests"]) for row in by_type.json()["items"]] == [
+        ("passthrough", 1)
+    ]
+    endpoints = query(client, team_id=team, group_by="endpoint", model_type="passthrough")
+    assert [(row["endpoint"], row["requests"]) for row in endpoints.json()["items"]] == [
+        ("vllm_rerank", 1)
+    ]
 
 
 async def test_nullable_type_dimension_paginates(client, committed):

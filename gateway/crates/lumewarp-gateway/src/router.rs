@@ -844,7 +844,11 @@ impl RoutingTable {
             )?
             .map(|plugin| LlmAuth::new(name, base.clone(), plugin, &runtime.metrics));
             llm_auths.insert(name.as_str(), llm_auth.clone());
-            let endpoint = |suffix: &str| -> Result<Uri, ApplyError> {
+            let endpoint = |suffix: &str, root: bool| -> Result<Uri, ApplyError> {
+                if root {
+                    return root_uri(&base, suffix)
+                        .ok_or_else(|| invalid(format!("upstream {name:?} has an invalid URL")));
+                }
                 let mut parts = base.clone().into_parts();
                 parts.path_and_query = Some(
                     format!("{}{suffix}", base.path().trim_end_matches('/'))
@@ -866,7 +870,7 @@ impl RoutingTable {
                     } else {
                         spec.upstream_suffix
                     };
-                    endpoint(suffix)
+                    endpoint(suffix, spec.root)
                 })
                 .collect::<Result<Vec<_>, _>>()?
                 .try_into()
@@ -1887,7 +1891,7 @@ fn same_origin(a: &Uri, b: &Uri) -> bool {
 
 /// `base_url` minus a trailing `/v1`, plus `suffix` (vLLM serves `/metrics`
 /// beside, not under, its OpenAI API).
-fn root_uri(base: &Uri, suffix: &str) -> Option<Uri> {
+pub(crate) fn root_uri(base: &Uri, suffix: &str) -> Option<Uri> {
     let path = base.path().trim_end_matches('/');
     let path = path.strip_suffix("/v1").unwrap_or(path);
     let mut parts = base.clone().into_parts();
@@ -2822,6 +2826,7 @@ mod tests {
             input_nano_usd_per_mtok: 150_000_000,
             output_nano_usd_per_mtok: 600_000_000,
             nano_usd_per_audio_second: 0,
+            nano_usd_per_request: 0,
         });
         s.models[1].upstream = "p".into();
         s.routers = vec![router("paid", &["a"]), router("free", &["b"])];
@@ -2847,6 +2852,7 @@ mod tests {
             input_nano_usd_per_mtok: 1,
             output_nano_usd_per_mtok: 2,
             nano_usd_per_audio_second: 0,
+            nano_usd_per_request: 0,
         });
         let swapped = RoutingTable::compile(&next, AuthMode::Open, &runtime).unwrap();
         drop(routing_table);

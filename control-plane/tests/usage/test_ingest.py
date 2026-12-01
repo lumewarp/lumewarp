@@ -344,6 +344,39 @@ async def test_invalid_events_do_not_cost_the_rest_of_the_batch(
 
 
 @pytest.mark.asyncio
+async def test_passthrough_cost_may_be_known_without_reported_usage(
+    session_factory: SessionFactory,
+):
+    scope_name, key = await _seed(session_factory)
+    events = []
+    # A per-request price on rerank and a free tokenize are known without usage.
+    for endpoint, cost in (("vllm_rerank", 3), ("vllm_tokenize", 0)):
+        event = _event(key, cost=cost)
+        event.endpoint = endpoint
+        event.prompt_tokens = event.completion_tokens = 0
+        event.usage_state = usage_pb2.USAGE_STATE_MISSING
+        events.append(event)
+    # Any other endpoint still needs reported usage for a known cost.
+    chat = _event(key, cost=9)
+    chat.usage_state = usage_pb2.USAGE_STATE_MISSING
+    events.append(chat)
+
+    async with session_factory() as session, session.begin():
+        assert await ingest(session, "gateway-a", events, zone=scope_name) == 2
+
+    async with session_factory() as session:
+        rows = (
+            (await session.execute(select(UsageEventRow).where(UsageEventRow.key_id == key.id)))
+            .scalars()
+            .all()
+        )
+        assert sorted((row.endpoint, row.cost_nano_usd, row.cost_known) for row in rows) == [
+            ("vllm_rerank", 3, True),
+            ("vllm_tokenize", 0, True),
+        ]
+
+
+@pytest.mark.asyncio
 async def test_rejected_events_may_omit_requested_and_model(session_factory: SessionFactory):
     scope_name, key = await _seed(session_factory)
     completed = _event(key, cost=5)

@@ -122,6 +122,12 @@ enum Endpoint {
     Messages,
     Decisions,
     SystemOne,
+    Tokenize,
+    Detokenize,
+    Rerank,
+    Score,
+    Pooling,
+    Classify,
 }
 
 impl Endpoint {
@@ -134,6 +140,12 @@ impl Endpoint {
             "/v1/messages" => Some(Self::Messages),
             "/v1/decisions" => Some(Self::Decisions),
             "/v1/systemone" => Some(Self::SystemOne),
+            "/tokenize" => Some(Self::Tokenize),
+            "/detokenize" => Some(Self::Detokenize),
+            "/rerank" | "/v1/rerank" | "/v2/rerank" => Some(Self::Rerank),
+            "/score" | "/v1/score" => Some(Self::Score),
+            "/pooling" => Some(Self::Pooling),
+            "/classify" => Some(Self::Classify),
             _ => None,
         }
     }
@@ -648,6 +660,17 @@ impl App {
                 return response(StatusCode::OK, "application/json", echo.clone());
             }
         }
+        if matches!(
+            endpoint,
+            Endpoint::Tokenize
+                | Endpoint::Detokenize
+                | Endpoint::Rerank
+                | Endpoint::Score
+                | Endpoint::Pooling
+                | Endpoint::Classify
+        ) {
+            return self.passthrough(endpoint, model, raw);
+        }
         if embeddings {
             let Some(input) = fields.input else {
                 return error(StatusCode::BAD_REQUEST, "Missing input");
@@ -1146,6 +1169,100 @@ impl App {
         )
     }
 
+    /// `POST /tokenize`, `/detokenize`, `/rerank`, `/v1/rerank`, `/v2/rerank`,
+    /// `/score`, `/v1/score`, `/pooling` and `/classify`: the vLLM shapes the
+    /// gateway's passthrough type forwards. IDs, scores and vectors are fixed
+    /// fixtures; rerank, score, pooling and classify carry prompt-token usage.
+    fn passthrough(&self, endpoint: Endpoint, model: &str, raw: &RawValue) -> Response<Body> {
+        let Ok(body) = serde_json::from_str::<Value>(raw.get()) else {
+            return error(StatusCode::BAD_REQUEST, "Invalid JSON request");
+        };
+        let created = 1_700_000_000_u64;
+        let usage = json!({"prompt_tokens": 8, "total_tokens": 8, "completion_tokens": 0});
+        let value = match endpoint {
+            Endpoint::Tokenize => {
+                let count = prompt_token_count(body.get("prompt"));
+                json!({
+                    "count": count,
+                    "max_model_len": 4096,
+                    "tokens": (1..=count).collect::<Vec<_>>(),
+                    "token_strs": Value::Null,
+                })
+            }
+            Endpoint::Detokenize => {
+                let count = body
+                    .get("tokens")
+                    .and_then(Value::as_array)
+                    .map_or(1, |tokens| tokens.len().max(1));
+                json!({"prompt": format!("mock detokenized {count} tokens")})
+            }
+            Endpoint::Rerank => {
+                let Some(documents) = body.get("documents").and_then(Value::as_array) else {
+                    return error(StatusCode::BAD_REQUEST, "Missing documents");
+                };
+                let results: Vec<_> = documents
+                    .iter()
+                    .enumerate()
+                    .map(|(index, document)| {
+                        json!({
+                            "index": index,
+                            "document": {"text": document_text(document)},
+                            "relevance_score": 1.0 / (index as f64 + 1.0),
+                        })
+                    })
+                    .collect();
+                json!({
+                    "id": "rerank-mock-001",
+                    "model": model,
+                    "usage": {"prompt_tokens": 8, "total_tokens": 8},
+                    "results": results,
+                })
+            }
+            Endpoint::Score => {
+                let count = score_count(&body);
+                let data: Vec<_> = (0..count)
+                    .map(|index| {
+                        json!({
+                            "index": index,
+                            "object": "score",
+                            "score": 0.9 - 0.1 * index as f64,
+                        })
+                    })
+                    .collect();
+                json!({
+                    "id": "score-mock-001",
+                    "object": "list",
+                    "created": created,
+                    "model": model,
+                    "data": data,
+                    "usage": usage,
+                })
+            }
+            Endpoint::Pooling => json!({
+                "id": "pool-mock-001",
+                "object": "list",
+                "created": created,
+                "model": model,
+                "data": [{"index": 0, "object": "pooling", "data": vec![0.0; 16]}],
+                "usage": usage,
+            }),
+            Endpoint::Classify => json!({
+                "id": "classify-mock-001",
+                "object": "list",
+                "created": created,
+                "model": model,
+                "data": [{"index": 0, "label": "positive", "probs": [0.9, 0.1], "num_classes": 2}],
+                "usage": usage,
+            }),
+            _ => unreachable!("only vLLM root endpoints are dispatched here"),
+        };
+        response(
+            StatusCode::OK,
+            "application/json",
+            Bytes::from(value.to_string()),
+        )
+    }
+
     /// `POST /v1/audio/transcriptions` and `POST /v1/audio/translations`.
     async fn transcribe(&self, request: Request<hyper::body::Incoming>) -> Response<Body> {
         let (parts, body) = request.into_parts();
@@ -1321,6 +1438,45 @@ impl App {
             tokio::time::sleep(Duration::from_millis(self.options.latency_ms)).await;
         }
     }
+}
+
+fn prompt_token_count(prompt: Option<&Value>) -> usize {
+    match prompt {
+        Some(Value::String(text)) => text.split_whitespace().count().max(1),
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|item| match item {
+                Value::String(text) => text.split_whitespace().count().max(1),
+                _ => 1,
+            })
+            .sum::<usize>()
+            .max(1),
+        _ => 1,
+    }
+}
+
+fn document_text(document: &Value) -> String {
+    match document {
+        Value::String(text) => text.clone(),
+        Value::Object(map) => map
+            .get("text")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        _ => String::new(),
+    }
+}
+
+fn score_count(body: &Value) -> usize {
+    if let Some(texts) = body.get("texts").and_then(Value::as_array) {
+        return texts.len().max(1);
+    }
+    let len = |key: &str| {
+        body.get(key)
+            .and_then(Value::as_array)
+            .map_or(1, |values| values.len().max(1))
+    };
+    len("text_1").max(len("text_2"))
 }
 
 fn response(status: StatusCode, content_type: &'static str, data: Bytes) -> Response<Body> {

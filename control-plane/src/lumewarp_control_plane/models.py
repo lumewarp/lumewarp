@@ -105,6 +105,9 @@ class ModelType(enum.StrEnum):
     EMBEDDING = "embedding"
     TRANSCRIPTION = "transcription"
     DECISION = "decision"
+    # vLLM root endpoints (/rerank, /score, /pooling, /classify, /tokenize,
+    # /detokenize) forwarded untouched except for the `model` token.
+    PASSTHROUGH = "passthrough"
 
 
 class ModelAccess(enum.StrEnum):
@@ -1455,11 +1458,11 @@ def _name_fk() -> ForeignKeyConstraint:
 class Model(TimestampMixin, Base):
     """One typed public name, deployed zero or more times (`model_deployments`).
 
-    All prices NULL = unknown, not free. Token pairs are complete except for embedding
-    (input only); transcription can add audio pricing. Calling directly is a single
-    attempt; weights live on router members. A model is one definition across zones: a
-    zone serves it only when it has a deployment there, so a model may be defined and not
-    served anywhere yet.
+    All prices NULL = unknown, not free. Token pairs are complete except for embedding and
+    passthrough (input only); transcription can add audio pricing, and passthrough can add
+    a per-request price. Calling directly is a single attempt; weights live on router
+    members. A model is one definition across zones: a zone serves it only when it has a
+    deployment there, so a model may be defined and not served anywhere yet.
     """
 
     __tablename__ = "models"
@@ -1467,10 +1470,13 @@ class Model(TimestampMixin, Base):
         _name_fk(),
         CheckConstraint("kind = 'model'", name="kind_model"),
         CheckConstraint(
-            "(model_type = 'embedding' AND (price_output_nano_usd_per_mtok IS NULL"
-            " OR price_output_nano_usd_per_mtok = 0) AND (price_output_nano_usd_per_mtok IS NULL"
-            " OR price_input_nano_usd_per_mtok IS NOT NULL)) OR (model_type <> 'embedding' AND"
-            " (price_input_nano_usd_per_mtok IS NULL) = (price_output_nano_usd_per_mtok IS NULL))",
+            "(model_type IN ('embedding', 'passthrough')"
+            " AND (price_output_nano_usd_per_mtok IS NULL OR price_output_nano_usd_per_mtok = 0)"
+            " AND (price_output_nano_usd_per_mtok IS NULL"
+            " OR price_input_nano_usd_per_mtok IS NOT NULL))"
+            " OR (model_type NOT IN ('embedding', 'passthrough')"
+            " AND (price_input_nano_usd_per_mtok IS NULL)"
+            " = (price_output_nano_usd_per_mtok IS NULL))",
             name="price_both_or_neither",
         ),
         CheckConstraint(
@@ -1485,7 +1491,16 @@ class Model(TimestampMixin, Base):
             name="audio_price_type",
         ),
         CheckConstraint(
-            "model_type <> 'transcription' OR default_body IS NULL", name="default_body_type"
+            "price_nano_usd_per_request IS NULL OR price_nano_usd_per_request >= 0",
+            name="request_price_nonneg",
+        ),
+        CheckConstraint(
+            "model_type = 'passthrough' OR price_nano_usd_per_request IS NULL",
+            name="request_price_type",
+        ),
+        CheckConstraint(
+            "model_type NOT IN ('transcription', 'passthrough') OR default_body IS NULL",
+            name="default_body_type",
         ),
         CheckConstraint(
             "model_type = 'llm' OR (max_output_tokens IS NULL AND reasoning_mode = 'passthrough'"
@@ -1513,6 +1528,7 @@ class Model(TimestampMixin, Base):
     )
     model_type: Mapped[ModelType] = mapped_column(_enum(ModelType, "model_type"), nullable=False)
     price_nano_usd_per_audio_second: Mapped[int | None] = mapped_column(BigInteger)
+    price_nano_usd_per_request: Mapped[int | None] = mapped_column(BigInteger)
     price_input_nano_usd_per_mtok: Mapped[int | None] = mapped_column(BigInteger)
     price_output_nano_usd_per_mtok: Mapped[int | None] = mapped_column(BigInteger)
     # Context window, informational (the gateway does not tokenize). NULL = unknown.

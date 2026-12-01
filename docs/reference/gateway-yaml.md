@@ -108,25 +108,31 @@ appended to the base path after trimming its trailing slash. For example,
 `https://example.com/prefix/v1/` becomes
 `https://example.com/prefix/v1/chat/completions`. The `/v1/messages` slot is
 `<base>/messages` on a `vllm` upstream and `<base>/chat/completions` on the other
-kinds. The client's query string is preserved, except on a translated
-`/v1/messages`, which does not forward it. Connections are pooled with keep-alive and
-TCP_NODELAY; HTTPS uses rustls with WebPKI roots.
+kinds. The `/vllm/*` endpoints use the server root instead: the base URL with one
+trailing `/v1` removed, then the endpoint's path. `http://vllm:8000/v1` therefore maps
+`/vllm/rerank` to `/rerank` and `/vllm/v1/score` to `/v1/score`. The client's query
+string is preserved, except on a translated `/v1/messages`, which does not forward it.
+Connections are pooled with keep-alive and TCP_NODELAY; HTTPS uses rustls with WebPKI
+roots.
 
 ## Models
 
 | Field | Default | Meaning |
 | --- | --- | --- |
-| `models[].type` | Required | `llm`, `embedding`, `transcription` or `decision`; aliases and routers inherit it, and every router member and fallback must share one type. |
+| `models[].type` | Required | `llm`, `embedding`, `transcription`, `decision` or `passthrough`; aliases and routers inherit it, and every router member and fallback must share one type. A `passthrough` model requires an upstream of kind `vllm` or `openai_compatible`; `openai` is invalid. |
 | `models[].name` | Required | Unique name across models, aliases and routers; callable directly, listed by `/v1/models`, and used in metrics. A direct call is one attempt, with no retry and no fallback. `unknown` is reserved. |
 | `models[].upstream` | Required | Name of an existing upstream. |
 | `models[].upstream_model` | Required | Model string substituted for the name the client called. |
-| `models[].price` | Absent | `{input_usd_per_mtok, output_usd_per_mtok, audio_usd_per_second}`: token rates are USD per one million tokens; audio is USD per second (transcription only), embedding output price must be zero. Prices are decimals, e.g. `"0.15"` (quoted or plain). Parsed from the YAML text, never through floating point, and converted exactly to integer nano-USD; at most 9 fractional digits, no exponent or sign. Absent means the price is unknown (usage is metered, cost reported as unknown); only an explicitly all-zero Price is free. For a non-all-zero Price, a reported unit whose corresponding rates are all zero has unknown cost (both input/output rates zero for tokens, or audio rate zero for duration). Transcription token rates of 0/0 with a nonzero audio rate do not make token usage free. |
+| `models[].price` | Absent | `{input_usd_per_mtok, output_usd_per_mtok, audio_usd_per_second, request_usd}`: token rates are USD per one million tokens; audio is USD per second (transcription only); embedding output price must be zero; passthrough accepts input only and an optional per-request `request_usd`. Prices are decimals, e.g. `"0.15"` (quoted or plain). Parsed from the YAML text, never through floating point, and converted exactly to integer nano-USD; at most 9 fractional digits, no exponent or sign. Absent means the price is unknown (usage is metered, cost reported as unknown); only an explicitly all-zero Price is free. For a non-all-zero Price, a reported unit whose corresponding rates are all zero has unknown cost (both input/output rates zero for tokens, or audio rate zero for duration). Transcription token rates of 0/0 with a nonzero audio rate do not make token usage free. |
 | `models[].max_output_tokens` | Absent | LLM-only: bounds chat `max_tokens` / `max_completion_tokens`, completions `max_tokens`, and responses `max_output_tokens`; larger values get a 400 (`max_output_tokens`) before reaching the upstream. Requires capability `model_limits`. |
 | `models[].default_body` | Empty | JSON object merged under every request body: the client's fields win, objects on both sides merge recursively. Must not set `model`, `stream`, `stream_options` or `reasoning_effort` (use `reasoning_effort.default_level`); at most 32 levels of nesting. Requires capability `default_body`. |
 | `models[].reasoning_effort` | Absent | `{mode, fragments, default_level}` for the OpenAI `reasoning_effort` field (levels `none`, `minimal`, `low`, `medium`, `high`, `xhigh`). `passthrough` forwards it unchecked, `strip` removes it, `mapped` replaces it with `fragments[level]` (e.g. `{chat_template_kwargs: {enable_thinking: false}}` for vLLM) and answers 400 for an unmapped level. `default_level` applies when the client sends none. Precedence: `default_body` < fragment < client. Requires capability `reasoning_effort`. |
-| `models[].chat_check` | Absent | Periodic model probe: `{interval_ms, timeout_ms, unhealthy_threshold, healthy_threshold}`. POSTs a chat completion for LLM, `input: ping` to `/embeddings`, one predicate question to `/decisions`, or a generated one-second silent WAV multipart upload to `/audio/transcriptions`, with the upstream's token and the model's JSON body rules; 2xx is healthy. While unhealthy only this model is skipped, failing open when no candidate is healthy. Same timing rules and threshold defaults as `health_check`. Reported in `HealthReport.models`. Requires capability `model_chat_check`. |
+| `models[].chat_check` | Absent | Periodic model probe: `{interval_ms, timeout_ms, unhealthy_threshold, healthy_threshold}`. POSTs a chat completion for LLM, `input: ping` to `/embeddings`, one predicate question to `/decisions`, a generated one-second silent WAV multipart upload to `/audio/transcriptions`, or `{"model": ..., "prompt": "ping"}` to the upstream root's `/tokenize` for passthrough, with the upstream's token and the model's JSON body rules; 2xx is healthy. While unhealthy only this model is skipped, failing open when no candidate is healthy. Same timing rules and threshold defaults as `health_check`. Reported in `HealthReport.models`. Requires capability `model_chat_check`. |
 
 A model with none of the last three settings is not parsed on the request path.
+`default_body` is not allowed on `transcription` or `passthrough` models. For a
+passthrough model, `request_usd` (USD per request) is added to the token cost and charged only for a
+completed 2xx response; `tokenize` and `detokenize` are free (cost 0, known).
 Only top-level body keys are parsed; untouched values keep their exact bytes.
 Rejections count in `lumewarp_requests_rejected_total{model,reason}`; calling a name on an endpoint of another type returns 400 and uses reason `model_type_mismatch`.
 

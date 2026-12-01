@@ -181,7 +181,9 @@ affecting inference. The response reports the current values and how many times
 
 Endpoints: `POST /v1/chat/completions`, `/v1/completions`, `/v1/embeddings`,
 `/v1/responses`, `/v1/messages`, `/v1/audio/transcriptions`, `/v1/audio/translations`,
-`/v1/decisions`, `/v1/systemone`, `GET /v1/models`, `/health`. Unknown routes/methods
+`/v1/decisions`, `/v1/systemone`, the vLLM root paths `/tokenize`, `/detokenize`,
+`/rerank`, `/v1/rerank`, `/v2/rerank`, `/score`, `/v1/score`, `/pooling`, `/classify`,
+`GET /v1/models`, `/health`. Unknown routes/methods
 return an OpenAI-shaped 404 (Anthropic-shaped under `/v1/messages`); invalid request
 JSON returns 400. Embeddings contain 16 fixed float
 components, with one entry per string or per array element. Responses use the requested
@@ -219,6 +221,22 @@ and answers `object:"decision"` with one `answers` entry per question, echoing i
 usage. Decisions are never streamed. Latency, `--stream-chunks`,
 `--chunk-interval-ms` and echo mode apply to these endpoints as they do to chat; echo
 mode reflects their original body and SSE streams prepend the echo event.
+
+### vLLM root endpoints (passthrough)
+
+`POST /tokenize`, `/detokenize`, `/rerank`, `/v1/rerank`, `/v2/rerank`, `/score`,
+`/v1/score`, `/pooling` and `/classify` answer the corresponding vLLM shapes at the
+server root (not under `/v1`), with deterministic fixtures. `model` defaults to
+`mock`; rerank, score, pooling and classify echo the requested model, carry
+`usage.prompt_tokens`, and never stream. Rerank takes `documents` (strings or
+`{"text":...}` objects) and answers one result per document; score takes `text_1` /
+`text_2` (or `texts`) and answers one score per pair. Pooling answers one 16-float
+vector and classify one `positive` label with two probabilities. `tokenize` takes
+`prompt` (a string or an array of strings) and answers `count` / `tokens` without
+`usage` or `model`; `detokenize` takes `tokens` and answers a `prompt` string.
+`--echo` reflects the original body and headers as for the other endpoints; latency and
+fault injection apply normally. Unknown paths, including `/vllm/...` admin paths such as
+`/load_lora_adapter`, are 404.
 
 ### Anthropic Messages (`/v1/messages`)
 

@@ -562,17 +562,20 @@ async def compile_zone(
                     "embedding": pb.MODEL_TYPE_EMBEDDING,
                     "transcription": pb.MODEL_TYPE_TRANSCRIPTION,
                     "decision": pb.MODEL_TYPE_DECISION,
+                    "passthrough": pb.MODEL_TYPE_PASSTHROUGH,
                 }[d.model_type],
             )
             out.guardrail_ids.extend(guardrail_resolution.name_ids(guardrail_state, d.id))
             if (
                 d.price_input_nano_usd_per_mtok is not None
                 or d.price_nano_usd_per_audio_second is not None
+                or d.price_nano_usd_per_request is not None
             ):
                 out.price.CopyFrom(
                     pb.Price(
                         input_nano_usd_per_mtok=d.price_input_nano_usd_per_mtok or 0,
                         nano_usd_per_audio_second=d.price_nano_usd_per_audio_second or 0,
+                        nano_usd_per_request=d.price_nano_usd_per_request or 0,
                         output_nano_usd_per_mtok=d.price_output_nano_usd_per_mtok or 0,
                     )
                 )
