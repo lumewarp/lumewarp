@@ -153,7 +153,7 @@ upstream `signatures`; point clients at the gateway, never at these ports direct
 | `--headers-first` | off | Send SSE headers immediately, then wait `--latency-ms` before the first event |
 | `--stream-chunks` | `20` | Number of content events (can be zero) |
 | `--chunk-interval-ms` | `10` | Async delay between content events |
-| `--stream-duration-ms` | `0` (off) | Chat/completions and `/v1/responses` SSE: emit content events until this many milliseconds elapse instead of exactly `--stream-chunks`, then send stop/usage/`[DONE]` (or the completed event). A zero chunk interval becomes 1 ms in this mode, so the loop cannot spin. First content is still immediate |
+| `--stream-duration-ms` | `0` (off) | Chat/completions, `/v1/responses` and the text block of `/v1/messages` SSE: emit content events until this many milliseconds elapse instead of exactly `--stream-chunks`, then send stop/usage/`[DONE]` (or the completed/terminal event). A zero chunk interval becomes 1 ms in this mode, so the loop cannot spin. First content is still immediate |
 | `--echo` | off | Reflect method, path, headers and original JSON body |
 | `--workers` | available parallelism | Tokio worker threads, must be positive |
 | `--fail-every` | `0` (disabled) | Fail every Nth POST inference request |
@@ -180,9 +180,10 @@ affecting inference. The response reports the current values and how many times
 `/metrics` was scraped. Neither endpoint is subject to fault injection.
 
 Endpoints: `POST /v1/chat/completions`, `/v1/completions`, `/v1/embeddings`,
-`/v1/responses`, `/v1/audio/transcriptions`, `/v1/audio/translations`, `/v1/decisions`,
-`/v1/systemone`, `GET /v1/models`, `/health`. Unknown routes/methods return an
-OpenAI-shaped 404; invalid request JSON returns 400. Embeddings contain 16 fixed float
+`/v1/responses`, `/v1/messages`, `/v1/audio/transcriptions`, `/v1/audio/translations`,
+`/v1/decisions`, `/v1/systemone`, `GET /v1/models`, `/health`. Unknown routes/methods
+return an OpenAI-shaped 404 (Anthropic-shaped under `/v1/messages`); invalid request
+JSON returns 400. Embeddings contain 16 fixed float
 components, with one entry per string or per array element. Responses use the requested
 model (default `mock`). IDs, timestamps, text and token counts are deterministic
 fixtures, not real inference or tokenization. `/health` has no simulated latency.
@@ -218,6 +219,42 @@ and answers `object:"decision"` with one `answers` entry per question, echoing i
 usage. Decisions are never streamed. Latency, `--stream-chunks`,
 `--chunk-interval-ms` and echo mode apply to these endpoints as they do to chat; echo
 mode reflects their original body and SSE streams prepend the echo event.
+
+### Anthropic Messages (`/v1/messages`)
+
+`POST /v1/messages` matches on the path only, so `?beta=true` is accepted and ignored.
+It reads `model`, `stream`, `max_tokens` and `tools`; the first tool name (top-level
+`name`, or `function.name` for chat-shaped tools) labels a `tool_use` block and
+defaults to `get_weather`. `max_tokens: 0` is 400 `invalid_request_error`. Non-stream
+requests answer an Anthropic `message` object (`type:"message"`, typed `content`
+blocks, `stop_reason` and `usage` with `input_tokens`, `cache_read_input_tokens:0`,
+`cache_creation_input_tokens:0` and `output_tokens`), with `model` equal to the
+requested model.
+
+With `stream:true` the response is `text/event-stream` with named frames in this order:
+`message_start` (usage `input_tokens`), `ping`, a content block, one
+`content_block_delta` per `--stream-chunks`, `content_block_stop`, `message_delta`
+(`stop_reason` and usage `output_tokens`) and `message_stop`. There is no `[DONE]`.
+`--chunk-interval-ms`, `--stream-duration-ms` and `--headers-first`/`--latency-ms`
+pace the text deltas like chat. Echo streaming prepends an `event: echo` frame, whose
+unknown event type clients ignore.
+
+`x-mock-scenario` selects a fixture without changing the request body:
+
+| Value | Endpoint | Fixture |
+| --- | --- | --- |
+| `tool_use` | messages | One `tool_use` block (`input:{}` start, `input_json_delta` fragments of `{"location":"Paris"}`, `stop_reason:"tool_use"`); non-stream carries the parsed `input` |
+| `thinking` | messages | A `thinking` block (`thinking_delta` then `signature_delta`) before the text block; non-stream carries both blocks |
+| `reasoning` | chat | A `reasoning_content` delta before the text deltas; non-stream adds `message.reasoning_content` |
+| `tool_calls` | chat | `tool_calls` deltas with `{"location":"Paris"}` argument fragments and `finish_reason:"tool_calls"`; non-stream adds `message.tool_calls` |
+| absent/unknown | both | The default text fixture |
+
+Chat scenarios honor `stream_options.include_usage` and end with `[DONE]`; the default
+chat responses are unchanged. Errors under `/v1/messages` use the Anthropic envelope
+`{"type":"error","error":{"type","message"}}` (invalid JSON, `max_tokens:0`,
+injected faults), `/v1/messages/count_tokens` is a 404 `not_found_error`, and other
+endpoints keep the OpenAI-shaped errors. Echo mode reflects headers and the raw body
+as for the other endpoints.
 
 By default, latency precedes both response headers and body, preserving existing
 benchmark behavior. With `--headers-first`, streaming chat/completions, responses and
@@ -370,8 +407,10 @@ cargo test
 Tests bind ephemeral loopback ports and cover response shapes, event ordering,
 usage chunks, incremental delivery, raw echo preservation, embeddings, error
 responses, the responses/transcription/decision endpoints (multipart parsing,
-both usage shapes, SSE event order) and the load client's fragmented/malformed SSE
-handling. `tests/mcp.rs`
+both usage shapes, SSE event order), `/v1/messages` (non-stream, named SSE frame
+order, tool use, thinking, query handling, Anthropic errors), the chat
+`reasoning`/`tool_calls` scenarios, the byte-identical default chat fixture and the
+load client's fragmented/malformed SSE handling. `tests/mcp.rs`
 and `tests/a2a.rs` drive the example servers over HTTP: initialize/sessions,
 pagination, SSE progress, the `ask` elicitation round trip, GET notifications,
 HMAC/bearer auth, control endpoints (including their refusal of non-loopback
