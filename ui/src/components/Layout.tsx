@@ -64,6 +64,7 @@ import {
   SidebarGroupLabel,
   SidebarHeader,
   SidebarMenu,
+  SidebarMenuBadge,
   SidebarMenuButton,
   SidebarMenuItem,
   SidebarProvider,
@@ -71,7 +72,7 @@ import {
   useSidebar,
 } from "./ui/sidebar";
 
-type NavItem = { to: string; label: string; icon: LucideIcon; access?: Access; /** Hidden in the emergency session, which owns no keys. */ noBreakGlass?: boolean };
+type NavItem = { to: string; label: string; icon: LucideIcon; access?: Access; /** Hidden in the emergency session, which owns no keys. */ noBreakGlass?: boolean; /** A short tag beside the label, outside the link. */ badge?: string };
 
 // My keys is first and for everyone. Admin pages are shown to an installation admin, or to a team admin
 // when the page is about a team they can administer.
@@ -105,8 +106,8 @@ const NAV: { group: string | null; items: NavItem[] }[] = [
   {
     group: "MCP & A2A",
     items: [
-      { to: "/mcp-servers", label: "MCP servers", icon: Cable, access: "installationAdmin" },
-      { to: "/a2a-agents", label: "A2A agents", icon: Bot, access: "installationAdmin" },
+      { to: "/mcp-servers", label: "MCP servers", icon: Cable, access: "installationAdmin", badge: "Beta" },
+      { to: "/a2a-agents", label: "A2A agents", icon: Bot, access: "installationAdmin", badge: "Beta" },
     ],
   },
   {
@@ -220,6 +221,7 @@ function NavSidebar({ installationAdmin, orgAdmin, teamAdmin, breakGlass }: { in
                               <span>{n.label}</span>
                             </Link>
                           </SidebarMenuButton>
+                          {n.badge && <SidebarMenuBadge className="bg-info-bg text-info peer-hover/menu-button:text-info peer-data-[active=true]/menu-button:text-info">{n.badge}</SidebarMenuBadge>}
                         </SidebarMenuItem>
                       );
                     })}

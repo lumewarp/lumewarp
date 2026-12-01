@@ -2,6 +2,7 @@ import { useMemo, type ReactNode } from "react";
 
 import type { McpGrant, ModelAccess } from "../api";
 import { useA2aAgents, useCan, useMcpToolCatalog } from "../hooks";
+import { BetaBadge } from "./Bits";
 import { Checkbox } from "./ui/checkbox";
 import { HelpTip } from "./ui/help-tip";
 import { Label } from "./ui/label";
@@ -20,11 +21,12 @@ export interface TargetScope {
 const byName = (a: string, b: string) => a.localeCompare(b);
 const sortedGrants = (grants: McpGrant[]) => [...grants].sort((a, b) => byName(a.server, b.server));
 
-function Legend({ title, hint }: { title: string; hint: string }) {
+function Legend({ title, hint, badge }: { title: string; hint: string; badge?: ReactNode }) {
   return (
     <legend className="mb-1 text-sm font-semibold">
       <span className="flex items-center gap-1">
         {title}
+        {badge}
         <HelpTip label={title} text={hint} />
       </span>
     </legend>
@@ -230,6 +232,7 @@ export function McpGrants({ isTeam, isOrg, access, onAccess, selected, onSelecte
     <fieldset className="flex min-w-0 flex-col gap-2" data-testid="mcp-grants">
       <Legend
         title="MCP access"
+        badge={<BetaBadge />}
         hint={
           access === "list"
             ? isOrg
@@ -313,6 +316,7 @@ export function AgentGrants({ isTeam, isOrg, access, onAccess, selected, onSelec
     <fieldset className="flex min-w-0 flex-col gap-2" data-testid="agent-grants">
       <Legend
         title="A2A access"
+        badge={<BetaBadge />}
         hint={
           access === "list"
             ? isOrg

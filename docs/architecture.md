@@ -179,6 +179,7 @@ API key 建立時綁定一個 zone，rotate 不會更換 zone；compiler 只把�
 
 ### MCP gateway
 
+- **Beta：** Admin UI（導覽、MCP 頁面與 grant 標題）與手冊都標示此代理為 Beta，行為與 API 可能改變；限流／預算、MCP OAuth 等延後項目見「Roadmap」。
 - **端點：** `POST /mcp` 是依 key 聚合的虛擬 server，工具與 prompt 名是 `<server>__<name>`，在第一個 `__` 切分；`POST /mcp/servers/<name>` 是單一上游，名字不加前綴。`DELETE` 轉給對應上游；`GET /mcp` 回 405，`GET /mcp/servers/<name>` 原樣轉發（`list_changed` 只在單一 server 端點收得到）。MCP 2025-11-25（Streamable HTTP）；上游回 2025-06-18 時原樣轉發，不做欄位轉換。
 - **認證：** 兩個端點都只接受恰好一個 `X-Lumewarp-Key`；0 個或多個回 401，`Authorization: Bearer` 與 Playground 的 `lwpg.` token 都不算。撤銷、暫停、過期的 key 拒絕；`BUDGET_EXCEEDED` 接受，因為預算屬於 LLM 路徑。
 - **出站認證：** 每個 server 一個 `UpstreamAuth`：內建 `none`（不加憑證）、`static_bearer`（token 來自 gateway 環境變數或封存的密文）、`passthrough`（把 client 的 `Authorization` 原樣送上游），或 WASM `upstream-auth` plugin。gateway 一律移除 `X-Lumewarp-Key`、`Cookie`、`Proxy-Authorization`；client 的 `Authorization` 只有 `passthrough` 保留。auth 結果依（流量、target id、params digest）快取，`passthrough` 不快取。
@@ -192,6 +193,7 @@ API key 建立時綁定一個 zone，rotate 不會更換 zone；compiler 只把�
 
 ### A2A gateway
 
+- **Beta：** Admin UI（導覽、A2A 頁面與 grant 標題）與手冊都標示此代理為 Beta，行為與 API 可能改變；限流／預算等延後項目見「Roadmap」。
 - **端點：** `POST /a2a/<agent>`（JSON-RPC，含 SSE 串流與 `SubscribeToTask`）、`GET /a2a/<agent>/.well-known/agent-card.json`、`GET /a2a`（列出這把 key 能用的 agent）。認證規則與 MCP 相同（恰好一個 `X-Lumewarp-Key`），出站認證也用同一個 `UpstreamAuth`。A2A v1.0 JSON-RPC binding；每個請求要 `A2A-Version: 1.0`，缺或不同回 `-32009`；push notification 設定一律回 `-32003`。
 - **id 擁有權：** task 與 context id 包成 `lwt.<owner>.<原 id>.<HMAC>`，owner 是 key 本身（同一個人的另一把 key 也看不到），MAC 金鑰是 `LUMEWARP_GATEWAY_ID_KEY`。`ListTasks` 只在 agent 的出站 auth 是 `passthrough` 時轉發（上游以使用者自己的 token 隔離），其他回 `-32004`。
 - **Agent Card：** gateway 用 agent 的出站 auth 定期抓 card（預設 5 分鐘，含 jitter；`card_url` 留空是 `url` 的 origin 加 `/.well-known/agent-card.json`；憑證只送往同 origin 的 card URL），經 `CatalogReport` 回報，抓失敗時沿用上次的 card。對外的 card 是 gateway 改寫的：`supportedInterfaces` 只留一個 JSON-RPC 1.0 介面，URL 是 `LUMEWARP_GATEWAY_PUBLIC_URL` 加 `/a2a/<agent>`（不看 Host header）；`securitySchemes`／`securityRequirements` 換成 apiKey `X-Lumewarp-Key`；移除 `signatures`；`capabilities.pushNotifications=false`。`GetExtendedAgentCard` 同樣改寫。`passthrough` agent 抓不到 card 時用管理員貼上的 `card_json`。

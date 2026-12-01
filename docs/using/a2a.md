@@ -1,5 +1,10 @@
 # A2A
 
+::: warning Beta
+The gateway's A2A proxy is in beta: its behaviour and API may change. A2A is not rate
+limited or billed ([Not supported](#not-supported)).
+:::
+
 The gateway proxies the A2A agents an administrator registered in the key's zone; a key
 cannot reach an agent configured only in another zone. The gateway uses A2A 1.0 over
 JSON-RPC and SSE.
