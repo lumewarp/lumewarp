@@ -6,10 +6,12 @@
 #   scripts/release.sh --check 0.2.0    exit 1 unless every version is 0.2.0 (CI)
 #
 # Versions kept in step: the gateway workspace (and its Cargo.lock entries, also in the
-# example plugins' lockfiles), the control-plane package (pyproject, __init__, uv.lock), the UI package and the
-# Helm charts (version and appVersion, the umbrella's dependency on lumewarp) and
-# the plain manifests in deploy/kubernetes, which are regenerated. Pushing `main`
-# and then the tag runs the full CI once on the release commit and the release workflow reuses it.
+# example plugins' lockfiles in the gateway/plugins submodule), the control-plane package
+# (pyproject, __init__, uv.lock), the UI package and the Helm charts (version and appVersion,
+# the umbrella's dependency on lumewarp) and the plain manifests in deploy/kubernetes, which
+# are regenerated. The submodule's lockfile commit and tag are pushed before this
+# repository's, so the parent tag points at a reachable commit. Pushing `main` and then the
+# tag runs the full CI once on the release commit and the release workflow reuses it.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -25,6 +27,16 @@ fi
 version="${1:-}"
 [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$ ]] \
   || die "usage: scripts/release.sh [--check] X.Y.Z[-pre] (got '${version}')"
+
+# gateway/plugins is the lumewarp/lumewarp-plugins submodule. Its lockfiles pin the SDK
+# crates' version, and a release commits and tags them there before this repository.
+[[ -f gateway/plugins/build.sh ]] \
+  || die "gateway/plugins is not initialised; run: git submodule update --init"
+# --check runs again after the rewrite, so only a release requires a clean submodule.
+if (( ! check )); then
+  [[ -z "$(git -C gateway/plugins status --porcelain --untracked-files=no)" ]] \
+    || die "commit or stash changes in gateway/plugins first"
+fi
 
 # path|python regex with one group around the version|description
 locations=(
@@ -90,6 +102,13 @@ fi
 [[ "$(git rev-parse --abbrev-ref HEAD)" == "main" ]] || die "release from main"
 [[ -z "$(git status --porcelain --untracked-files=no)" ]] || die "commit or stash tracked changes first"
 git rev-parse -q --verify "refs/tags/v${version}" >/dev/null && die "tag v${version} already exists"
+git -C gateway/plugins rev-parse -q --verify "refs/tags/v${version}" >/dev/null \
+  && die "tag v${version} already exists in gateway/plugins"
+
+# The release commit goes on top of the plugin repository's main, so its push fast-forwards.
+git -C gateway/plugins fetch -q origin main
+[[ "$(git -C gateway/plugins rev-parse HEAD)" == "$(git -C gateway/plugins rev-parse FETCH_HEAD)" ]] \
+  || die "gateway/plugins is not at its origin/main; bump the submodule pointer first"
 
 versions "$version" "$version" >/dev/null
 scripts/release.sh --check "$version"
@@ -110,13 +129,20 @@ scripts/release.sh --check "$version"
 git add gateway/Cargo.toml gateway/Cargo.lock control-plane/pyproject.toml \
   control-plane/src/lumewarp_control_plane/__init__.py control-plane/uv.lock \
   ui/package.json deploy/helm/lumewarp/Chart.yaml "$stack/Chart.yaml" "$stack/Chart.lock"
-# The example plugins' lockfiles pin the SDK crates' version too.
-find gateway/plugins -name Cargo.lock -print0 | xargs -0 git add
-# The images in the plain manifests carry the new version.
+# The example plugins' lockfiles pin the SDK crates' version too: commit and tag them in
+# the submodule, then stage its new pointer here. --allow-empty keeps the tag moving even
+# when no lockfile changed.
+# The images in the plain manifests carry the new version. Generated before the submodule
+# commit so a failure leaves nothing committed or tagged.
 deploy/kubernetes/generate.sh
 git add deploy/kubernetes
+git -C gateway/plugins add -A '*Cargo.lock'
+git -C gateway/plugins commit -q --allow-empty -m "Release v${version}"
+git -C gateway/plugins tag -a "v${version}" -m "Release v${version}"
+git add gateway/plugins
 # --allow-empty: the first release can already carry its version everywhere.
 git commit -q --allow-empty -m "Release v${version}"
 git tag -a "v${version}" -m "Release v${version}"
-echo "release: committed and tagged v${version}. Push both:"
+echo "release: committed and tagged v${version} here and in gateway/plugins. Push the submodule first:"
+echo "  git -C gateway/plugins push origin HEAD:main v${version}"
 echo "  git push origin main && git push origin v${version}"

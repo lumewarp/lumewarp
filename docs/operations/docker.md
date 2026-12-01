@@ -8,6 +8,7 @@ the published images. For Kubernetes use [Helm](./helm.md); for what each part n
 | File | |
 | --- | --- |
 | `compose.yaml` | The services: `postgres`, a one-shot `migrate`, `control-plane`, and `gateway`. |
+| `compose.plugins.yaml` | Opt-in override: copies the example WASM plugins from the plugins image into a volume and gives the gateway the four plugin directories. |
 | `gateway.yaml` | The gateway's local settings: its two listeners. |
 | `env.example` | Every setting the file reads; copy it to `.env`. |
 
@@ -101,6 +102,29 @@ For everyone else, set up SSO: add the `LUMEWARP_OIDC_*` settings and `LUMEWARP_
 from [Sign-in and authorization](./identity.md) to `.env`, with
 `LUMEWARP_INITIAL_ADMIN_EMAIL` naming the person who becomes `proxy_admin` at first login.
 
+## Example WASM plugins
+
+Each release after v0.5.0 publishes the five example plugins as
+`ghcr.io/lumewarp/lumewarp-plugins:<version>`; set `LUMEWARP_VERSION` in `.env` to such a release. The override file starts a one-shot `plugins`
+service that copies them into a `gateway-plugins` volume, and points the gateway at the four
+directories on it:
+
+```sh
+docker compose -f compose.yaml -f compose.plugins.yaml up -d
+```
+
+The one-shot runs as UID 65532, like the gateway, and the gateway mounts the volume
+read-only. Keep both `-f` options on every `docker compose` command
+for this deployment: `up` without the override recreates the gateway without the plugin
+mount. Re-run `up -d` after changing `LUMEWARP_VERSION`. A release that drops a plugin leaves
+its file in the volume; after `down`, `docker volume rm lumewarp_gateway-plugins` starts it
+clean without touching the database. A plugin of your own goes into the same volume, under
+`router/`, `auth/`, `a2a-middleware/` or `llm-middleware/`, copied as UID 65532:
+
+```sh
+docker run --rm -u 65532:65532 -v lumewarp_gateway-plugins:/p -v "$PWD":/s:ro busybox cp /s/my-strategy.wasm /p/router/
+```
+
 ## Operating it
 
 | Task | How |
@@ -109,7 +133,7 @@ from [Sign-in and authorization](./identity.md) to `.env`, with
 | Another zone | Set `LUMEWARP_GATEWAY_ZONE_<ID>_TOKEN` on the control plane and pass the same secret to its gateway; see [Zones](../admin/zones.md#declare-and-configure-a-zone). |
 | MCP and A2A | Set `LUMEWARP_GATEWAY_ID_KEY` (`openssl rand -base64 32`) and `LUMEWARP_GATEWAY_PUBLIC_URL` in `.env` |
 | Alerts and incidents | Uncomment `LUMEWARP_ALERTMANAGER_TOKEN` in `.env`; the control plane reads `.env` through `env_file`, so `compose.yaml` does not change ([Alerts and incidents](./alerts-and-incidents.md)). Leave an unused variable commented out: an empty token is refused at startup |
-| WASM plugins | Mount a directory into the gateway and set `LUMEWARP_ROUTER_PLUGIN_DIR`, `LUMEWARP_AUTH_PLUGIN_DIR`, `LUMEWARP_A2A_MIDDLEWARE_DIR` and `LUMEWARP_LLM_MIDDLEWARE_DIR` ([Gateway plugins](../plugins.md#loading)); plugin secrets are `LUMEWARP_PLUGIN_SECRET_*` variables |
+| WASM plugins | Use `compose.plugins.yaml` for the published examples, or mount a directory into the gateway and set `LUMEWARP_ROUTER_PLUGIN_DIR`, `LUMEWARP_AUTH_PLUGIN_DIR`, `LUMEWARP_A2A_MIDDLEWARE_DIR` and `LUMEWARP_LLM_MIDDLEWARE_DIR` ([Gateway plugins](../plugins.md#loading)); plugin secrets are `LUMEWARP_PLUGIN_SECRET_*` variables |
 | Metrics | Scrape `127.0.0.1:9464/metrics` and `127.0.0.1:9465/metrics` ([Metrics, alerts and tracing](./observability.md)) |
 | Usage spool and retention | `LUMEWARP_USAGE_SPOOL_MAX_BYTES` (default 1 GiB) caps the gateway's disk spool, which lives in the `gateway-state` volume ([Usage spool](./gateway.md#usage-spool)); `LUMEWARP_STREAM_IDLE_TIMEOUT_MS` aborts upstream streams that go silent; `LUMEWARP_USAGE_RETENTION_DAYS` (uncomment it in `.env`) bounds the per-request usage table ([Usage retention](./control-plane.md#usage-retention)) |
 | Backups | The `postgres` volume holds everything. The gateway's `gateway-state` volume is a cache of the config it rebuilds from the control plane, but it also holds usage events not yet delivered and the budget ledger: keep the volume across upgrades |

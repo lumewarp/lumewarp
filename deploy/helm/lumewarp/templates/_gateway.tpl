@@ -39,6 +39,11 @@ Usage: include "lumewarp.gateway.workload" (dict "root" $ "kind" "Deployment")
 {{- end -}}
 {{- $zone := $root.Values.global.zone -}}
 {{- $plugins := $values.plugins -}}
+{{- $pluginsImage := $plugins.image.repository -}}
+{{- if and $plugins.volume $pluginsImage -}}
+{{- fail "gateway.plugins.image and gateway.plugins.volume are mutually exclusive: the image populates an emptyDir, a volume is already populated" -}}
+{{- end -}}
+{{- $pluginsEnabled := or $plugins.volume $pluginsImage -}}
 {{- $pluginMountPath := "/etc/lumewarp/plugins" -}}
 {{- $pluginDirs := list
       (dict "var" "LUMEWARP_ROUTER_PLUGIN_DIR" "subPath" "router")
@@ -120,6 +125,28 @@ spec:
       securityContext:
         {{- toYaml $podSecurityContext | nindent 8 }}
       terminationGracePeriodSeconds: {{ $values.terminationGracePeriodSeconds }}
+      {{- if $pluginsImage }}
+      initContainers:
+        - name: plugins
+          image: {{ include "lumewarp.gateway.pluginsImage" $root | quote }}
+          imagePullPolicy: {{ $plugins.image.pullPolicy }}
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              memory: 64Mi
+          volumeMounts:
+            - name: plugins
+              mountPath: /mnt/plugins
+      {{- end }}
       containers:
         - name: gateway
           image: {{ include "lumewarp.gateway.image" $root | quote }}
@@ -176,7 +203,7 @@ spec:
                   name: {{ $values.idKey.secretName }}
                   key: {{ required "gateway.idKey.key is required when gateway.idKey.secretName is set" $values.idKey.key }}
             {{- end }}
-            {{- if $plugins.volume }}
+            {{- if $pluginsEnabled }}
             {{- range $pluginDirs }}
             - name: {{ .var }}
               value: {{ printf "%s/%s" $pluginMountPath .subPath | quote }}
@@ -257,7 +284,7 @@ spec:
               readOnly: true
             - name: state
               mountPath: /var/lib/lumewarp
-            {{- if $plugins.volume }}
+            {{- if $pluginsEnabled }}
             {{- range $pluginDirs }}
             - name: plugins
               mountPath: {{ printf "%s/%s" $pluginMountPath .subPath }}
@@ -278,9 +305,13 @@ spec:
           emptyDir: {}
           {{- end }}
         {{- end }}
-        {{- with $plugins.volume }}
+        {{- if $pluginsEnabled }}
         - name: plugins
-          {{- toYaml . | nindent 10 }}
+          {{- if $pluginsImage }}
+          emptyDir: {}
+          {{- else }}
+          {{- toYaml $plugins.volume | nindent 10 }}
+          {{- end }}
         {{- end }}
       {{- with $values.nodeSelector }}
       nodeSelector:

@@ -48,7 +48,7 @@ flowchart TB
 | 元件 | 技術 | 理由 |
 | --- | --- | --- |
 | gateway | Rust：tokio、hyper、rustls、ArcSwap | 無 GC、p99 穩定、大量串流連線記憶體低 |
-| gateway plugin | WASM（wasmtime、Component Model、WIT，Rust SDK） | 換 plugin 不需重 build image，同一個沙箱介面涵蓋四種擴充點 |
+| gateway plugin | WASM（wasmtime、Component Model、WIT，Rust SDK） | 換 plugin 不需重 build image（gateway image 不含 plugin；範例另以 `ghcr.io/lumewarp/lumewarp-plugins` 發佈，Helm 可用 `gateway.plugins.image` 以 initContainer 複製進 plugin 目錄），同一個沙箱介面涵蓋四種擴充點 |
 | control plane | Python：FastAPI、SQLAlchemy + Alembic、Authlib、grpcio | plugin 門檻最低，OIDC 生態成熟 |
 | Admin UI | React + Vite 靜態 SPA、TanStack Query / Router、Tailwind v4、shadcn/ui（Radix primitives） | 編譯成靜態檔由 FastAPI 提供，部署不需 Node.js；型別由 OpenAPI 產生。可換 Preact 更輕 |
 | 合約 | protobuf（設定快照 schema） | 兩種語言各自產生型別，schema 是唯一定義 |

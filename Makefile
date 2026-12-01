@@ -135,6 +135,7 @@ ifneq ($(DEV_DATABASE),)
 endif
 
 dev-build:
+	@test -f gateway/plugins/build.sh || { echo "gateway/plugins is not initialised: run 'git submodule update --init'" >&2; exit 1; }
 	@$(log) "building the mock upstream, example MCP/A2A servers, gateway and WASM plugins"
 	@cargo build --release -q --bins --manifest-path bench/mock-upstream/Cargo.toml
 	@cargo build --release -q --manifest-path gateway/Cargo.toml

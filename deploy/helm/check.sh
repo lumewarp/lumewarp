@@ -91,6 +91,7 @@ refute "defaults: no HorizontalPodAutoscaler" '^kind: HorizontalPodAutoscaler' "
 refute "defaults: no PodDisruptionBudget" '^kind: PodDisruptionBudget' "$whole"
 refute "defaults: no Valkey" 'valkey/valkey' "$whole"
 refute "defaults: no shared-limit settings" 'LUMEWARP_SHARED_LIMITS_' "$whole"
+refute "defaults: no plugins init container" 'initContainers:' "$workload"
 
 # --- replicas ----------------------------------------------------------------------------
 render replicas --set gateway.replicaCount=3
@@ -312,6 +313,49 @@ expect "global: imageTag on the control plane" 'lumewarp-control-plane:9.9.9' "$
 expect "plugins: fixed directories" 'value: "/etc/lumewarp/plugins/a2a-middleware"' "$(doc gateway-deployment.yaml)"
 expect "plugins: llm middleware directory" 'value: "/etc/lumewarp/plugins/llm-middleware"' "$(doc gateway-deployment.yaml)"
 
+# --- plugins image: initContainer copies into an emptyDir ----------------------------------
+render plugins-image --set gateway.plugins.image.repository=registry.example/lumewarp-plugins
+workload="$(doc gateway-deployment.yaml)"
+init="$(printf '%s\n' "$workload" | sed -n '/^      initContainers:$/,/^      containers:$/p')"
+volume_lines="$(printf '%s\n' "$workload" | awk '/^        - name: plugins$/{getline; print}')"
+expect "plugins image: initContainers" '^      initContainers:$' "$workload"
+expect "plugins image: named plugins" '^        - name: plugins$' "$init"
+expect "plugins image: tag defaults to the chart appVersion" 'image: "registry.example/lumewarp-plugins:0.5.0"' "$init"
+expect "plugins image: pull policy" 'imagePullPolicy: IfNotPresent' "$init"
+expect "plugins image: non-root" '^            runAsNonRoot: true$' "$init"
+refute "plugins image: user from the pod securityContext" 'runAsUser' "$init"
+expect "plugins image: no privilege escalation" 'allowPrivilegeEscalation: false' "$init"
+expect "plugins image: read-only root filesystem" 'readOnlyRootFilesystem: true' "$init"
+expect "plugins image: drops all capabilities" '^                - ALL$' "$init"
+expect "plugins image: writes the plugins volume" 'mountPath: /mnt/plugins' "$init"
+refute "plugins image: no command override" '^          command:' "$init"
+expect "plugins image: emptyDir volume" '^          emptyDir: \{\}$' "$volume_lines"
+expect "plugins image: router directory" 'value: "/etc/lumewarp/plugins/router"' "$workload"
+expect "plugins image: auth directory" 'value: "/etc/lumewarp/plugins/auth"' "$workload"
+expect "plugins image: a2a directory" 'value: "/etc/lumewarp/plugins/a2a-middleware"' "$workload"
+expect "plugins image: llm directory" 'value: "/etc/lumewarp/plugins/llm-middleware"' "$workload"
+expect "plugins image: router mount" 'mountPath: /etc/lumewarp/plugins/router' "$workload"
+expect "plugins image: auth mount" 'mountPath: /etc/lumewarp/plugins/auth' "$workload"
+expect "plugins image: a2a mount" 'mountPath: /etc/lumewarp/plugins/a2a-middleware' "$workload"
+expect "plugins image: llm mount" 'mountPath: /etc/lumewarp/plugins/llm-middleware' "$workload"
+
+render plugins-image-tag --set gateway.plugins.image.repository=registry.example/lumewarp-plugins \
+  --set gateway.plugins.image.tag=9.9.9
+expect "plugins image: tag override" 'image: "registry.example/lumewarp-plugins:9.9.9"' \
+  "$(doc gateway-deployment.yaml)"
+render plugins-image-global-tag --set global.imageTag=8.8.8 \
+  --set gateway.plugins.image.repository=registry.example/lumewarp-plugins
+expect "plugins image: global imageTag" 'image: "registry.example/lumewarp-plugins:8.8.8"' \
+  "$(doc gateway-deployment.yaml)"
+
+render plugins-image-stateful --set gateway.persistence.enabled=true \
+  --set gateway.plugins.image.repository=registry.example/lumewarp-plugins
+workload="$(doc gateway-statefulset.yaml)"
+volume_lines="$(printf '%s\n' "$workload" | awk '/^        - name: plugins$/{getline; print}')"
+expect "plugins image: StatefulSet initContainers" '^      initContainers:$' "$workload"
+expect "plugins image: StatefulSet emptyDir volume" '^          emptyDir: \{\}$' "$volume_lines"
+expect "plugins image: StatefulSet mounts a kind" 'mountPath: /etc/lumewarp/plugins/router' "$workload"
+
 # --- one Secret with a token per zone -----------------------------------------------------
 render two-zones --set 'global.gatewayTokens.zones={prod}'
 tokens="$(doc gateway-tokens-secret.yaml)"
@@ -336,6 +380,9 @@ reject oidc-without-secret-key 'controlPlane.oidc.secretKey.secretName is requir
   --set controlPlane.oidc.issuer=https://idp.example.com
 reject controlplane-url-required 'gateway.controlPlaneUrl is required' --set controlPlane.enabled=false
 reject openfga-url-required 'openfga.url is required' --set controlPlane.authz.backend=openfga
+reject plugins-image-and-volume 'gateway.plugins.image and gateway.plugins.volume are mutually exclusive' \
+  --set gateway.plugins.image.repository=registry.example/lumewarp-plugins \
+  --set gateway.plugins.volume.persistentVolumeClaim.claimName=plug
 
 if [ "$failures" -ne 0 ]; then
   echo "$failures check(s) failed"

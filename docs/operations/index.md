@@ -23,6 +23,8 @@ Each release publishes:
 - `ghcr.io/lumewarp/lumewarp-gateway:<version>` and
   `ghcr.io/lumewarp/lumewarp-control-plane:<version>` (stable releases also `X.Y` and
   `latest`);
+- `ghcr.io/lumewarp/lumewarp-plugins:<version>`: the five example WASM plugins under
+  `/plugins/<kind>/`, for Helm's `gateway.plugins.image` init container;
 - the Helm chart at `oci://ghcr.io/lumewarp/charts/lumewarp` (`lumewarp-stack` is not
   published: install it from a checkout of the release tag);
 - on the GitHub release: `lumewarp-<version>.yaml`, the plain Kubernetes manifests;
@@ -33,6 +35,7 @@ Each release publishes:
 | --- | --- | --- | --- |
 | `lumewarp-gateway` | `lumewarp` (distroless). Arguments are the gateway's [flags](./gateway.md#flags). | 65532 | `/var/lib/lumewarp`, for the cached snapshot |
 | `lumewarp-control-plane` | `python -m lumewarp_control_plane serve` (Python 3.12, with the Admin UI built in). The command is a [CLI command](./control-plane.md#cli): `migrate`, `hash-password`, ... | 10001 | none |
+| `lumewarp-plugins` | `cp -R /plugins/. /mnt/plugins/` (busybox), for Helm's `gateway.plugins.image`: the five example plugins under `/plugins/<kind>/` | 65532 | none |
 
 v0.3.0 rebuilt the database baseline for zones: a v0.2.x database is not upgraded, so
 v0.3.0 starts on a new database ([Upgrades](./upgrades.md)).
@@ -40,10 +43,13 @@ v0.3.0 starts on a new database ([Upgrades](./upgrades.md)).
 ### Building images
 
 Both Dockerfiles use the repository root as build context, so the gateway can read `proto/`
-and the control-plane image can build `ui/`:
+and the control-plane image can build `ui/`. The gateway Dockerfile's `plugins` target builds
+the example WASM plugins from the `gateway/plugins` submodule (clone it with
+`--recurse-submodules`):
 
 ```sh
 docker build -f gateway/Dockerfile -t registry.example/lumewarp-gateway:dev .
+docker build -f gateway/Dockerfile --target plugins -t registry.example/lumewarp-plugins:dev .
 docker build -f control-plane/Dockerfile -t registry.example/lumewarp-control-plane:dev .
 ```
 

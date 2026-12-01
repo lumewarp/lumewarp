@@ -34,6 +34,7 @@ control plane validates on write and the Admin UI renders as a form.
 ## Writing one
 
 - Start from the examples in
-  [`gateway/plugins/`](https://github.com/lumewarp/lumewarp/tree/main/gateway/plugins).
+  [`gateway/plugins/`](https://github.com/lumewarp/lumewarp-plugins), the `lumewarp-plugins`
+  submodule.
 - Copy a template from the [plugin development skill](./skill.md). Each one builds and
   passes its tests in a repository of your own, against a Lumewarp release tag.

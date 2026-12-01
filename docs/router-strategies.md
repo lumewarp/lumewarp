@@ -167,7 +167,7 @@ The control plane applies the same credential rule to such a field, whatever els
 
 ## Writing a strategy
 
-1. Start from `gateway/plugins/router/priority-failover`: copy its `Cargo.toml`, `src/` and `testdata/` (not `target/`) to `gateway/plugins/router/<name>/`. The example is its own Cargo workspace (`[workspace]` in `Cargo.toml`), so it is not a member of `gateway/Cargo.toml` and needs no edit there.
+1. Start from `gateway/plugins/router/priority-failover` (the `gateway/plugins` submodule from `lumewarp/lumewarp-plugins`; run `git submodule update --init` in a fresh clone): copy its `Cargo.toml`, `src/` and `testdata/` (not `target/`) to `gateway/plugins/router/<name>/`. The example is its own Cargo workspace (`[workspace]` in `Cargo.toml`), so it is not a member of `gateway/Cargo.toml` and needs no edit there.
 
    ```toml
    [package]
@@ -220,7 +220,7 @@ The control plane applies the same credential rule to such a field, whatever els
 
 5. Deploy the component to every gateway before a router names it. A gateway without it NACKs every version that references it and skips those versions; the control plane refuses a write that names it unless the write is forced.
 
-6. `bash gateway/plugins/build.sh` builds the committed examples (`priority-failover`, `cheapest-first`) into `gateway/target/plugins/router/`; `LUMEWARP_ROUTER_PLUGIN_DIR=gateway/target/plugins/router` is enough for a local gateway.
+6. `bash gateway/plugins/build.sh` builds the committed examples (`priority-failover`, `cheapest-first`) into `gateway/target/plugins/router/` (in a fresh clone, run `git submodule update --init` first); `LUMEWARP_ROUTER_PLUGIN_DIR=gateway/target/plugins/router` is enough for a local gateway.
 
 In standalone mode, use it from the YAML:
 

@@ -54,7 +54,8 @@ Say no, and explain why, when the request needs any of these; no plugin kind can
 ## 2. Start from the template
 
 Work in the user's repository, not inside Lumewarp's, unless they are contributing an
-example to `gateway/plugins/`.
+example to `gateway/plugins/` (the `lumewarp/lumewarp-plugins` submodule: open the PR
+there and bump the pointer in Lumewarp).
 
 1. Ask which Lumewarp release they deploy (the gateway and control plane image tag, such as
    `0.1.0`), unless it is already known. The templates pin `v0.1.0`; change the `tag` in
