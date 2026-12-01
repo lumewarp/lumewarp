@@ -34,6 +34,7 @@ endpoints! {
     ("/v1/completions", "completions", Llm, "/completions", Json, "Text completion"),
     ("/v1/embeddings", "embeddings", Embedding, "/embeddings", Json, "Embeddings"),
     ("/v1/responses", "responses", Llm, "/responses", Json, "Response (OpenAI Responses API)"),
+    ("/v1/messages", "messages", Llm, "/messages", Json, "Anthropic Messages"),
     ("/v1/audio/transcriptions", "audio_transcriptions", Transcription, "/audio/transcriptions", Multipart, "Transcribe audio"),
     ("/v1/audio/translations", "audio_translations", Transcription, "/audio/translations", Multipart, "Translate audio to English text"),
     ("/v1/decisions", "decisions", Decision, "/decisions", Json, "Decision"),
@@ -52,6 +53,13 @@ pub const API_ENDPOINTS: [&str; ENDPOINTS.len() + 4] = {
     labels[ENDPOINTS.len() + 3] = "other";
     labels
 };
+/// Whether `index` is the Anthropic Messages endpoint. A cheap label check
+/// for the hot path: no allocation and no body parsing.
+pub fn is_messages(index: usize) -> bool {
+    ENDPOINTS
+        .get(index)
+        .is_some_and(|endpoint| endpoint.label == "messages")
+}
 pub fn endpoint_index(path: &str) -> usize {
     ENDPOINTS
         .iter()

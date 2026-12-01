@@ -15,7 +15,7 @@ Lumewarp 是比 LiteLLM 更快、更好管理的 LLM gateway，拆成兩個獨�
 
 1. 熱路徑不碰 DB、不跑 Python；計數與用量非同步送出。
 2. 客製化分成兩層：control plane 的認證與授權用 Python plugin（`lumewarp.auth`、`lumewarp.authz`），產生的宣告式設定編譯進快照；gateway 端的 plugin（router 策略、上游認證、A2A middleware）是 WASM 元件，開機時從目錄載入，內建策略與內建認證仍是 native。
-3. 只做 OpenAI 相容 API，上游只有 vLLM 與 OpenAI（及 OpenAI 相容端點），不做其他 provider 轉換；MCP 與 A2A 只做代理轉發。
+3. 上游只接 OpenAI 相容 API：vLLM 與 OpenAI（及 OpenAI 相容端點），不新增其他 provider 的 upstream。client 端另外提供 Anthropic Messages（`/v1/messages`）：vLLM upstream 直通原生端點，其餘 kind 在 gateway 內翻譯成 chat completions，不做其他轉換。MCP 與 A2A 只做代理轉發。
 4. 設定是不可變的版本快照，gateway 以 ACK／NACK 確認套用；installation-wide rollback 還原 catalog state 並重編每個 zone。
 5. LLM、MCP、A2A 三種流量共用同一套 API key 認證與用量、metrics、trace；預算只套用 LLM，MCP `tools/call` 使用 key 的 RPM，A2A 不限流。
 
@@ -233,7 +233,7 @@ API key 建立時綁定一個 zone，rotate 不會更換 zone；compiler 只把�
 
 | 型別 | POST 端點 | 請求 body |
 | --- | --- | --- |
-| `llm` | `/v1/chat/completions`、`/v1/completions`、`/v1/responses` | JSON |
+| `llm` | `/v1/chat/completions`、`/v1/completions`、`/v1/responses`、`/v1/messages` | JSON |
 | `embedding` | `/v1/embeddings` | JSON |
 | `transcription` | `/v1/audio/transcriptions`、`/v1/audio/translations` | multipart/form-data |
 | `decision` | `/v1/decisions`、`/v1/systemone` | JSON，非串流 |
@@ -241,6 +241,7 @@ API key 建立時綁定一個 zone，rotate 不會更換 zone；compiler 只把�
 - Alias 繼承 target 的型別；router 的所有有效 members、split members 與 fallbacks 必須同型，API 拒絕混型設定（422），gateway 也驗證並 NACK。授權依呼叫的名字檢查後，型別不符的端點呼叫回 400 `model_type_mismatch`，計入既有 rejected metric，並產生帶 requested／endpoint 的 REJECTED usage event。
 - `GET /v1/models` 的每個 model、alias、router 項目帶 `type`；清單與型別從 snapshot 建立，不在請求路徑查控制平面。
 - `/v1/responses` 只接受 POST；`previous_response_id`、response ids 與未知欄位原樣透傳，`GET/DELETE /v1/responses/{id}` 是 404，沒有 id sealing。vLLM 額外參數（guided decoding、`extra_body`）也直接透傳。
+- `/v1/messages` 接受 Anthropic Messages：vLLM upstream 直通 `<base>/messages`（轉發 query 與 `anthropic-version`／`anthropic-beta`，只換 `model`），其餘 kind 在每次嘗試翻譯成 `<base>/chat/completions`，再把回應（含 SSE）轉回 Anthropic。gateway 產生的錯誤是 Anthropic 格式並帶 `error.lumewarp_code`；vLLM 的錯誤原樣轉發，OpenAI 的錯誤以相同 status 包成 Anthropic 格式。`count_tokens` 回 404。guardrail 在 routing 前看原始 Anthropic body（`endpoint=messages`）。
 - Transcription 從已緩衝、上限 32 MiB 的 multipart body 找出 `model` 與 `stream` text parts；替換上游 model 時以 reference-counted slices 保留檔案 bytes，重試重用同一份 upload。採嚴格解析：缺少 boundary／model、重複 boundary／Content-Type、preamble、非空 epilogue、`name*`、空 headers、跨越下一 delimiter 的 headers、多個 Content-Disposition，或不分大小寫的重複 model／stream 均回固定訊息的 400 `invalid_request`；model／stream 不得為 file parts，參數以 quote-aware tokenizer 解析但拒絕反斜線跳脫，delimiter 接受 RFC 2046 transport padding。每次請求最多 256 parts、256 個無效 delimiter 候選，超過也回 400；搜尋共用同一個 Finder 以限制同步 CPU 工作。轉發 Content-Type 改寫為只含實際解析 boundary 的 `multipart/form-data; boundary="..."`，不沿用原始參數。
 - 自動探索：定期讀 `/v1/models`，註冊模型與 LoRA adapter（延後）。
 - 負載感知路由：讀 vLLM `/metrics` 的等待中請求數與 KV cache 使用率。
@@ -291,6 +292,8 @@ gateway 原生輸出 Prometheus `/metrics` 與（選用）OTLP traces；control 
 | `lumewarp_plugin_duration_seconds` | kind, plugin | 同一批呼叫的延遲直方圖 |
 | `lumewarp_guardrail_decisions_total` | guardrail, action（allow／denied／rewritten／monitor_denied／error_open／error_closed） | 每次 `llm-middleware` 呼叫的決策；monitor 模式後被忽略的也算 |
 | `lumewarp_guardrail_duration_seconds` | guardrail | 單次 guardrail 呼叫的延遲（含失敗） |
+| `lumewarp_messages_requests_total` | mode（passthrough／translate） | `/v1/messages` 每次到達 dispatch 的上游嘗試；翻譯在 dispatch 前失敗的不計 |
+| `lumewarp_messages_dropped_fields_total` | field（固定清單與 other） | 翻譯成 chat completions 時丟棄的 Anthropic 頂層欄位；block 與 tool 內的欄位不計 |
 | `lumewarp_upstream_auth_total` | upstream, result（ok／cached／plugin／timeout／trap／header／configure） | LLM upstream 出站認證；`cached` 未進 sandbox |
 | `lumewarp_shared_limits_sync_duration_seconds`、`lumewarp_shared_limits_sync_errors_total` | result；reason（connect／timeout／script） | 共享限流的 Redis 同步（只在設定 Redis 時存在） |
 | `lumewarp_shared_limits_fallback`、`lumewarp_shared_limits_last_sync_age_seconds`、`lumewarp_shared_limits_scopes`、`lumewarp_shared_limits_budget_scopes` | — | 是否退回本機計數、距上次成功同步的秒數、上次同步的 scope 數、上次預算同步的 budget scope 數 |
@@ -318,7 +321,7 @@ gateway 原生輸出 Prometheus `/metrics` 與（選用）OTLP traces；control 
 
 上表之外，gateway 另有 `lumewarp_request_body_read_seconds`、`lumewarp_upstream_errors_total`、`lumewarp_in_flight_requests` 與 `lumewarp_config_info`，都由獨立 admin listener 的 `/metrics` 輸出；`lumewarp_config_version` 在 YAML 模式為 0。OTLP traces 為選用，沒有 OTLP metrics。非串流與串流的 overhead 均為「body 讀完 → upstream request 送出」加「upstream headers 收到 → handler 返回」；串流再加第一個 frame 已 ready 到轉交的本地處理時間，不含等待 upstream headers、prefill、後續 body 生成或 client socket flush／ACK。未路由的請求以 body 讀完到 handler 返回近似，未讀 body 則從 request start 計；取消中的 upload 只進 body-read duration，不算 overhead。此為內部處理時間近似，不同於 bench 的 gateway／direct 端到端延遲差值。完整操作、TTFT／body-read 與標籤定義見 [Gateway](./operations/gateway.md)。
 
-`endpoint` metric label 的有界值為 `chat_completions`、`completions`、`responses`、`embeddings`、`audio_transcriptions`、`audio_translations`、`decisions`、`systemone`，以及本地的 `models`、`healthz`、`metrics`、`other`；proxy dispatch、預先建立的上游 URI、usage 與 metrics 共用同一份 endpoint table。每個 model 只預建自身型別端點的 metric handles，不為其他型別擴增 series。
+`endpoint` metric label 的有界值為 `chat_completions`、`completions`、`responses`、`messages`、`embeddings`、`audio_transcriptions`、`audio_translations`、`decisions`、`systemone`，以及本地的 `models`、`healthz`、`metrics`、`other`；proxy dispatch、預先建立的上游 URI、usage 與 metrics 共用同一份 endpoint table。每個 model 只預建自身型別端點的 metric handles，不為其他型別擴增 series。
 
 LLM upstream auth 另輸出 `upstream_auth` span（upstream、plugin、method、result、cached）；`lumewarp_upstream_auth_total` 的 `cached` 代表 cache hit，`ok` 代表 WASM 回答。API key 級細節不進 metrics（避免標籤爆炸）。Alert：Helm chart 可選 ServiceMonitor（gateway admin port 與 control plane metrics port）；Prometheus 告警規則（`deploy/prometheus/rules.yaml`，27 條 alert、4 條 recording rule，附 promtool 測試）與五張 Grafana dashboard（`deploy/grafana/dashboards/`，Helm 可選安裝）；每個請求一條 OTel trace，接續 W3C `traceparent`。log 預設不記 prompt/response。錯誤的 `type` 欄位：401 `authentication_error`、403 `permission_error`、429 依碼分 `insufficient_quota`／`rate_limit_error`、502／504 `upstream_error`，408 與其他 5xx 為 `api_error`，其餘 4xx 為 `invalid_request_error`。
 

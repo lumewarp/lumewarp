@@ -167,6 +167,54 @@ pub fn json(status: StatusCode, code: &'static str, message: &str) -> Response<P
     json_from(None, status, code, message)
 }
 
+/// [`json`] for one proxied endpoint: the Anthropic Messages endpoint answers
+/// with Anthropic's error envelope, every other endpoint with the OpenAI one.
+/// One choke point keeps the status, `ErrorInfo` and headers identical.
+pub fn json_for(
+    endpoint: usize,
+    status: StatusCode,
+    code: &'static str,
+    message: &str,
+) -> Response<ProxyBody> {
+    if crate::endpoint::is_messages(endpoint) {
+        anthropic_json(status, code, message)
+    } else {
+        json(status, code, message)
+    }
+}
+
+fn anthropic_json(status: StatusCode, code: &'static str, message: &str) -> Response<ProxyBody> {
+    check_code(status, code);
+    let body = crate::anthropic::error::render(status, message, code);
+    let mut response = Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(full_body(body))
+        .expect("static response parts are valid");
+    response.extensions_mut().insert(ErrorInfo {
+        code,
+        source: source_of_code(code),
+    });
+    response
+}
+
+fn check_code(status: StatusCode, code: &str) {
+    debug_assert!(
+        CODES
+            .iter()
+            .any(|known| known.code == code
+                && (known.status == 0 || known.status == status.as_u16())),
+        "{status} {code} is missing from error::CODES"
+    );
+}
+
+fn source_of_code(code: &str) -> Source {
+    CODES
+        .iter()
+        .find(|known| known.code == code)
+        .map_or(Source::Gateway, |known| known.source)
+}
+
 /// Like [`json`], but names who is to blame when the code's table entry cannot say (`mcp_error`
 /// has one code for every status). The client-visible body is the same.
 pub fn json_from(
@@ -175,13 +223,7 @@ pub fn json_from(
     code: &'static str,
     message: &str,
 ) -> Response<ProxyBody> {
-    debug_assert!(
-        CODES
-            .iter()
-            .any(|known| known.code == code
-                && (known.status == 0 || known.status == status.as_u16())),
-        "{status} {code} is missing from error::CODES"
-    );
+    check_code(status, code);
     let kind = match (status, code) {
         (StatusCode::UNAUTHORIZED, _) => "authentication_error",
         (StatusCode::FORBIDDEN, _) => "permission_error",
@@ -202,12 +244,7 @@ pub fn json_from(
         .expect("static response parts are valid");
     response.extensions_mut().insert(ErrorInfo {
         code,
-        source: source.unwrap_or_else(|| {
-            CODES
-                .iter()
-                .find(|known| known.code == code)
-                .map_or(Source::Gateway, |known| known.source)
-        }),
+        source: source.unwrap_or_else(|| source_of_code(code)),
     });
     response
 }
@@ -240,8 +277,10 @@ pub fn upstream_code(status: u16) -> &'static str {
         .unwrap_or("upstream_other")
 }
 
-pub fn rate_limited(retry_after_secs: u64) -> Response<ProxyBody> {
-    let mut response = json(
+/// A 429 for one proxied endpoint; Anthropic-shaped for `/v1/messages`.
+pub fn rate_limited_for(endpoint: usize, retry_after_secs: u64) -> Response<ProxyBody> {
+    let mut response = json_for(
+        endpoint,
         StatusCode::TOO_MANY_REQUESTS,
         "rate_limit_exceeded",
         "Rate limit exceeded",

@@ -2,10 +2,11 @@
 use super::*;
 use lumewarp_proto::config::v1::ModelType;
 
-const ENDPOINTS: [(&str, &str, ModelType); 8] = [
+const ENDPOINTS: [(&str, &str, ModelType); 9] = [
     ("/v1/chat/completions", "chat_completions", ModelType::Llm),
     ("/v1/completions", "completions", ModelType::Llm),
     ("/v1/responses", "responses", ModelType::Llm),
+    ("/v1/messages", "messages", ModelType::Llm),
     ("/v1/embeddings", "embeddings", ModelType::Embedding),
     (
         "/v1/audio/transcriptions",
@@ -83,6 +84,15 @@ async fn post(gateway: &Gateway, path: &str, name: &str, stream: bool) -> Respon
             .body(Full::new(Bytes::from(body)))
             .unwrap();
         bounded(gateway.http.request(request)).await.unwrap()
+    } else if path == "/v1/messages" {
+        // A valid Anthropic Messages body (the endpoint requires max_tokens).
+        gateway
+            .post(
+                path,
+                KEY,
+                &format!(r#"{{"model":"{name}","stream":{stream},"max_tokens":16,"messages":[]}}"#),
+            )
+            .await
     } else {
         gateway.post(path, KEY, &format!(r#"{{"model":"{name}","stream":{stream},"previous_response_id":"keep","input":"ping"}}"#)).await
     }
@@ -103,7 +113,12 @@ async fn type_mismatch_for_every_endpoint_and_callable_kind_is_reported() {
             let response = post(&gateway, path, &name, false).await;
             assert_eq!(response.status(), 400, "{path} {name}");
             let body = json(&bytes(response).await);
-            assert_eq!(body["error"]["code"], "model_type_mismatch");
+            let code = if path == "/v1/messages" {
+                &body["error"]["lumewarp_code"]
+            } else {
+                &body["error"]["code"]
+            };
+            assert_eq!(code, "model_type_mismatch", "{path} {name}");
             assert_eq!(
                 body["error"]["message"],
                 format!("Model \"{name}\" does not serve {path}")
@@ -124,7 +139,7 @@ async fn type_mismatch_for_every_endpoint_and_callable_kind_is_reported() {
             "lumewarp_requests_rejected_total",
             &[("reason", "model_type_mismatch")]
         ),
-        24.0
+        (ENDPOINTS.len() * 3) as f64
     );
     let denied = gateway
         .post("/v1/embeddings", LIMITED_KEY, r#"{"model":"llm"}"#)
@@ -212,8 +227,12 @@ async fn new_endpoints_capture_usage_and_rewrite_model() {
         if kind == ModelType::Transcription {
             assert!(String::from_utf8_lossy(&received.body).contains("\r\nactual\r\n"));
             assert!(String::from_utf8_lossy(&received.body).contains("\r\nfile\r\n"));
-        } else {
+        } else if path != "/v1/messages" {
             assert_eq!(json(&received.body)["previous_response_id"], "keep");
+        }
+        if path == "/v1/messages" {
+            assert_eq!(json(&received.body)["max_tokens"], 16);
+            assert!(json(&received.body)["messages"].is_array());
         }
         let event = cp.event().await;
         assert_eq!(event.endpoint, endpoint);

@@ -335,7 +335,8 @@ async fn dispatch(
             // Checked before authentication: without a snapshot there are no keys,
             // and serving anything would mean an open routing table. For the same
             // reason there is no usage event: the key is unidentified.
-            None => error::json(
+            None => error::json_for(
+                endpoint,
                 StatusCode::SERVICE_UNAVAILABLE,
                 "not_ready",
                 "Gateway has no config snapshot yet",
@@ -486,7 +487,19 @@ async fn serve_api(
     body_read_timeout: Duration,
 ) -> Response<ProxyBody> {
     let path = req.uri().path();
-    let caller = match auth::authenticate(routing_table, req.headers()) {
+    // Claude Code asks for a token count before some calls. The gateway cannot
+    // count tokens for an OpenAI-compatible upstream, and Claude Code estimates
+    // on its own when this is missing; it must never reach an upstream.
+    if path == "/v1/messages/count_tokens" {
+        return error::json_for(
+            crate::endpoint::endpoint_index("/v1/messages"),
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "Token counting is not supported",
+        );
+    }
+    let messages = crate::endpoint::is_messages(endpoint);
+    let caller = match auth::authenticate_endpoint(routing_table, req.headers(), messages) {
         Ok(caller) => caller,
         Err(rejection) => {
             if let Some(key) = &rejection.key {
@@ -500,7 +513,8 @@ async fn serve_api(
                     rejection.error.code(),
                 ));
             }
-            return rejection.into();
+            let err = rejection.error;
+            return error::json_for(endpoint, err.status(), err.code(), err.message());
         }
     };
     if let auth::Caller::Key(key) = &caller {
@@ -529,7 +543,7 @@ async fn serve_api(
             )
             .await
         }
-        _ => error::json(StatusCode::NOT_FOUND, "not_found", "Not found"),
+        _ => error::json_for(endpoint, StatusCode::NOT_FOUND, "not_found", "Not found"),
     }
 }
 

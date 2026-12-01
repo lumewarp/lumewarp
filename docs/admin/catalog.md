@@ -186,6 +186,7 @@ token pair is never allowed. Audio pricing is transcription-only; reasoning and
 `max_output_tokens` are LLM-only, and transcription cannot set `default_body`.
 
 Usage stores `audio_ms` and supports `endpoint` and historical, endpoint-derived
-`model_type` dimensions and filters; MCP/A2A have no model type. `/users/me` retains
+`model_type` dimensions and filters (`messages` is the `/v1/messages` endpoint, type
+`llm`); MCP/A2A have no model type. `/users/me` retains
 `models: string[]` and adds `typed_models: [{name, model_type}]` in each team.
 Playground lists and proxies only LLM names, including LLM aliases and routers.

@@ -2,7 +2,8 @@
 
 ## Gateway
 
-An error the gateway produces has an OpenAI-shaped body; `code` is stable:
+On every endpoint except `/v1/messages`, an error the gateway produces has an OpenAI-shaped
+body; `code` is stable:
 
 ```json
 {"error": {"message": "Model not found", "type": "invalid_request_error", "param": null, "code": "model_not_found"}}
@@ -13,6 +14,13 @@ and `rate_limit_error` for the two 429 codes, `upstream_error` for 502 and 504, 
 for 408 and every other 5xx (500, 503 and so on: a fault or a state of the gateway, not of
 the request), and `invalid_request_error` otherwise. Before this mapping a 408, 500 or 503 was
 reported as `invalid_request_error`.
+
+On `/v1/messages` the envelope is Anthropic-shaped instead:
+`{"type":"error","error":{"type":"…","message":"…","lumewarp_code":"…"}}`. The status
+and the code are the same as for the OpenAI shape, with the code in `error.lumewarp_code`;
+`error.type` follows Anthropic's table (`invalid_request_error`, `authentication_error`,
+`permission_error`, `not_found_error`, `timeout_error`, `request_too_large`,
+`rate_limit_error`, `overloaded_error`, `api_error`).
 
 Each code also has a **source**, recorded as `error_source` on
 [`lumewarp_requests_total`](./metrics.md#gateway) and with the code in the request log:

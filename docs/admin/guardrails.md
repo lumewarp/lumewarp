@@ -5,8 +5,13 @@ replaces its body or refuses it. The check is an [`llm-middleware`
 plugin](../plugins.md#llm-middleware) plus its settings: an administrator binds
 the same guardrail to an org, a team, a key or a catalog name, and every request
 those bindings reach runs it. Guardrails apply only to `llm` models — the
-chat-completions, completions and responses endpoints. Embedding, transcription
-and decision requests never run one.
+chat-completions, completions, responses and messages endpoints. Embedding,
+transcription and decision requests never run one.
+
+On `POST /v1/messages` the guardrail receives the client's original Anthropic body, not a
+translated chat body: `system` is a top-level string or text blocks, and prompt text is
+also in `messages[].content`. The endpoint in the request record is `messages`; a plugin
+that serves both shapes must handle both.
 
 The page is under **Guardrails** in the Admin UI and is read-only for everyone
 but an installation admin; bindings live on the pages of the thing they protect.
@@ -85,8 +90,10 @@ a rewrite that is not a JSON object naming the same `model`, `stream` and
 failure: it does not trip the breaker.
 
 A rewrite may change anything in the body except `model`, `stream` and whether
-`stream_options.include_usage` is true. The gateway keeps the name it resolved,
-the streaming mode and the usage metering it chose from the original body; a
+`stream_options.include_usage` is true. On `/v1/messages` there is no
+`stream_options`: the compared request fields are `model` and `stream`, and the
+rewritten `max_tokens` must still be a positive integer. The gateway keeps the name it
+resolved, the streaming mode and the usage metering it chose from the original body; a
 rewritten body that changes any of them is a failed call. The
 session id used by an affinity router is also the original body's.
 

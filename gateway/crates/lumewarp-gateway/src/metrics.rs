@@ -437,6 +437,14 @@ struct RejectionLabels {
     reason: &'static str,
 }
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct MessagesModeLabels {
+    mode: &'static str,
+}
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct MessagesDroppedLabels {
+    field: &'static str,
+}
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
 struct TtftLabels {
     requested: String,
     model: String,
@@ -650,6 +658,8 @@ pub struct Metrics {
     plugin_durations: Family<PluginLabels, Histogram>,
     guardrail_decisions: Family<GuardrailDecisionLabels, Counter>,
     guardrail_durations: Family<GuardrailLabels, Histogram>,
+    messages_requests: Family<MessagesModeLabels, Counter>,
+    messages_dropped: Family<MessagesDroppedLabels, Counter>,
     upstream_auth: Family<UpstreamAuthLabels, Counter>,
     shared_limits: Option<SharedLimitsMetrics>,
 }
@@ -991,6 +1001,21 @@ impl Metrics {
             "Time spent in one guardrail call, by guardrail",
             guardrail_durations.clone(),
         );
+        let messages_requests = Family::default();
+        for mode in ["passthrough", "translate"] {
+            drop(messages_requests.get_or_create(&MessagesModeLabels { mode }));
+        }
+        registry.register(
+            "lumewarp_messages_requests",
+            "Anthropic Messages upstream attempts by mode (passthrough, translate)",
+            messages_requests.clone(),
+        );
+        let messages_dropped = Family::default();
+        registry.register(
+            "lumewarp_messages_dropped_fields",
+            "Anthropic Messages request fields dropped by the chat translation, by field",
+            messages_dropped.clone(),
+        );
         let catalog_drops = Family::default();
         for reason in CATALOG_DROP_REASONS {
             drop(catalog_drops.get_or_create(&CatalogDropLabels { reason }));
@@ -1141,6 +1166,8 @@ impl Metrics {
             a2a_durations,
             guardrail_decisions,
             guardrail_durations,
+            messages_requests,
+            messages_dropped,
             catalog_drops,
             plugin_calls,
             plugin_durations,
@@ -1266,6 +1293,23 @@ impl Metrics {
                 model: model.into(),
                 reason,
             })
+            .inc();
+    }
+
+    /// One `/v1/messages` attempt that reached dispatch: `passthrough` (vLLM's
+    /// native endpoint) or `translate` (chat completions upstream). A request
+    /// whose translation failed before dispatch is not counted.
+    pub fn messages_attempt(&self, mode: &'static str) {
+        self.messages_requests
+            .get_or_create(&MessagesModeLabels { mode })
+            .inc();
+    }
+
+    /// One Anthropic field the chat translation dropped; `field` comes from
+    /// the translator's fixed allowlist (`other` for unknown names).
+    pub fn messages_dropped(&self, field: &'static str) {
+        self.messages_dropped
+            .get_or_create(&MessagesDroppedLabels { field })
             .inc();
     }
 

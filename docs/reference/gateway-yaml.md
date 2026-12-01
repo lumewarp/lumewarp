@@ -85,7 +85,7 @@ the gateway.
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `upstreams[].name` | Required | Unique upstream name. |
-| `upstreams[].kind` | Required | `openai`, `vllm`, or `openai_compatible`. All use the same OpenAI-compatible passthrough; there is no provider translation. |
+| `upstreams[].kind` | Required | `openai`, `vllm`, or `openai_compatible`. All serve the OpenAI-compatible endpoints; a `/v1/messages` call is passed through natively on `vllm` and translated to chat completions on the other two (see [Endpoints](../using/endpoints.md#anthropic-messages)). |
 | `upstreams[].base_url` | Required | Absolute HTTP/HTTPS base URI, with an authority and without userinfo or a query. Include `/v1` when that is the upstream API prefix. |
 | `upstreams[].api_key_env` | Absent | Name of the environment variable containing the raw upstream bearer token, **not** the token or a client-key hash. Mutually exclusive with `auth`. |
 | `upstreams[].auth` | Absent | WASM `upstream-auth` plugin: `{plugin, params, timeout_ms}`. Only a WASM plugin; the built-ins (`none`, `static_bearer`, `passthrough`) and `secret_env` are MCP/A2A-only, and a static bearer is `api_key_env`. Mutually exclusive with `api_key_env`. `params` are at most 16 KiB and never a secret; the plugin reads `LUMEWARP_PLUGIN_SECRET_*`. Used for every attempt, health checks, vLLM metric scrapes and probes; `timeout_ms` bounds one plugin call (`0` = 60 s). Requires capability `auth:<plugin>` and a component loaded from `LUMEWARP_AUTH_PLUGIN_DIR`. |
@@ -106,9 +106,11 @@ no upstream Authorization is sent.
 Endpoint suffixes `/chat/completions`, `/completions`, and `/embeddings` are
 appended to the base path after trimming its trailing slash. For example,
 `https://example.com/prefix/v1/` becomes
-`https://example.com/prefix/v1/chat/completions`. The client's query string is
-preserved. Connections are pooled with keep-alive and TCP_NODELAY; HTTPS uses
-rustls with WebPKI roots.
+`https://example.com/prefix/v1/chat/completions`. The `/v1/messages` slot is
+`<base>/messages` on a `vllm` upstream and `<base>/chat/completions` on the other
+kinds. The client's query string is preserved, except on a translated
+`/v1/messages`, which does not forward it. Connections are pooled with keep-alive and
+TCP_NODELAY; HTTPS uses rustls with WebPKI roots.
 
 ## Models
 

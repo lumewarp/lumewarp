@@ -2,8 +2,8 @@
 
 ## Two kinds of error
 
-1. **The gateway refused or could not complete the request.** The body is OpenAI-shaped
-   and `error.code` is one of the codes below:
+1. **The gateway refused or could not complete the request.** On every endpoint except
+   `/v1/messages`, the body is OpenAI-shaped and `error.code` is one of the codes below:
 
    ```json
    {"error": {"message": "Model not found", "type": "invalid_request_error", "param": null, "code": "model_not_found"}}
@@ -13,6 +13,12 @@
    unchanged, so they look like that upstream's errors, not like the table below.
 
 Every response, of either kind, carries `x-lumewarp-request-id`.
+
+On `/v1/messages` the first kind is Anthropic-shaped instead:
+`{"type":"error","error":{"type":"invalid_request_error","message":"…","lumewarp_code":"model_not_found"}}`.
+The status and the gateway code are the same as below; the code is in
+`error.lumewarp_code`. A vLLM upstream's error is passed through unchanged, and an OpenAI
+upstream's error is wrapped in that envelope with its message kept.
 
 ## Codes
 

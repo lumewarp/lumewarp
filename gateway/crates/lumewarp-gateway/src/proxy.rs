@@ -23,7 +23,7 @@ use hyper_util::{
     rt::TokioExecutor,
 };
 use lumewarp_proto::{
-    config::v1::{CircuitBreaker, ModelType, StreamUsageMode},
+    config::v1::{CircuitBreaker, ModelType, StreamUsageMode, UpstreamKind},
     usage::v1::{RequestOutcome, UsageState},
 };
 use serde::Deserialize;
@@ -67,6 +67,211 @@ pub fn full_body(bytes: Bytes) -> ProxyBody {
     Full::new(bytes)
         .map_err(|never| match never {})
         .boxed_unsync()
+}
+
+/// An upstream response kept while a later attempt runs, with the
+/// reservation (model, metrics handles, in-flight slot) and the translated
+/// tool names it belongs to.
+struct KeptResponse {
+    response: Response<Incoming>,
+    fallback: bool,
+    inject: bool,
+    guard: InFlight,
+    tool_names: Option<crate::anthropic::request::ToolNames>,
+}
+
+/// How one `/v1/messages` attempt reaches its upstream.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MessagesMode {
+    /// vLLM's native Anthropic endpoint: the body and the response pass
+    /// through, with only `model` spliced and the output bound checked.
+    Passthrough,
+    /// An OpenAI-compatible upstream: the request is translated to chat
+    /// completions and the response (including SSE) back.
+    Translate,
+}
+
+impl MessagesMode {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Passthrough => "passthrough",
+            Self::Translate => "translate",
+        }
+    }
+}
+
+/// Anthropic requires a positive integer `max_tokens`. Read apart from
+/// [`RequestFields`] so a duplicate or odd `max_tokens` on another endpoint is
+/// still ignored as before.
+fn messages_max_tokens(body: &[u8]) -> Result<(), &'static str> {
+    #[derive(Deserialize)]
+    struct Fields<'a> {
+        #[serde(default, borrow, deserialize_with = "raw_value")]
+        max_tokens: Option<&'a RawValue>,
+    }
+    let fields: Fields<'_> =
+        serde_json::from_slice(body).map_err(|_| "Invalid JSON request object")?;
+    let Some(raw) = fields.max_tokens else {
+        return Err("Expected a positive integer max_tokens");
+    };
+    serde_json::from_str::<u64>(raw.get())
+        .ok()
+        .filter(|tokens| *tokens > 0)
+        .map(|_| ())
+        .ok_or("Expected a positive integer max_tokens")
+}
+
+/// Translation replaces an Anthropic request with a chat request: the
+/// Anthropic-only headers have no meaning upstream and are not forwarded.
+fn strip_anthropic_headers(headers: &mut HeaderMap) {
+    loop {
+        let name = headers
+            .keys()
+            .find(|name| name.as_str().starts_with("anthropic-"))
+            .cloned();
+        let Some(name) = name else { break };
+        headers.remove(name);
+    }
+}
+
+/// Reads an upstream body for conversion or error wrapping. Bounded like a
+/// request body; the caller answers 502 when it cannot be read.
+/// Reads a whole upstream body for translation, bounded by `MAX_BODY` and by
+/// the stream idle timeout between frames, as a forwarded body would be.
+async fn collect_body(
+    body: Incoming,
+    idle: Duration,
+    span: tracing::Span,
+) -> Result<Bytes, BoxError> {
+    Ok(Limited::new(IdleBody::new(body, idle, span), MAX_BODY)
+        .collect()
+        .await?
+        .to_bytes())
+}
+
+/// An upstream OpenAI error on the translated path, rendered in Anthropic's
+/// envelope with its status and headers (including `Retry-After`).
+fn anthropic_upstream_error(
+    mut parts: hyper::http::response::Parts,
+    raw: &[u8],
+) -> Response<ProxyBody> {
+    parts.headers.remove(header::CONTENT_ENCODING);
+    parts.headers.insert(
+        header::CONTENT_TYPE,
+        "application/json".parse().expect("static"),
+    );
+    let body = crate::anthropic::error::from_openai_error(parts.status, raw);
+    Response::from_parts(parts, full_body(body))
+}
+
+fn captured_state(captured: Captured) -> (UsageState, Option<crate::usage::Tokens>) {
+    match captured {
+        Captured::Reported(tokens) => (UsageState::Reported, Some(tokens)),
+        Captured::Invalid => (UsageState::Invalid, None),
+        Captured::Missing => (UsageState::Missing, None),
+    }
+}
+
+/// A translated chat-completions stream rendered as Anthropic SSE events.
+/// Every upstream frame is transcoded and flushed immediately; an upstream
+/// error or the gateway's idle timeout ends the stream with an Anthropic
+/// `event: error` instead of the raw failure.
+struct TranscodedBody<B>
+where
+    B: Body<Data = Bytes> + Unpin,
+    B::Error: Into<BoxError>,
+{
+    body: MeteredBody<B>,
+    transcoder: crate::anthropic::stream::Transcoder,
+    done: bool,
+}
+
+impl<B> TranscodedBody<B>
+where
+    B: Body<Data = Bytes> + Unpin,
+    B::Error: Into<BoxError>,
+{
+    /// The client saw an Anthropic `error` event even though the upstream
+    /// answered 200: record the request as an upstream error, not a success.
+    fn note_failure(&mut self) {
+        if !self.transcoder.failed() {
+            return;
+        }
+        if let Some(capture) = self.body.capture.as_mut() {
+            capture.status = StatusCode::BAD_GATEWAY.as_u16();
+            if capture.error_code.is_empty() {
+                capture.error_code = "upstream_error";
+            }
+        }
+    }
+}
+
+impl<B> Body for TranscodedBody<B>
+where
+    B: Body<Data = Bytes> + Unpin,
+    B::Error: Into<BoxError>,
+{
+    type Data = Bytes;
+    type Error = BoxError;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
+        if self.done {
+            return Poll::Ready(None);
+        }
+        loop {
+            match Pin::new(&mut self.body).poll_frame(cx) {
+                Poll::Pending => return Poll::Pending,
+                Poll::Ready(Some(Ok(frame))) => match frame.into_data() {
+                    Ok(data) => {
+                        let out = self.transcoder.push(&data);
+                        self.note_failure();
+                        if out.is_empty() {
+                            continue;
+                        }
+                        return Poll::Ready(Some(Ok(Frame::data(out))));
+                    }
+                    // Anthropic SSE has no trailers.
+                    Err(_) => continue,
+                },
+                Poll::Ready(Some(Err(err))) => {
+                    self.done = true;
+                    let failure = if err.is::<StreamIdleTimeoutError>() {
+                        crate::anthropic::stream::StreamFailure::Timeout(
+                            "upstream stream idle timeout".into(),
+                        )
+                    } else {
+                        crate::anthropic::stream::StreamFailure::Api(
+                            "upstream stream failed".into(),
+                        )
+                    };
+                    let out = self.transcoder.finish(Some(failure));
+                    self.note_failure();
+                    return if out.is_empty() {
+                        Poll::Ready(None)
+                    } else {
+                        Poll::Ready(Some(Ok(Frame::data(out))))
+                    };
+                }
+                Poll::Ready(None) => {
+                    self.done = true;
+                    let out = self.transcoder.finish(None);
+                    self.note_failure();
+                    return if out.is_empty() {
+                        Poll::Ready(None)
+                    } else {
+                        Poll::Ready(Some(Ok(Frame::data(out))))
+                    };
+                }
+            }
+        }
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.done
+    }
 }
 
 #[derive(Deserialize)]
@@ -320,7 +525,8 @@ pub async fn forward(
         .and_then(|value| value.parse::<u64>().ok())
         .is_some_and(|length| length > MAX_BODY as u64)
     {
-        return error::json(
+        return error::json_for(
+            endpoint,
             StatusCode::PAYLOAD_TOO_LARGE,
             "request_too_large",
             "Request body exceeds 32 MiB",
@@ -336,7 +542,8 @@ pub async fn forward(
     let body = match collected {
         Ok(Ok(body)) => body.to_bytes(),
         Err(_) => {
-            return error::json(
+            return error::json_for(
+                endpoint,
                 StatusCode::REQUEST_TIMEOUT,
                 "request_timeout",
                 "Request body read timed out",
@@ -344,13 +551,15 @@ pub async fn forward(
         }
         Ok(Err(err)) => {
             return if err.is::<http_body_util::LengthLimitError>() {
-                error::json(
+                error::json_for(
+                    endpoint,
                     StatusCode::PAYLOAD_TOO_LARGE,
                     "request_too_large",
                     "Request body exceeds 32 MiB",
                 )
             } else {
-                error::json(
+                error::json_for(
+                    endpoint,
                     StatusCode::BAD_REQUEST,
                     "invalid_request",
                     "Could not read request body",
@@ -363,7 +572,12 @@ pub async fn forward(
             match crate::multipart::Fields::from_headers(&body, &parts.headers) {
                 Ok(fields) => Some(fields),
                 Err(message) => {
-                    return error::json(StatusCode::BAD_REQUEST, "invalid_request", message)
+                    return error::json_for(
+                        endpoint,
+                        StatusCode::BAD_REQUEST,
+                        "invalid_request",
+                        message,
+                    )
                 }
             }
         } else {
@@ -385,7 +599,14 @@ pub async fn forward(
     };
     let fields = match json_fields.transpose() {
         Ok(fields) => fields,
-        Err(message) => return error::json(StatusCode::BAD_REQUEST, "invalid_request", message),
+        Err(message) => {
+            return error::json_for(
+                endpoint,
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                message,
+            )
+        }
     };
     let stream = if let Some(fields) = &multipart {
         fields.stream
@@ -393,7 +614,8 @@ pub async fn forward(
         match fields.as_ref().expect("JSON").stream() {
             Ok(stream) => stream,
             Err(_) => {
-                return error::json(
+                return error::json_for(
+                    endpoint,
                     StatusCode::BAD_REQUEST,
                     "invalid_request",
                     "Expected a boolean or null stream field",
@@ -407,7 +629,8 @@ pub async fn forward(
         match fields.as_ref().expect("JSON").model() {
             Ok(model) => model,
             Err(_) => {
-                return error::json(
+                return error::json_for(
+                    endpoint,
                     StatusCode::BAD_REQUEST,
                     "invalid_request",
                     "Expected a string model",
@@ -417,8 +640,27 @@ pub async fn forward(
     };
     let include_usage = match fields.as_ref().map(|f| f.include_usage()).transpose() {
         Ok(value) => value.unwrap_or(IncludeUsage::True),
-        Err(message) => return error::json(StatusCode::BAD_REQUEST, "invalid_request", message),
+        Err(message) => {
+            return error::json_for(
+                endpoint,
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                message,
+            )
+        }
     };
+    // Anthropic requires a positive integer, and the translator would otherwise
+    // reject it only after routing. Checked here, before grants and limits.
+    if crate::endpoint::is_messages(endpoint) {
+        if let Err(message) = messages_max_tokens(body.as_ref()) {
+            return error::json_for(
+                endpoint,
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                message,
+            );
+        }
+    }
     observation.requested(&model);
     // Before the name lookup, so denied callers cannot probe which names exist.
     if let Err(err) = auth::check_model(&caller, &model) {
@@ -440,7 +682,7 @@ pub async fn forward(
             err.code(),
             None,
         );
-        return err.into();
+        return error::json_for(endpoint, err.status(), err.code(), err.message());
     }
     let Some(called) = routing_table.lookup(model.as_ref()) else {
         let handles = routing_table.unknown(&caller, endpoint);
@@ -457,7 +699,12 @@ pub async fn forward(
             "model_not_found",
             None,
         );
-        return error::json(StatusCode::NOT_FOUND, "model_not_found", "Model not found");
+        return error::json_for(
+            endpoint,
+            StatusCode::NOT_FOUND,
+            "model_not_found",
+            "Model not found",
+        );
     };
     observation.provenance(called.alias.as_deref(), called.router.as_deref());
     if called.model_type != crate::endpoint::ENDPOINTS[endpoint].model_type {
@@ -479,7 +726,8 @@ pub async fn forward(
             "model_type_mismatch",
             None,
         );
-        return error::json(
+        return error::json_for(
+            endpoint,
             StatusCode::BAD_REQUEST,
             "model_type_mismatch",
             &format!(
@@ -520,7 +768,7 @@ pub async fn forward(
                 err.code(),
                 None,
             );
-            return err.into();
+            return error::json_for(endpoint, err.status(), err.code(), err.message());
         }
     }
     if let Err(limited) = routing_table.runtime.limiters.admit(&caller) {
@@ -539,7 +787,7 @@ pub async fn forward(
             None,
         );
         routing_table.runtime.metrics.rate_limited(limited.scope);
-        return error::rate_limited(limited.retry_after_secs);
+        return error::rate_limited_for(endpoint, limited.retry_after_secs);
     }
     // Pre-request guardrails (G1), after the request counted against rpm and
     // before any token is charged or spent: a denied request keeps its rpm
@@ -626,7 +874,8 @@ pub async fn forward(
                         "content_policy_violation",
                         Some(&decision),
                     );
-                    return error::json(
+                    return error::json_for(
+                        endpoint,
                         StatusCode::BAD_REQUEST,
                         "content_policy_violation",
                         &message,
@@ -657,7 +906,8 @@ pub async fn forward(
                         "guardrail_unavailable",
                         Some(&decision),
                     );
-                    return error::json(
+                    return error::json_for(
+                        endpoint,
                         StatusCode::SERVICE_UNAVAILABLE,
                         "guardrail_unavailable",
                         "A guardrail could not be applied",
@@ -675,6 +925,20 @@ pub async fn forward(
             .expect("the guardrail validated the rewrite");
         (new_body, fields, usage)
     });
+    // A guardrail rewrite can change max_tokens; the rewritten Anthropic body
+    // must satisfy the same rule as the original.
+    if crate::endpoint::is_messages(endpoint) {
+        if let Some(new_body) = &rewritten_body {
+            if let Err(message) = messages_max_tokens(new_body.as_ref()) {
+                return error::json_for(
+                    endpoint,
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request",
+                    message,
+                );
+            }
+        }
+    }
     // Only requests that may retry fund the global retry budget; routers
     // without a retry policy never touch its shared state.
     if router.retry.is_some() {
@@ -719,7 +983,7 @@ pub async fn forward(
             code,
             None,
         );
-        return error::json(StatusCode::SERVICE_UNAVAILABLE, code, message);
+        return error::json_for(endpoint, StatusCode::SERVICE_UNAVAILABLE, code, message);
     };
     if let Some(counter) = initial_fallback {
         counter.inc();
@@ -744,7 +1008,8 @@ pub async fn forward(
     let mut first_uri = match upstream_uri(&guard.model, &parts.uri) {
         Ok(uri) => Some(uri),
         Err(_) => {
-            return error::json(
+            return error::json_for(
+                endpoint,
                 StatusCode::BAD_REQUEST,
                 "invalid_request",
                 "Invalid request URI",
@@ -782,12 +1047,12 @@ pub async fn forward(
     });
     let mut tried = [0; 5];
     // The latest upstream response kept while a later attempt runs, with the
-    // reservation (model, metrics handles, in-flight slot) it belongs to.
-    let mut last_response: Option<(Response<Incoming>, bool, bool, InFlight)> = None;
+    // reservation and translated tool names it belongs to.
+    let mut last_response: Option<KeptResponse> = None;
     let mut used_fallback = initial_fallback.is_some();
     let mut current_fallback = initial_fallback;
     let mut attempt = 0usize;
-    let (response, fallback_response, inject, attempt_span) = loop {
+    let (response, fallback_response, inject, attempt_span, tool_names) = loop {
         attempt += 1;
         pending.attempts(attempt as u32);
         tried[attempt - 1] = guard.model.label;
@@ -796,87 +1061,195 @@ pub async fn forward(
             && crate::endpoint::ENDPOINTS[endpoint].supports_stream_options()
             && model.stream_usage_mode == StreamUsageMode::IncludeUsage
             && !include_usage.requested();
+        // The mode can change between attempts: a mixed-kind router may fall
+        // back from a vLLM member to an OpenAI-compatible one.
+        let messages_mode = crate::endpoint::is_messages(endpoint).then(|| {
+            if model.kind == UpstreamKind::Vllm {
+                MessagesMode::Passthrough
+            } else {
+                MessagesMode::Translate
+            }
+        });
+        let mut tool_names = None;
         let rewritten = if let Some(fields) = &multipart {
             fields.rewrite(&body, &model.upstream_model)
         } else {
-            let rewritten = match &guarded {
-                // A guardrail replaced the body: splice into the rewritten bytes
-                // with spans taken from them.
-                Some((new_body, new_fields, new_usage)) => new_fields.rewrite(
-                    new_body,
-                    &model.upstream_model_json,
-                    inject.then_some(new_usage),
-                ),
-                None => fields.as_ref().expect("JSON").rewrite(
-                    &body,
-                    &model.upstream_model_json,
-                    inject.then_some(&include_usage),
-                ),
-            };
-            // The called router's default level goes in before the member's own
-            // transform, so a mapped member maps it, strip removes it and
-            // passthrough forwards it. The client's own value always wins.
-            let rewritten = match router.reasoning_default_level.as_deref() {
-                Some(level)
-                    if crate::endpoint::ENDPOINTS[endpoint].model_type == ModelType::Llm =>
-                {
-                    match crate::transform::inject_reasoning_default(rewritten, endpoint, level) {
-                        Ok(body) => body,
-                        Err(rejected) => {
-                            pending.discard();
-                            routing_table
-                                .runtime
-                                .metrics
-                                .request_rejected(&model.name, rejected.reason);
-                            return error::json(
-                                StatusCode::BAD_REQUEST,
-                                rejected.reason,
-                                &rejected.message,
-                            );
-                        }
+            let prepared = if messages_mode == Some(MessagesMode::Passthrough) {
+                // Only the model is spliced: no stream_options injection, no
+                // default body and no reasoning defaults on an Anthropic body.
+                let spliced = match &guarded {
+                    Some((new_body, new_fields, _)) => {
+                        new_fields.rewrite(new_body, &model.upstream_model_json, None)
                     }
-                }
-                _ => rewritten,
-            };
-            // Per attempt: the model serving it decides its own body rules.
-            let rewritten = match &model.transform {
-                None => rewritten,
-                Some(transform) => match transform.apply_endpoint(rewritten, endpoint) {
-                    Ok(body) => body,
-                    Err(rejected) => {
+                    None => fields.as_ref().expect("JSON").rewrite(
+                        &body,
+                        &model.upstream_model_json,
+                        None,
+                    ),
+                };
+                if let Some(transform) = &model.transform {
+                    if let Err(rejected) = transform.check_messages(&spliced) {
                         pending.discard();
                         routing_table
                             .runtime
                             .metrics
                             .request_rejected(&model.name, rejected.reason);
-                        return error::json(
+                        return error::json_for(
+                            endpoint,
                             StatusCode::BAD_REQUEST,
                             rejected.reason,
                             &rejected.message,
                         );
                     }
-                },
+                }
+                spliced
+            } else if messages_mode == Some(MessagesMode::Translate) {
+                let effective = guarded
+                    .as_ref()
+                    .map_or_else(|| body.as_ref(), |(new_body, _, _)| new_body.as_ref());
+                // OpenAI's reasoning models refuse `max_tokens`; every OpenAI
+                // chat model accepts `max_completion_tokens`.
+                let limit = if model.kind == UpstreamKind::Openai {
+                    crate::anthropic::request::OutputLimit::MaxCompletionTokens
+                } else {
+                    crate::anthropic::request::OutputLimit::MaxTokens
+                };
+                let translated = match crate::anthropic::request::to_chat(
+                    effective,
+                    &model.upstream_model_json,
+                    limit,
+                ) {
+                    Ok(translated) => translated,
+                    Err(invalid) => {
+                        // No upstream call and no retry: the client's body
+                        // cannot be expressed as chat completions.
+                        pending.discard();
+                        return error::json_for(
+                            endpoint,
+                            StatusCode::BAD_REQUEST,
+                            "invalid_request",
+                            &invalid.message,
+                        );
+                    }
+                };
+                for field in &translated.dropped {
+                    routing_table.runtime.metrics.messages_dropped(field);
+                }
+                tool_names = Some(translated.tool_names);
+                translated.body
+            } else {
+                match &guarded {
+                    // A guardrail replaced the body: splice into the rewritten bytes
+                    // with spans taken from them.
+                    Some((new_body, new_fields, new_usage)) => new_fields.rewrite(
+                        new_body,
+                        &model.upstream_model_json,
+                        inject.then_some(new_usage),
+                    ),
+                    None => fields.as_ref().expect("JSON").rewrite(
+                        &body,
+                        &model.upstream_model_json,
+                        inject.then_some(&include_usage),
+                    ),
+                }
             };
-            crate::request_body::RequestBody::from(rewritten)
+            // A translated body is a chat body from here on: the router's reasoning
+            // default and the member's transform run exactly as on
+            // /v1/chat/completions. A passthrough Anthropic body is left alone.
+            let prepared = if messages_mode == Some(MessagesMode::Passthrough) {
+                prepared
+            } else {
+                let transform_endpoint = if messages_mode.is_some() {
+                    crate::endpoint::endpoint_index("/v1/chat/completions")
+                } else {
+                    endpoint
+                };
+                // The called router's default level goes in before the member's own
+                // transform, so a mapped member maps it, strip removes it and
+                // passthrough forwards it. The client's own value always wins.
+                let rewritten = match router.reasoning_default_level.as_deref() {
+                    Some(level)
+                        if crate::endpoint::ENDPOINTS[endpoint].model_type == ModelType::Llm =>
+                    {
+                        match crate::transform::inject_reasoning_default(
+                            prepared,
+                            transform_endpoint,
+                            level,
+                        ) {
+                            Ok(body) => body,
+                            Err(rejected) => {
+                                pending.discard();
+                                routing_table
+                                    .runtime
+                                    .metrics
+                                    .request_rejected(&model.name, rejected.reason);
+                                return error::json_for(
+                                    endpoint,
+                                    StatusCode::BAD_REQUEST,
+                                    rejected.reason,
+                                    &rejected.message,
+                                );
+                            }
+                        }
+                    }
+                    _ => prepared,
+                };
+                // Per attempt: the model serving it decides its own body rules.
+                match &model.transform {
+                    None => rewritten,
+                    Some(transform) => {
+                        match transform.apply_endpoint(rewritten, transform_endpoint) {
+                            Ok(body) => body,
+                            Err(rejected) => {
+                                pending.discard();
+                                routing_table
+                                    .runtime
+                                    .metrics
+                                    .request_rejected(&model.name, rejected.reason);
+                                return error::json_for(
+                                    endpoint,
+                                    StatusCode::BAD_REQUEST,
+                                    rejected.reason,
+                                    &rejected.message,
+                                );
+                            }
+                        }
+                    }
+                }
+            };
+            crate::request_body::RequestBody::from(prepared)
         };
         let mut parts = next_parts
             .take()
             .unwrap_or_else(|| replay.as_ref().expect("retry template").clone());
-        let uri = match first_uri.take() {
-            Some(uri) => Ok(uri),
-            None => upstream_uri(model, &original_uri),
+        // Taken on every iteration so a translate first attempt never leaves a
+        // stale precomputed URI for a later fallback.
+        let precomputed = first_uri.take();
+        let uri = if messages_mode == Some(MessagesMode::Translate) {
+            // The compiled messages slot already points at chat/completions;
+            // the query belongs to the Anthropic path only.
+            Ok(model.endpoints[endpoint].clone())
+        } else {
+            match precomputed {
+                Some(uri) => Ok(uri),
+                None => upstream_uri(model, &original_uri),
+            }
         };
         parts.uri = match uri {
             Ok(uri) => uri,
             Err(_) => {
                 pending.discard();
-                return error::json(
+                return error::json_for(
+                    endpoint,
                     StatusCode::BAD_REQUEST,
                     "invalid_request",
                     "Invalid request URI",
                 );
             }
         };
+        if messages_mode == Some(MessagesMode::Translate) {
+            strip_anthropic_headers(&mut parts.headers);
+        }
         // A failed upstream-auth plugin call is an attempt that never reached
         // the upstream: it may retry or fall back like a connect error, it is
         // recorded in usage as a 502, and it gives the model no breaker
@@ -912,7 +1285,7 @@ pub async fn forward(
         parts.headers.insert(header::HOST, model.host.clone());
         // A compressed body can be neither rewritten nor metered. Per attempt:
         // the retry template keeps the client's header for a fast-path model.
-        if needs_rewrite(&called.name, model) {
+        if needs_rewrite(&called.name, model) || messages_mode == Some(MessagesMode::Translate) {
             parts.headers.remove(header::ACCEPT_ENCODING);
         }
         let span = if observation.otel {
@@ -924,6 +1297,9 @@ pub async fn forward(
         } else {
             tracing::Span::none()
         };
+        if let Some(mode) = messages_mode {
+            span.record("lumewarp.messages.mode", mode.label());
+        }
         if observation.otel {
             let _entered = span.enter();
             telemetry::inject(&mut parts.headers);
@@ -952,6 +1328,11 @@ pub async fn forward(
             drop(upstream_request);
             None
         } else {
+            // Counted per attempt that reaches dispatch; a translation that
+            // failed before this point has no mode to report.
+            if let Some(mode) = messages_mode {
+                routing_table.runtime.metrics.messages_attempt(mode.label());
+            }
             Some(
                 tokio::time::timeout(timeout, client.request(upstream_request))
                     .instrument(span.clone())
@@ -1068,7 +1449,13 @@ pub async fn forward(
                         // still be the final answer. Replacing an older kept
                         // response releases that one's slot.
                         Some(response) => {
-                            last_response = Some((response, used_fallback, inject, previous))
+                            last_response = Some(KeptResponse {
+                                response,
+                                fallback: used_fallback,
+                                inject,
+                                guard: previous,
+                                tool_names: tool_names.take(),
+                            })
                         }
                         // Releases the abandoned attempt's in-flight slot.
                         None => drop(previous),
@@ -1086,10 +1473,16 @@ pub async fn forward(
             }
         }
         if let Some(response) = response {
-            break (response, used_fallback, inject, span);
+            break (response, used_fallback, inject, span, tool_names);
         }
         match last_response.take() {
-            Some((response, fallback, inject, kept)) => {
+            Some(KeptResponse {
+                response,
+                fallback,
+                inject,
+                guard: kept,
+                tool_names: kept_tool_names,
+            }) => {
                 // The earlier attempt's response is the answer: account it to
                 // that attempt's model and release this failed one.
                 guard = kept;
@@ -1099,7 +1492,7 @@ pub async fn forward(
                 capture.model = Some(guard.model.clone());
                 capture.fallback = fallback;
                 pending = PendingCapture::new(capture);
-                break (response, fallback, inject, span);
+                break (response, fallback, inject, span, kept_tool_names);
             }
             None => {
                 let mut capture = pending.take();
@@ -1114,19 +1507,26 @@ pub async fn forward(
                 guard.metrics.observe_attempts(attempt);
                 capture.finalize(RequestOutcome::UpstreamError, UsageState::Missing, None);
                 return if auth_failed {
-                    error::json(
+                    error::json_for(
+                        endpoint,
                         StatusCode::BAD_GATEWAY,
                         "upstream_auth_failed",
                         "Upstream authentication failed",
                     )
                 } else if error_status == StatusCode::GATEWAY_TIMEOUT {
-                    error::json(
+                    error::json_for(
+                        endpoint,
                         error_status,
                         "upstream_timeout",
                         "Upstream response timed out",
                     )
                 } else {
-                    error::json(error_status, "upstream_error", "Upstream connection failed")
+                    error::json_for(
+                        endpoint,
+                        error_status,
+                        "upstream_error",
+                        "Upstream connection failed",
+                    )
                 };
             }
         }
@@ -1136,9 +1536,155 @@ pub async fn forward(
     observation.served(&guard.model, attempt, fallback_response);
     let (mut parts, body) = response.into_parts();
     strip_response_headers(&mut parts.headers);
-    let meter = Meter::select(&parts, stream, inject, include_usage.requested(), endpoint);
+    let messages_mode = crate::endpoint::is_messages(endpoint).then(|| {
+        if guard.model.kind == UpstreamKind::Vllm {
+            MessagesMode::Passthrough
+        } else {
+            MessagesMode::Translate
+        }
+    });
+    if messages_mode == Some(MessagesMode::Translate) {
+        // `pending` stays armed while a body is read whole below, so a client
+        // that disconnects meanwhile is still recorded (as cancelled).
+        let mode_tool_names = tool_names.expect("a translated attempt carries its tool names");
+        let status = parts.status;
+        if !status.is_success() {
+            // The upstream's OpenAI error, wrapped in Anthropic's envelope with
+            // the same status and headers (`Retry-After` included).
+            let raw = if content_encoded(&parts.headers) {
+                Bytes::from_static(b"upstream error")
+            } else {
+                collect_body(
+                    body,
+                    routing_table.runtime.stream_idle_timeout(),
+                    attempt_span.clone(),
+                )
+                .await
+                .unwrap_or_else(|_| Bytes::from_static(b"upstream error"))
+            };
+            drop(guard);
+            let mut capture = pending.take();
+            capture.status = status.as_u16();
+            let outcome = if status.is_server_error() {
+                RequestOutcome::UpstreamError
+            } else {
+                RequestOutcome::Completed
+            };
+            capture.finalize(outcome, UsageState::Missing, None);
+            return anthropic_upstream_error(parts, &raw);
+        }
+        if content_encoded(&parts.headers) {
+            drop(guard);
+            let mut capture = pending.take();
+            capture.status = StatusCode::BAD_GATEWAY.as_u16();
+            capture.error_code = "upstream_error";
+            capture.finalize(RequestOutcome::UpstreamError, UsageState::Invalid, None);
+            return error::json_for(
+                endpoint,
+                StatusCode::BAD_GATEWAY,
+                "upstream_error",
+                "The upstream compressed a response that must be translated",
+            );
+        }
+        if stream {
+            let mut capture = pending.take();
+            capture.status = status.as_u16();
+            parts.headers.insert(
+                header::CONTENT_TYPE,
+                "text/event-stream".parse().expect("static header value"),
+            );
+            let inner = MeteredBody {
+                body: IdleBody::new(
+                    body,
+                    routing_table.runtime.stream_idle_timeout(),
+                    attempt_span,
+                ),
+                guard: Some(guard),
+                // Chat bytes: the transcoder consumes them and emits only
+                // Anthropic events, so the meter never strips here.
+                meter: Meter::Sse(SseFilter::new(false)),
+                capture: Some(capture),
+                end: None,
+                held: None,
+                first_frame: None,
+            };
+            let body = TranscodedBody {
+                body: inner,
+                transcoder: crate::anthropic::stream::Transcoder::new(
+                    &called.name,
+                    mode_tool_names,
+                ),
+                done: false,
+            };
+            return Response::from_parts(parts, body.boxed_unsync());
+        }
+        // Non-stream: the chat JSON must be read whole and translated. The
+        // meter reads the upstream chat bytes exactly as on chat completions.
+        let raw = match collect_body(
+            body,
+            routing_table.runtime.stream_idle_timeout(),
+            attempt_span,
+        )
+        .await
+        {
+            Ok(raw) => raw,
+            Err(err) => {
+                guard.metrics.upstream_error(UpstreamError::Stream);
+                drop(guard);
+                let mut capture = pending.take();
+                capture.status = StatusCode::BAD_GATEWAY.as_u16();
+                capture.error_code = if err.is::<StreamIdleTimeoutError>() {
+                    "stream_idle_timeout"
+                } else {
+                    "upstream_error"
+                };
+                capture.finalize(RequestOutcome::UpstreamError, UsageState::Missing, None);
+                return error::json_for(
+                    endpoint,
+                    StatusCode::BAD_GATEWAY,
+                    "upstream_error",
+                    "Could not read the upstream response",
+                );
+            }
+        };
+        drop(guard);
+        let mut capture = pending.take();
+        capture.status = status.as_u16();
+        let mut tee = Tee::default();
+        tee.push(&raw);
+        let (state, tokens) = captured_state(tee.finish());
+        let converted =
+            match crate::anthropic::response::from_chat(&raw, &called.name, &mode_tool_names) {
+                Ok(converted) => converted,
+                Err(malformed) => {
+                    capture.status = StatusCode::BAD_GATEWAY.as_u16();
+                    capture.error_code = "upstream_error";
+                    capture.finalize(RequestOutcome::UpstreamError, UsageState::Missing, None);
+                    return error::json_for(
+                        endpoint,
+                        StatusCode::BAD_GATEWAY,
+                        "upstream_error",
+                        &malformed.to_string(),
+                    );
+                }
+            };
+        capture.finalize(RequestOutcome::Completed, state, tokens);
+        parts.headers.insert(
+            header::CONTENT_TYPE,
+            "application/json".parse().expect("static header value"),
+        );
+        return Response::from_parts(parts, full_body(converted));
+    }
     let mut capture = pending.take();
     capture.status = parts.status.as_u16();
+    let meter = Meter::select(
+        &parts,
+        stream,
+        inject,
+        include_usage.requested(),
+        endpoint,
+        messages_mode == Some(MessagesMode::Passthrough),
+    );
     let rewriter = if parts.status.is_success() && needs_rewrite(&called.name, &guard.model) {
         match rewrite_format(&parts.headers, stream) {
             None => None,
@@ -1151,16 +1697,22 @@ pub async fn forward(
             }
             Some(format) => {
                 strip_representation_fields(&mut parts.headers);
-                Some(
-                    ModelRewriter::new(
-                        Bytes::from(serde_json::to_vec(&*called.name).expect("name serializes")),
-                        format == BodyFormat::Sse,
-                    )
-                    .nested_response(
-                        crate::endpoint::ENDPOINTS[endpoint].label == "responses"
-                            && format == BodyFormat::Sse,
-                    ),
+                let rewriter = ModelRewriter::new(
+                    Bytes::from(serde_json::to_vec(&*called.name).expect("name serializes")),
+                    format == BodyFormat::Sse,
                 )
+                .nested_response(
+                    crate::endpoint::ENDPOINTS[endpoint].label == "responses"
+                        && format == BodyFormat::Sse,
+                );
+                // `nested_message` and `nested_response` select the same
+                // mode, so only the messages endpoint may call the former.
+                let rewriter = if crate::endpoint::is_messages(endpoint) {
+                    rewriter.nested_message(true)
+                } else {
+                    rewriter
+                };
+                Some(rewriter)
             }
         }
     } else {
@@ -1384,7 +1936,13 @@ fn strip_headers(headers: &mut HeaderMap) {
 
 fn strip_request_headers(headers: &mut HeaderMap) {
     strip_headers(headers);
-    for name in ["expect", "openai-organization", "openai-project"] {
+    // `x-api-key` is an inbound credential only; it never reaches an upstream.
+    for name in [
+        "expect",
+        "openai-organization",
+        "openai-project",
+        "x-api-key",
+    ] {
         headers.remove(name);
     }
 }
@@ -1414,6 +1972,7 @@ impl Meter {
         inject: bool,
         requested: bool,
         endpoint: usize,
+        messages_passthrough: bool,
     ) -> Self {
         if !parts.status.is_success() {
             return Self::Off;
@@ -1422,6 +1981,16 @@ impl Meter {
         // filtered, whatever the content type.
         if content_encoded(&parts.headers) {
             return Self::Encoded;
+        }
+        // vLLM's native Messages response: usage sits in `message_start` and
+        // `message_delta`, and every event is forwarded untouched.
+        if messages_passthrough {
+            return match rewrite_format(&parts.headers, stream) {
+                Some(BodyFormat::Json) => Self::Json(Tee::default()),
+                Some(BodyFormat::Sse) => Self::Sse(SseFilter::anthropic()),
+                None if !stream => Self::Json(Tee::default()),
+                None => Self::Sse(SseFilter::anthropic()),
+            };
         }
         // The same reading of the body as the rewrite.
         match rewrite_format(&parts.headers, stream) {
