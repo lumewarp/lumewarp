@@ -120,7 +120,10 @@ test("create, edit and bind a guardrail; the fifth guardrail of a request is ref
   await expect(rowOf(attachments, "gr-team")).toContainText("Team");
   await expect(rowOf(attachments, "gr/m")).toContainText("Model");
   await rowOf(attachments, "gr-team").getByRole("button", { name: "Remove" }).click();
+  // Wait for the DELETE itself: the row can leave the table (a refetch) before the request lands.
+  const detached = page.waitForResponse((r) => r.request().method() === "DELETE" && r.url().includes(`/guardrails/${created.id}/attachments/`));
   await page.getByRole("alertdialog").getByRole("button", { name: /Remove|Confirm|Delete/ }).click();
+  expect((await detached).status()).toBe(204);
   await expect(rowOf(attachments, "gr-team")).toHaveCount(0);
   const teamAfter = await admin.get<{ items: Row[] }>(`/guardrail-attachments?zone=${zone}&team_id=${team.id}`);
   expect(teamAfter.items).toEqual([]);

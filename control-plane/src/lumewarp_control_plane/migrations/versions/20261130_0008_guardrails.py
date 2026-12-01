@@ -15,7 +15,9 @@ Adds the request-path guardrail model:
 - `usage_events.guardrail_action` / `guardrail_name`: the decision that affected an LLM
   request (`denied`, `rewritten`, `monitor_denied`, `error_open`, `error_closed`) and the
   guardrail that produced it; NULL when no guardrail acted. The parent is partitioned, so
-  the columns and the CHECK reach every existing and future partition. `usage_rollup` is
+  the columns and the CHECK reach every existing and future partition. The CHECK is
+  added NOT VALID and validated after this revision's transaction commits, so the scan of
+  existing partitions does not hold the lock that blocks usage ingest. `usage_rollup` is
   deliberately unchanged (its dimensions feed `dims_hash`).
 
 Downgrades are not supported (restore a database backup instead).
@@ -210,12 +212,18 @@ def upgrade() -> None:
 
     op.add_column("usage_events", sa.Column("guardrail_action", sa.String(length=32)))
     op.add_column("usage_events", sa.Column("guardrail_name", sa.String(length=200)))
-    op.create_check_constraint(
-        op.f("ck_usage_events_guardrail_action"),
-        "usage_events",
-        "guardrail_action IS NULL OR guardrail_action IN"
-        " ('denied', 'rewritten', 'monitor_denied', 'error_open', 'error_closed')",
+    # Adding a CHECK scans every partition, and doing that under the ACCESS EXCLUSIVE lock
+    # of ADD CONSTRAINT would stall usage ingest for the whole scan on a large table. The
+    # constraint is added NOT VALID (enforced for new rows, no scan), this migration's
+    # transaction commits, and VALIDATE then scans under SHARE UPDATE EXCLUSIVE, which lets
+    # inserts continue. Every existing row has the new column NULL, so it cannot fail.
+    op.execute(
+        "ALTER TABLE usage_events ADD CONSTRAINT ck_usage_events_guardrail_action"
+        " CHECK (guardrail_action IS NULL OR guardrail_action IN"
+        " ('denied', 'rewritten', 'monitor_denied', 'error_open', 'error_closed')) NOT VALID"
     )
+    with op.get_context().autocommit_block():
+        op.execute("ALTER TABLE usage_events VALIDATE CONSTRAINT ck_usage_events_guardrail_action")
 
 
 def downgrade() -> None:

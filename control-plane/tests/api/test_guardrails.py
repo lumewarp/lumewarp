@@ -209,8 +209,9 @@ async def test_scope_roles(client, plugin, committed: AsyncSession) -> None:
     assert attach(client, gid, headers=team_admin_auth, key_id=str(admin_key.id)).status_code == 201
     team_binding = attach(client, gid, headers=team_admin_auth, team_id=str(team.id))
     assert team_binding.status_code == 403, team_binding.text
+    # The org is visible only to its admins: anyone else gets the read path's 404.
     org_binding = attach(client, gid, headers=team_admin_auth, org_id=org["id"])
-    assert org_binding.status_code == 403, org_binding.text
+    assert org_binding.status_code == 404, org_binding.text
     name_binding = attach(client, gid, headers=team_admin_auth, name_id=str(uuid.uuid4()))
     assert name_binding.status_code == 403, name_binding.text
 
@@ -353,19 +354,29 @@ async def test_attaching_in_a_new_zone_checks_its_gateways(
     )
 
 
-async def test_an_org_admin_reads_but_does_not_write_its_org_bindings(
+async def test_an_org_admin_binds_its_own_org_only(
     client, plugin, committed: AsyncSession, api_scope: str
 ) -> None:
     org = create_org(client)
+    other = create_org(client)
     admin, token = await user_with_token(committed)
     await make_org_admin(committed, await committed.get(Org, uuid.UUID(org["id"])), admin)
     await committed.commit()
     guardrail = created(client)
-    assert attach(client, guardrail["id"], org_id=org["id"]).status_code == 201
+
+    bound = attach(client, guardrail["id"], headers=auth(token), org_id=org["id"])
+    assert bound.status_code == 201, bound.text
     listed = listed_for_scope(client, headers=auth(token), zone=api_scope, org_id=org["id"])
     assert [item["name"] for item in listed] == [guardrail["name"]]
-    refused = attach(client, created(client)["id"], headers=auth(token), org_id=org["id"])
-    assert refused.status_code == 403, refused.text
+    removed = client.delete(
+        f"/api/v1/guardrails/{guardrail['id']}/attachments/{listed[0]['attachment_id']}",
+        headers=auth(token),
+    )
+    assert removed.status_code == 204, removed.text
+
+    # Another org's bindings are not the org admin's to read or write.
+    elsewhere = attach(client, guardrail["id"], headers=auth(token), org_id=other["id"])
+    assert elsewhere.status_code == 404, elsewhere.text
     outsider = (await user_with_token(committed))[1]
     await committed.commit()
     hidden = client.get(
@@ -374,6 +385,9 @@ async def test_an_org_admin_reads_but_does_not_write_its_org_bindings(
         headers=auth(outsider),
     )
     assert hidden.status_code == 404, hidden.text
+    assert (
+        attach(client, guardrail["id"], headers=auth(outsider), org_id=org["id"]).status_code == 404
+    )
 
 
 # --------------------------------------------------------------------------- cascade and reads

@@ -6,9 +6,10 @@ catalog name. The compiler (`compiler/guardrails.py`) resolves a key's org -> te
 list and each emitted name's own list; a request runs both, at most four entries.
 
 Writing a guardrail needs `ROUTING_MANAGE`; binding one needs the role of its scope: an org
-binding `ORG_MANAGE`, a team binding `TEAM_QUOTA_SET` (org admin and above — a team admin
-binds keys instead), a key binding `TEAM_MEMBERS_MANAGE` (or `SERVICE_ACCOUNT_MANAGE` for a
-service account's key), and a catalog-name binding `ROUTING_MANAGE`. Reading a scope's
+binding `ORG_GUARDRAILS_SET` (the org's admins), a team binding `TEAM_QUOTA_SET` (org admin
+and above — a team admin binds keys instead), a key binding `TEAM_MEMBERS_MANAGE` (or
+`SERVICE_ACCOUNT_MANAGE` for a service account's key), and a catalog-name binding
+`ROUTING_MANAGE`. Reading a scope's
 bindings follows the same scope as reading that scope, so a member sees which guardrails
 their own keys run. Every binding is checked against the per-request cap of four when it is
 written: `compiler.guardrails.cap_violation` answers 409 `guardrail_limit`.
@@ -548,13 +549,14 @@ async def _require_scope(
     """The role the scope needs; 404 before 403, as elsewhere in the API."""
     if scope == "org_id":
         org = await session.get(Org, scope_id)
+        # An org admin reads and binds the org-level guardrails that run on its teams'
+        # keys; anyone else does not learn that the org exists.
+        if org is None or not await authz.is_org_admin(org.id):
+            raise not_found("org not found")
+        if org.deleted_at is not None:
+            raise not_found("org not found")
         if write:
-            await authz.require(Action.ORG_MANAGE)
-        elif org is None or not await authz.is_org_admin(org.id):
-            # An org admin reads the org-level guardrails that run on its teams' keys.
-            raise not_found("org not found")
-        if org is None or org.deleted_at is not None:
-            raise not_found("org not found")
+            await authz.require(Action.ORG_GUARDRAILS_SET, org_id=org.id)
         return
     if scope == "team_id":
         await get_team_or_404(session, authz, scope_id)
@@ -629,9 +631,10 @@ async def create_guardrail_attachment(
 ) -> GuardrailAttachmentOut:
     """Bind the guardrail to one org, team, key or catalog name in one zone.
 
-    The role depends on the scope: an org binding needs an installation admin, a team binding
-    an org admin (`team.quota.set`), a key binding the team's admin (a service account's key
-    its `SERVICE_ACCOUNT_MANAGE` holder), and a catalog-name binding an installation admin.
+    The role depends on the scope: an org binding needs an admin of that org
+    (`org.guardrails.set`), a team binding an org admin (`team.quota.set`), a key binding
+    the team's admin (a service account's key its `SERVICE_ACCOUNT_MANAGE` holder), and a
+    catalog-name binding an installation admin.
     The key must belong to the zone; the name must be a current model, alias or router. A
     binding that would take any request in the zone over four guardrails is refused with 409
     `guardrail_limit`; it is saved only if `GET /guardrail-attachments` then shows it.

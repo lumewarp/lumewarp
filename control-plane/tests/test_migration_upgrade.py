@@ -235,3 +235,58 @@ async def test_drop_max_parallel_keeps_other_limits_and_removes_empty_rows() -> 
     finally:
         await engine.dispose()
         await drop_database(url)
+
+
+async def test_guardrail_action_check_is_validated_without_rejecting_existing_rows() -> None:
+    """0008 adds the CHECK NOT VALID and validates it afterwards; existing rows stay."""
+    url = await create_database()
+    engine = create_async_engine(url)
+    request_id = uuid.uuid4()
+    insert = (
+        "INSERT INTO usage_events ("
+        " request_id, gateway_id, ts, key_id, team_id, zone, owner_kind,"
+        " owner_id, requested, model, endpoint, status, stream, prompt_tokens,"
+        " completion_tokens, cost_nano_usd, cost_known, duration_ms,"
+        " config_version, usage_state, outcome{extra}"
+        " ) VALUES ("
+        " :request_id, 'gw-1', now(), :id, :id, 'default', 'user',"
+        " :id, 'existing-model', 'existing-model', 'chat_completions',"
+        " 200, false, 10, 5, 100, true, 12, 1, 'reported', 'completed'{values}"
+        " )"
+    )
+    try:
+        await migrate.upgrade(engine, "0007")
+        async with engine.begin() as conn:
+            await conn.execute(
+                text(insert.format(extra="", values="")),
+                {"request_id": request_id, "id": uuid.uuid4()},
+            )
+        await migrate.upgrade(engine, "head")
+        async with engine.connect() as conn:
+            validated = (
+                await conn.execute(
+                    text(
+                        "SELECT c.relname, k.convalidated FROM pg_constraint k"
+                        " JOIN pg_class c ON c.oid = k.conrelid"
+                        " WHERE k.conname = 'ck_usage_events_guardrail_action'"
+                    )
+                )
+            ).all()
+            kept = await conn.scalar(
+                text("SELECT guardrail_action FROM usage_events WHERE request_id = :id"),
+                {"id": request_id},
+            )
+        # The parent and every partition carry the constraint, all validated.
+        assert {name for name, _ in validated} >= {"usage_events"}
+        assert len(validated) > 1
+        assert all(ok for _, ok in validated)
+        assert kept is None
+        with pytest.raises(Exception, match="ck_usage_events_guardrail_action"):
+            async with engine.begin() as conn:
+                await conn.execute(
+                    text(insert.format(extra=", guardrail_action", values=", 'bogus'")),
+                    {"request_id": uuid.uuid4(), "id": uuid.uuid4()},
+                )
+    finally:
+        await engine.dispose()
+        await drop_database(url)
