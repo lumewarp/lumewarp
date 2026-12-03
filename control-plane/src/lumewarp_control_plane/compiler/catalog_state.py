@@ -58,8 +58,11 @@ TABLES = (*ENTITY_TABLES, *EDGE_TABLES, *TARGET_TABLES)
 # 7: routers carry `reasoning_default_level`.
 # 8: model deployments live in their own table, and upstreams + MCP servers + A2A agents
 #    carry their zone.
-# 9: routers carry session affinity (`session_affinity`, `session_affinity_header`).
+# 9: routers carry session affinity (`session_affinity`).
 FORMAT_VERSION = 9
+# Columns dropped since without a format change: a sidecar stored before the drop still
+# carries them, and restoring it ignores them.
+_DROPPED_COLUMNS = {"routers": frozenset({"session_affinity_header"})}
 
 
 def _encode(value: Any) -> Any:
@@ -101,11 +104,12 @@ def _decode_state(state: Any) -> dict[str, list[dict[str, Any]]]:
         rows = source[table.name]
         if not isinstance(rows, list):
             raise ValueError(f"catalog_state table {table.name} must be a list")
+        dropped = _DROPPED_COLUMNS.get(table.name, frozenset())
         decoded = []
         for row in rows:
-            if not isinstance(row, dict) or set(row) != set(table.columns.keys()):
+            if not isinstance(row, dict) or set(row) - dropped != set(table.columns.keys()):
                 raise ValueError(f"catalog_state table {table.name} has unexpected columns")
-            values = dict(row)
+            values = {key: value for key, value in row.items() if key not in dropped}
             for column in table.columns:
                 value = values[column.name]
                 if value is None:

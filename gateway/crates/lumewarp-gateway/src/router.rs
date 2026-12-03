@@ -187,11 +187,10 @@ impl AffinityResult {
 }
 
 /// What one router needs at request time for session affinity: its interning
-/// id, the extra header to read, and the pre-registered result counters.
+/// id and the pre-registered result counters.
 pub struct Affinity {
     pub id: u32,
     pub name: Arc<str>,
-    pub header: Option<HeaderName>,
     counters: [Counter; crate::metrics::AFFINITY_RESULTS.len()],
 }
 
@@ -1152,10 +1151,6 @@ impl RoutingTable {
                     Arc::new(Affinity {
                         id: runtime.affinity.router_id(&r.name),
                         name: r.name.as_str().into(),
-                        header: (!r.session_affinity_header.is_empty()).then(|| {
-                            HeaderName::from_bytes(r.session_affinity_header.as_bytes())
-                                .expect("validated session_affinity_header")
-                        }),
                         counters: metrics.affinity_handles(&r.name),
                     })
                 }),

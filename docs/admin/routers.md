@@ -24,7 +24,7 @@ Settings that compile 1:1 into the snapshot (`proto/lumewarp/config/v1/snapshot.
 | `fallback_model_ids` (ordered) | router | `Router.fallbacks` (model names). Needs `retry` with at least 2 attempts |
 | `traffic_split [{name, weight, members}]` | router | `Router.traffic_split`; with a split the router's own `members` stay empty |
 | `sticky` (`none`/`header`/`team`/`key`), `sticky_header` | router | `Router.sticky` / `sticky_header` |
-| `session_affinity`, `session_affinity_header` | router | `Router.session_affinity` / `session_affinity_header`; off by default, and the header is only valid while the switch is on |
+| `session_affinity` | router | `Router.session_affinity`; off by default ([session affinity](#session-affinity)) |
 
 Validation mirrors the gateway's snapshot checks so an accepted write never makes a gateway
 NACK (422 otherwise): health interval >= 1000 ms and 0 < timeout < interval, path absolute
@@ -33,10 +33,10 @@ statuses 400..599 and unique; members and fallbacks exist, are models and are un
 16 splits, names 1..32 of `[A-Za-z0-9_.-]` and unique, each split non-empty, weights >= 0
 summing to more than 0; `sticky_header` (an HTTP header name, stored lower-case) required iff
 `sticky=header`, and any sticky mode needs a split; a `weighted` router needs a positive total
-member weight per split (or over its members without a split); `session_affinity_header`
-must look like `x-<name>-id` in lower case and needs `session_affinity`. PATCH replaces lists
-that are given and keeps omitted fields; `retry: null` removes the policy, leaving
-`sticky=header` drops the sticky header and turning session affinity off drops its header.
+member weight per split (or over its members without a split). PATCH replaces lists
+that are given and keeps omitted fields; `retry: null` removes the policy and leaving
+`sticky=header` drops the sticky header. A `session_affinity_header` in a router create or
+update body is accepted and ignored.
 
 ## Strategies and plugins
 
@@ -168,15 +168,21 @@ the session id also pins the split; the member is then chosen inside it. Retries
 fallbacks keep their order; an attempt that excludes already-tried models hashes over the
 remaining ones.
 
-Session id sources, first match wins:
+Session id sources, first usable value wins:
 
-1. header `x-lumewarp-id`;
-2. the router's `session_affinity_header` (lower-case `x-<name>-id`);
+1. header `x-lumewarp-session-id`;
+2. the first other request header, in the order the request carries them, named
+   `x-session-id` or `x-<name>-session-id`, where `<name>` is letters, digits and hyphens
+   (header names are case-insensitive), for example `x-claude-code-session-id`;
 3. the top-level JSON string body field `session_id` (JSON endpoints; multipart requests
    use headers only).
 
-An empty id or one over 256 bytes counts as no session, and the request routes as if
-affinity were off. The id is never stored or logged; only its 64-bit hash is kept.
+A value that is empty or over 256 bytes is skipped and the next candidate is tried. A header
+name sent more than once is read by its first value only. With no usable value the request has no session and routes as if affinity were off. The id is never
+stored or logged; only its 64-bit hash is kept.
+
+When a request carries several session headers, the first one in the request wins; a
+client chooses explicitly by sending `x-lumewarp-session-id`.
 
 **Moving.** When the hashed-best member is ineligible (unhealthy, breaker open, cooling
 down or already tried), the session lands on the next-scored eligible member and that move

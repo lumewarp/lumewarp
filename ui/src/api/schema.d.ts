@@ -535,7 +535,8 @@ export interface paths {
         /**
          * Update Upstream
          * @description Requires an installation admin. Changing the address or the credential clears the stored
-         *     health results of the upstream's models.
+         *     health results of the upstream's models. Changing `kind` to `openai` answers 400
+         *     `upstream_kind_incompatible` while a passthrough model is deployed on it.
          */
         patch: operations["updateUpstream"];
         trace?: never;
@@ -682,7 +683,8 @@ export interface paths {
          * @description Requires an installation admin. A rename keeps every reference, since grants, aliases and
          *     routers refer to the model by id; `keep_old_name_as_alias` also leaves the old name
          *     callable. Changing `model_type` answers 409 `model_type_in_use` while a router uses the
-         *     model.
+         *     model, and changing it to `passthrough` answers 400 `upstream_kind_incompatible` while the
+         *     model is deployed on an `openai` upstream.
          */
         patch: operations["updateModel"];
         trace?: never;
@@ -769,6 +771,7 @@ export interface paths {
          * @description Create or replace the model's deployment in one zone: the upstream model that serves
          *     it there. Requires an installation admin. The upstream must belong to the same zone;
          *     changing it clears the deployment's stored Test now result. Only that zone recompiles.
+         *     A passthrough model on an `openai` upstream answers 400 `upstream_kind_incompatible`.
          */
         put: operations["putModelDeployment"];
         post?: never;
@@ -5588,15 +5591,10 @@ export interface components {
             sticky_header?: string | null;
             /**
              * Session Affinity
-             * @description Route every request with a session id to the same member model, with or without a traffic split.
+             * @description Route every request with a session id to the same member model, with or without a traffic split. The id is `x-lumewarp-session-id`, then the first other `x-session-id` or `x-<name>-session-id` request header, then the body's `session_id`.
              * @default false
              */
             session_affinity: boolean;
-            /**
-             * Session Affinity Header
-             * @description Extra request header read as a session id after `x-lumewarp-id`; must look like `x-<name>-id` and needs `session_affinity`.
-             */
-            session_affinity_header?: string | null;
             /**
              * Plugin Timeout Ms
              * @description WASM strategy only: how long one pick may run, in ms; 0 = the gateway default (60 s).
@@ -5678,14 +5676,9 @@ export interface components {
             sticky_header: string | null;
             /**
              * Session Affinity
-             * @description Route every request with a session id to the same member model.
+             * @description Route every request with a session id to the same member model. The id is `x-lumewarp-session-id`, then the first other `x-session-id` or `x-<name>-session-id` request header, then the body's `session_id`.
              */
             session_affinity: boolean;
-            /**
-             * Session Affinity Header
-             * @description Extra request header read as a session id after `x-lumewarp-id`; null = none.
-             */
-            session_affinity_header: string | null;
             /**
              * Plugin Timeout Ms
              * @description One strategy call's timeout in ms; 0 = the gateway's 60 s default.
@@ -5773,14 +5766,9 @@ export interface components {
             sticky_header?: string | null;
             /**
              * Session Affinity
-             * @description Route every request with a session id to the same member model, with or without a traffic split.
+             * @description Route every request with a session id to the same member model, with or without a traffic split. The id is `x-lumewarp-session-id`, then the first other `x-session-id` or `x-<name>-session-id` request header, then the body's `session_id`.
              */
             session_affinity?: boolean | null;
-            /**
-             * Session Affinity Header
-             * @description Extra request header read as a session id after `x-lumewarp-id`; must look like `x-<name>-id` and needs `session_affinity`.
-             */
-            session_affinity_header?: string | null;
             /**
              * Plugin Timeout Ms
              * @description WASM strategy only: how long one pick may run, in ms; 0 = the gateway default (60 s).

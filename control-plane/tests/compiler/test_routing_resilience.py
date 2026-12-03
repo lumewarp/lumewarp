@@ -277,14 +277,9 @@ async def test_session_affinity(factory) -> None:
     async with factory() as s, s.begin():
         plain = await add_router(s, "plain", [("a", None), ("b", None)])
         plain.session_affinity = True
-        custom = await add_router(s, "custom", [("a", None)])
-        custom.session_affinity = True
-        custom.session_affinity_header = "x-conversation-id"
     snap = (await compile_(factory)).snapshot
     # Valid with no traffic split, and no traffic_split capability is implied.
     assert router_of(snap, "plain").session_affinity
-    assert router_of(snap, "plain").session_affinity_header == ""
-    assert router_of(snap, "custom").session_affinity_header == "x-conversation-id"
     assert "session_affinity" in snap.required_capabilities
     assert "traffic_split" not in snap.required_capabilities
 
@@ -305,21 +300,6 @@ async def test_session_affinity_with_traffic_split(factory) -> None:
         "strategy:weighted",
         "traffic_split",
     ]
-
-
-async def test_session_affinity_header_validation(factory) -> None:
-    await seed_scope(factory)
-    async with factory() as s, s.begin():
-        await add_router(s, "llama", [("a", None)])
-    snap = (await compile_(factory)).snapshot
-    snap.routers[0].session_affinity_header = "x-session-id"
-    snap.required_capabilities.append("session_affinity")
-    with pytest.raises(SnapshotInvalid, match="without session_affinity"):
-        validate_snapshot(snap, max_bytes=1 << 20, max_keys=10)
-    snap.routers[0].session_affinity = True
-    snap.routers[0].session_affinity_header = "X-Session-Id"
-    with pytest.raises(SnapshotInvalid, match="invalid session_affinity_header"):
-        validate_snapshot(snap, max_bytes=1 << 20, max_keys=10)
 
 
 async def test_split_without_valid_models_leaves_router_out(factory) -> None:
@@ -372,7 +352,6 @@ async def test_all_capabilities_together(factory) -> None:
         deployment.chat_check_timeout_ms = 5000
         main.reasoning_default_level = "high"
         main.session_affinity = True
-        main.session_affinity_header = "x-conversation-id"
     snap = (await compile_(factory)).snapshot
     assert list(snap.required_capabilities) == sorted(
         SUPPORTED_CAPABILITIES
@@ -599,13 +578,6 @@ INVALID = {
     "bad reasoning level": lambda s: setattr(
         s.routers[0], "reasoning_default_level", "not a level"
     ),
-    "affinity header without the switch": lambda s: setattr(
-        s.routers[0], "session_affinity_header", "x-session-id"
-    ),
-    "affinity header is not lower-case x-name-id": lambda s: (
-        setattr(s.routers[0], "session_affinity", True),
-        setattr(s.routers[0], "session_affinity_header", "X-Session-Id"),
-    ),
     "reasoning level outside the members": lambda s: (
         s.models[0].reasoning_effort.CopyFrom(
             pb.ReasoningEffort(
@@ -638,7 +610,6 @@ def test_validate_accepts_full_routing_snapshot() -> None:
     r.sticky = pb.STICKY_BY_HEADER
     r.sticky_header = "x-session"
     r.session_affinity = True
-    r.session_affinity_header = "x-conversation-id"
     r.reasoning_default_level = "none"
     r.retry.CopyFrom(pb.RetryPolicy(max_attempts=5, retry_on_status=[400, 599]))
     r.fallbacks.append("b")

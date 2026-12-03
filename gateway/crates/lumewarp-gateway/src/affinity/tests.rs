@@ -11,45 +11,113 @@ use crate::balance;
 fn headers(values: &[(&'static str, &str)]) -> HeaderMap {
     let mut map = HeaderMap::new();
     for (name, value) in values {
-        map.insert(*name, HeaderValue::from_str(value).unwrap());
+        map.append(
+            HeaderName::from_static(name),
+            HeaderValue::from_str(value).unwrap(),
+        );
     }
     map
 }
 
+fn hash_of(value: &str) -> Option<u64> {
+    Some(balance::sticky_hash(value.as_bytes()))
+}
+
 #[test]
 fn session_sources_are_checked_in_order() {
-    let custom = HeaderName::from_static("x-conversation-id");
-    let map = headers(&[(SESSION_HEADER, "main"), ("x-conversation-id", "custom")]);
-    assert_eq!(
-        session_hash(&map, Some(&custom), || Some("body".into())),
-        Some(balance::sticky_hash(b"main"))
-    );
-    let map = headers(&[("x-conversation-id", "custom")]);
-    assert_eq!(
-        session_hash(&map, Some(&custom), || Some("body".into())),
-        Some(balance::sticky_hash(b"custom"))
-    );
-    assert_eq!(
-        session_hash(&HeaderMap::new(), None, || Some("body".into())),
-        Some(balance::sticky_hash(b"body"))
-    );
-    assert_eq!(session_hash(&HeaderMap::new(), None, || None), None);
-    // An empty or oversized value is no match; the next source is tried.
-    let map = headers(&[(SESSION_HEADER, ""), ("x-conversation-id", "custom")]);
-    assert_eq!(
-        session_hash(&map, Some(&custom), || None),
-        Some(balance::sticky_hash(b"custom"))
-    );
+    let body = || Some(Cow::Borrowed("body"));
+    // `x-lumewarp-session-id` wins wherever it sits in the request, then
+    // another session header, then the body.
+    let map = headers(&[
+        ("x-claude-code-session-id", "generic"),
+        (SESSION_HEADER, "main"),
+    ]);
+    assert_eq!(session_hash(&map, body), hash_of("main"));
+    let map = headers(&[("x-claude-code-session-id", "generic")]);
+    assert_eq!(session_hash(&map, body), hash_of("generic"));
+    assert_eq!(session_hash(&HeaderMap::new(), body), hash_of("body"));
+    assert_eq!(session_hash(&HeaderMap::new(), || None), None);
+}
+
+#[test]
+fn only_session_id_headers_are_read() {
+    for name in [
+        "x-lumewarp-id",
+        "x-request-id",
+        "x-trace-id",
+        "x-datadog-trace-id",
+        "x-conversation-id",
+        "x-id",
+        "x--session-id",
+        "x-sessionid",
+        "x-mysession-id",
+        "session-id",
+        "x-session",
+        "x-session-ids",
+        "x-session_key-session-id",
+        "ax-session-id",
+    ] {
+        let map = headers(&[(name, "value")]);
+        assert_eq!(session_hash(&map, || None), None, "{name}");
+    }
+    for name in [
+        "x-session-id",
+        "x-a-session-id",
+        "x-claude-code-session-id",
+        "x-parent-session-id",
+        "x-open-webui-2-session-id",
+    ] {
+        let map = headers(&[(name, "value")]);
+        assert_eq!(session_hash(&map, || None), hash_of("value"), "{name}");
+    }
+}
+
+#[test]
+fn the_first_matching_header_in_request_order_wins() {
+    // `HeaderMap` yields names in first-appearance order, also when a later
+    // line repeats an earlier name and after enough names to grow the map.
+    let mut values = vec![
+        ("x-zulu-session-id", "zulu"),
+        ("x-alpha-session-id", "alpha"),
+    ];
+    assert_eq!(session_hash(&headers(&values), || None), hash_of("zulu"));
+    values.reverse();
+    assert_eq!(session_hash(&headers(&values), || None), hash_of("alpha"));
+
+    let names: Vec<String> = (0..64).map(|i| format!("x-h{i}-session-id")).collect();
+    let mut map = HeaderMap::new();
+    for name in &names {
+        map.append(
+            HeaderName::from_bytes(name.as_bytes()).unwrap(),
+            HeaderValue::from_str(name).unwrap(),
+        );
+    }
+    map.append("x-h0-session-id", HeaderValue::from_static("repeated"));
+    let order: Vec<&str> = map.keys().map(HeaderName::as_str).collect();
+    assert_eq!(order, names);
+    assert_eq!(session_hash(&map, || None), hash_of("x-h0-session-id"));
+}
+
+#[test]
+fn unusable_values_fall_through_to_the_next_candidate() {
+    let longest = "s".repeat(MAX_SESSION_BYTES);
     let huge = "s".repeat(MAX_SESSION_BYTES + 1);
-    let map = headers(&[(SESSION_HEADER, &huge)]);
-    assert_eq!(
-        session_hash(&map, None, || Some(Cow::Borrowed("body"))),
-        Some(balance::sticky_hash(b"body"))
-    );
-    assert_eq!(
-        session_hash(&map, None, || Some(Cow::Borrowed(huge.as_str()))),
-        None
-    );
+    for unusable in ["", huge.as_str()] {
+        let map = headers(&[
+            (SESSION_HEADER, unusable),
+            ("x-first-session-id", unusable),
+            ("x-second-session-id", "second"),
+        ]);
+        assert_eq!(session_hash(&map, || None), hash_of("second"));
+        let map = headers(&[("x-first-session-id", unusable)]);
+        assert_eq!(
+            session_hash(&map, || Some(Cow::Borrowed("body"))),
+            hash_of("body")
+        );
+        assert_eq!(session_hash(&map, || Some(Cow::Borrowed(unusable))), None);
+    }
+    let map = headers(&[("x-first-session-id", &longest)]);
+    assert_eq!(session_hash(&map, || None), hash_of(&longest));
 }
 
 #[test]
@@ -123,4 +191,46 @@ fn an_expired_remote_override_is_not_merged() {
     overrides.merge(router, 7, "b".into(), 2_000, 2_000);
     assert_eq!(overrides.len(), 0);
     assert_eq!(overrides.lookup(router, 7, 0), None);
+}
+
+#[test]
+fn mixed_case_names_on_the_wire_are_read() {
+    // hyper parses names with `HeaderName::from_bytes`, which lower-cases them.
+    let mut map = HeaderMap::new();
+    for (name, value) in [
+        ("X-Request-Id", "per-request"),
+        ("X-Claude-Code-Session-Id", "chat"),
+    ] {
+        map.append(
+            HeaderName::from_bytes(name.as_bytes()).unwrap(),
+            HeaderValue::from_static(value),
+        );
+    }
+    assert_eq!(session_hash(&map, || None), hash_of("chat"));
+}
+
+#[test]
+fn a_repeated_name_is_read_by_its_first_value_only() {
+    // An unusable first value skips the name, not just the value.
+    let map = headers(&[("x-session-id", ""), ("x-session-id", "s1")]);
+    assert_eq!(session_hash(&map, || None), None);
+    let map = headers(&[
+        ("x-session-id", ""),
+        ("x-session-id", "s1"),
+        ("x-chat-session-id", "chat"),
+    ]);
+    assert_eq!(session_hash(&map, || None), hash_of("chat"));
+}
+
+#[test]
+fn the_header_scan_does_not_allocate() {
+    let map = headers(&[
+        ("content-type", "application/json"),
+        ("x-request-id", "per-request"),
+        ("x-datadog-trace-id", "trace"),
+        ("x-claude-code-session-id", "chat"),
+    ]);
+    let ((allocations, _), hash) = crate::test_alloc::count(|| session_hash(&map, || None));
+    assert_eq!(hash, hash_of("chat"));
+    assert_eq!(allocations, 0);
 }

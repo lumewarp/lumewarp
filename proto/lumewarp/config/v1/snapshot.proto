@@ -302,15 +302,14 @@ message Router {
   // best-scored member stays on the model it moved to once that model is
   // healthy again. With traffic splits and sticky = STICKY_BY_NONE the session
   // id also pins the split. The session id is the first of the header
-  // "x-lumewarp-id", `session_affinity_header`, and the top-level JSON string
-  // field `session_id` (JSON endpoints only; empty or over 256 bytes is none).
+  // "x-lumewarp-session-id", the first other request header named x-session-id
+  // or x-<name>-session-id (request order),
+  // and the top-level JSON string field `session_id` (JSON endpoints only). A value
+  // that is empty or over 256 bytes is skipped.
   // Capability "session_affinity".
   bool session_affinity = 16;
-  // Extra request header read for a session id after "x-lumewarp-id"; must
-  // match ^x-[a-z0-9-]+-id$ (for example "x-conversation-id"). Empty means only
-  // "x-lumewarp-id" and the body field. Only valid with session_affinity.
-  // Capability "session_affinity".
-  string session_affinity_header = 17;
+  reserved 17;
+  reserved "session_affinity_header";
   // Guardrails attached to this name; the members' and fallbacks' lists are
   // not inherited. Ids reference Snapshot.guardrails. Required capability
   // "guardrail".

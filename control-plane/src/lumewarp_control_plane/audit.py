@@ -77,7 +77,6 @@ _ROUTER_SETTINGS: dict[str, DetailSpec] = {
     "sticky": None,
     "sticky_header": None,
     "session_affinity": None,
-    "session_affinity_header": None,
 }
 
 # Every `audit.record(action=...)` call site must have an entry here; an unknown action

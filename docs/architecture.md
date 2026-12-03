@@ -174,7 +174,7 @@ API key 建立時綁定一個 zone，rotate 不會更換 zone；compiler 只把�
 - 策略是 gateway 的 plugin（`docs/router-strategies.md`）：`weighted`、`least_in_flight`、`lowest_latency`、`vllm_load` 是 native，其他策略是 WASM 元件，放在 `LUMEWARP_ROUTER_PLUGIN_DIR`，開機載入，換策略不必重 build gateway，proto、control plane、UI 都不用改。Retry、fallback、traffic split 只在 router 上；直接呼叫 model 就是一次嘗試。
 - 策略：加權、最低延遲（EWMA）、最少進行中請求、vLLM 負載感知；依 team、header、輸入 token 數條件分流（延後）。
 - 彈性：fallback 鏈、有上限的重試、circuit breaker、主動健康檢查、尊重 Retry-After。
-- cache 親和：相同 session 或 prompt 前綴黏在同一 model（延後）。
+- 親和：相同 session 黏在同一 model（session affinity，已實作，見「路由（gateway + control plane）」）；依 prompt 前綴的 cache 親和延後。
 - 變更即設定版本，可回滾；路由層百分比切流（traffic split，可依 header／team／key sticky）已實作，設定版本 canary 延後。
 
 ### MCP gateway
@@ -421,6 +421,7 @@ Lumewarp 自己不判斷「壅塞」或「掛了」；那是 Prometheus 規則�
   回應的 attempt。回應的 `model` 見下節。
 - `LOWEST_LATENCY`：每個 model 的回應標頭時間 EWMA，power of two choices。`VLLM_LOAD`：每秒背景抓取 vLLM `/metrics`（`num_requests_waiting`、KV cache 使用率），power of two choices；抓取失敗或超過 3 秒未更新就退回 in-flight 比較。
 - traffic split：依權重選 split，再在 split 內依策略選 model；sticky 依 header／team／key 的固定種子雜湊。重試先留在同一 split，再換其他 split，最後才走 fallback。
+- session affinity（router 的 `session_affinity`）：以加權 rendezvous 雜湊選 model，各 replica 不需共享狀態即一致；最佳成員不可用而移轉時記在 process 內有上限的 override 表，設有共享限流 Redis 時由背景工作交換。session id 依序取 `x-lumewarp-session-id`、依請求順序第一個其他的 `x-session-id` 或 `x-<name>-session-id` header（name 為字母、數字、`-`，header 名稱不分大小寫）、JSON body 頂層的 `session_id`（僅 JSON 端點）；空值或超過 256 bytes 就試下一個。只認 `-session-id` 結尾，request／trace id 不會被當成 session。沒有 per-router 的 header 設定；只保存 id 的 64-bit 雜湊。
 - Bench A6（quick ×3，1000 RPS，含認證）：非串流 overhead p99 −0.07 ms（雜訊範圍），串流 TTFT overhead p99 3.3 ms；LiteLLM 同機飽和。
   路由功能完成時在 main 跑 full ×3（含認證）：1000 RPS 非串流 overhead p99 0.20 ms
   （A6 通過），300 RPS 0.28 ms；10000 RPS 時 lumewarp 與 direct 都達到目標速率。

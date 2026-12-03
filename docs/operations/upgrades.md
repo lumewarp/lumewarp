@@ -39,6 +39,17 @@ backup to roll back.
   the limit. Old and new gateways can share the shared-limits Redis during a rolling
   upgrade: the rpm/tpm keys and value formats are unchanged, and a new gateway simply
   stops writing the removed in-flight hash.
+- **`20261203_0010` (session headers).** Drops `routers.session_affinity_header`; the
+  routers and their `session_affinity` switch are kept. The gateway reads
+  `x-lumewarp-session-id` and any `x-session-id` or `x-<name>-session-id` header instead
+  ([session affinity](../admin/routers.md#session-affinity)); `x-lumewarp-id` is no longer
+  read, and a stored header of another shape (such as `x-conversation-id`) stops working, so
+  clients send one of the session headers. Upgrade the gateways before the control plane: an
+  older gateway that receives a snapshot without the header reads only `x-lumewarp-id` and
+  the body `session_id`. The old control plane still reads the column,
+  so stop it (or scale it to 0) before migrating; otherwise it answers with errors until the
+  new version replaces it. A standalone gateway YAML with `session_affinity_header` still
+  loads: the key is ignored with a startup warning.
 
 After upgrading: set `LUMEWARP_USAGE_RETENTION_DAYS` if usage history should be bounded
 (default keeps everything, as before); give the gateways a persistent state directory so the
