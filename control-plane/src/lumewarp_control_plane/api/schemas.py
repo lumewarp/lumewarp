@@ -687,8 +687,6 @@ class KeyCreated(ApiModel):
 INT32_MAX = 2**31 - 1
 # RFC 9110 token: what the gateway accepts as a header name (hyper HeaderName).
 _HEADER_TOKEN = re.compile(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+")
-# A session-affinity header (snapshot.rs::valid_session_affinity_header).
-SESSION_AFFINITY_HEADER = re.compile(r"x-[a-z0-9-]+-id")
 # Split names are metric labels on the gateway (snapshot.rs::validate_split).
 _SPLIT_NAME = re.compile(r"[A-Za-z0-9_.-]{1,32}")
 MAX_SPLITS = 16
@@ -1484,17 +1482,7 @@ def _sticky_header(value: str | None) -> str | None:
     return value.lower()
 
 
-def _session_affinity_header(value: str | None) -> str | None:
-    if value is None:
-        return None
-    value = value.lower()
-    if not SESSION_AFFINITY_HEADER.fullmatch(value):
-        raise ValueError("session_affinity_header must look like x-<name>-id (lower-case)")
-    return value
-
-
 StickyHeader = Annotated[str, Field(max_length=200)]
-SessionAffinityHeader = Annotated[str, Field(max_length=200)]
 Splits = Annotated[list[TrafficSplitIn], AfterValidator(_check_splits)]
 
 
@@ -1503,7 +1491,17 @@ StrategyName = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,62}$")]
 ReasoningLevel = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,31}$")]
 
 
-class RouterCreate(ApiModel):
+class _RouterBody(ApiModel):
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_removed_fields(cls, data: Any) -> Any:
+        """`session_affinity_header` no longer exists; clients still sending it are not refused."""
+        if isinstance(data, dict):
+            return {k: v for k, v in data.items() if k != "session_affinity_header"}
+        return data
+
+
+class RouterCreate(_RouterBody):
     name: ModelName
     strategy: StrategyName = "weighted"
     params: Params = Field(default_factory=dict)
@@ -1519,7 +1517,6 @@ class RouterCreate(ApiModel):
     sticky: StickyBy = StickyBy.NONE
     sticky_header: StickyHeader | None = None
     session_affinity: bool = False
-    session_affinity_header: SessionAffinityHeader | None = None
     # WASM strategy only: how long one `pick` may run; 0 = the gateway default (60 s).
     plugin_timeout_ms: int = Field(default=0, ge=0, le=INT32_MAX)
     reasoning_default_level: ReasoningLevel | None = None
@@ -1530,13 +1527,8 @@ class RouterCreate(ApiModel):
     def _header(cls, value: str | None) -> str | None:
         return _sticky_header(value)
 
-    @field_validator("session_affinity_header")
-    @classmethod
-    def _affinity_header(cls, value: str | None) -> str | None:
-        return _session_affinity_header(value)
 
-
-class RouterUpdate(ApiModel):
+class RouterUpdate(_RouterBody):
     """PATCH: omitted fields are unchanged; lists replace the stored list; `retry` and
     `sticky_header` accept null to remove the setting.
     """
@@ -1551,7 +1543,6 @@ class RouterUpdate(ApiModel):
     sticky: StickyBy | None = None
     sticky_header: StickyHeader | None = None
     session_affinity: bool | None = None
-    session_affinity_header: SessionAffinityHeader | None = None
     plugin_timeout_ms: int | None = Field(default=None, ge=0, le=INT32_MAX)
     reasoning_default_level: ReasoningLevel | None = None
     force: bool = _force_field()
@@ -1560,11 +1551,6 @@ class RouterUpdate(ApiModel):
     @classmethod
     def _header(cls, value: str | None) -> str | None:
         return _sticky_header(value)
-
-    @field_validator("session_affinity_header")
-    @classmethod
-    def _affinity_header(cls, value: str | None) -> str | None:
-        return _session_affinity_header(value)
 
 
 class RouterOut(ReadModel):
@@ -1580,11 +1566,11 @@ class RouterOut(ReadModel):
     sticky: StickyBy
     sticky_header: str | None
     session_affinity: bool = Field(
-        description="Route every request with a session id to the same member model."
-    )
-    session_affinity_header: str | None = Field(
         description=(
-            "Extra request header read as a session id after `x-lumewarp-id`; null = none."
+            "Route every request with a session id to the same member model. The id is"
+            " `x-lumewarp-session-id`, then the first other"
+            " `x-session-id` or `x-<name>-session-id` request header, then the body's"
+            " `session_id`."
         )
     )
     plugin_timeout_ms: int = Field(

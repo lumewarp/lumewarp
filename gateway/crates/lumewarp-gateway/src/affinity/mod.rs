@@ -25,15 +25,15 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use hyper::{header::HeaderName, HeaderMap};
+use hyper::HeaderMap;
 
 use crate::balance;
 
 pub mod sync;
 pub use sync::spawn;
 
-/// The session id read before any configured header.
-pub const SESSION_HEADER: &str = "x-lumewarp-id";
+/// The session id read before any other session header.
+pub const SESSION_HEADER: &str = "x-lumewarp-session-id";
 /// A longer session id is ignored (treated as no session).
 pub const MAX_SESSION_BYTES: usize = 256;
 
@@ -109,29 +109,51 @@ impl Config {
 }
 
 /// The session hash, computed once per request from the first source that
-/// carries a usable value: `x-lumewarp-id`, then the router's configured
-/// header, then the JSON body's top-level `session_id`. Empty or over
-/// [`MAX_SESSION_BYTES`] bytes is no session. Allocation-free for headers; an
+/// carries a usable value: `x-lumewarp-session-id`, then the first other
+/// `x-session-id` or
+/// `x-<name>-session-id` header in request order (see [`session_header_name`]),
+/// then the JSON body's
+/// top-level `session_id`. Empty or over [`MAX_SESSION_BYTES`] bytes is no
+/// session, and the next candidate is tried. Allocation-free for headers; an
 /// escaped body string (a `Cow::Owned`) only allocates what serde already did.
 pub fn session_hash<'a>(
     headers: &HeaderMap,
-    custom: Option<&HeaderName>,
     body: impl FnOnce() -> Option<Cow<'a, str>>,
 ) -> Option<u64> {
     let raw = headers.get(SESSION_HEADER).map(|value| value.as_bytes());
     if let Some(hash) = raw.and_then(hash_session) {
         return Some(hash);
     }
-    if let Some(name) = custom {
-        if let Some(hash) = headers
-            .get(name)
-            .map(|value| value.as_bytes())
-            .and_then(hash_session)
-        {
-            return Some(hash);
-        }
+    // `keys` yields each name once, in first-appearance order, as long as
+    // nothing was removed from the map (removal swaps the last name into the
+    // hole). The value is the name's first, as for `x-lumewarp-session-id`.
+    let generic = headers
+        .keys()
+        .filter(|name| session_header_name(name.as_str()))
+        .find_map(|name| hash_session(headers.get(name)?.as_bytes()));
+    if generic.is_some() {
+        return generic;
     }
     body().and_then(|text| hash_session(text.as_bytes()))
+}
+
+/// Whether the scan reads this header: `x-session-id`, or lower-case `x-`, a
+/// non-empty lower-case/digit/hyphen name, then `-session-id`. Request and
+/// trace ids never match. [`SESSION_HEADER`] matches too; it was read first.
+fn session_header_name(name: &str) -> bool {
+    let Some(prefix) = name
+        .strip_prefix("x-")
+        .and_then(|rest| rest.strip_suffix("session-id"))
+    else {
+        return false;
+    };
+    prefix.is_empty()
+        || prefix.strip_suffix('-').is_some_and(|vendor| {
+            !vendor.is_empty()
+                && vendor
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
 }
 
 fn hash_session(bytes: &[u8]) -> Option<u64> {

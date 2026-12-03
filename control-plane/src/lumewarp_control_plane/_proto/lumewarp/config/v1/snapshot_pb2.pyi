@@ -292,7 +292,7 @@ class RouterMember(_message.Message):
     def __init__(self, model: _Optional[str] = ..., weight: _Optional[int] = ..., params_json: _Optional[str] = ...) -> None: ...
 
 class Router(_message.Message):
-    __slots__ = ("name", "members", "strategy", "params_json", "retry", "fallbacks", "traffic_split", "sticky", "sticky_header", "plugin_timeout_ms", "reasoning_default_level", "session_affinity", "session_affinity_header", "guardrail_ids")
+    __slots__ = ("name", "members", "strategy", "params_json", "retry", "fallbacks", "traffic_split", "sticky", "sticky_header", "plugin_timeout_ms", "reasoning_default_level", "session_affinity", "guardrail_ids")
     NAME_FIELD_NUMBER: _ClassVar[int]
     MEMBERS_FIELD_NUMBER: _ClassVar[int]
     STRATEGY_FIELD_NUMBER: _ClassVar[int]
@@ -305,7 +305,6 @@ class Router(_message.Message):
     PLUGIN_TIMEOUT_MS_FIELD_NUMBER: _ClassVar[int]
     REASONING_DEFAULT_LEVEL_FIELD_NUMBER: _ClassVar[int]
     SESSION_AFFINITY_FIELD_NUMBER: _ClassVar[int]
-    SESSION_AFFINITY_HEADER_FIELD_NUMBER: _ClassVar[int]
     GUARDRAIL_IDS_FIELD_NUMBER: _ClassVar[int]
     name: str
     members: _containers.RepeatedCompositeFieldContainer[RouterMember]
@@ -319,9 +318,8 @@ class Router(_message.Message):
     plugin_timeout_ms: int
     reasoning_default_level: str
     session_affinity: bool
-    session_affinity_header: str
     guardrail_ids: _containers.RepeatedScalarFieldContainer[str]
-    def __init__(self, name: _Optional[str] = ..., members: _Optional[_Iterable[_Union[RouterMember, _Mapping]]] = ..., strategy: _Optional[str] = ..., params_json: _Optional[str] = ..., retry: _Optional[_Union[RetryPolicy, _Mapping]] = ..., fallbacks: _Optional[_Iterable[str]] = ..., traffic_split: _Optional[_Iterable[_Union[TrafficSplit, _Mapping]]] = ..., sticky: _Optional[_Union[StickyBy, str]] = ..., sticky_header: _Optional[str] = ..., plugin_timeout_ms: _Optional[int] = ..., reasoning_default_level: _Optional[str] = ..., session_affinity: _Optional[bool] = ..., session_affinity_header: _Optional[str] = ..., guardrail_ids: _Optional[_Iterable[str]] = ...) -> None: ...
+    def __init__(self, name: _Optional[str] = ..., members: _Optional[_Iterable[_Union[RouterMember, _Mapping]]] = ..., strategy: _Optional[str] = ..., params_json: _Optional[str] = ..., retry: _Optional[_Union[RetryPolicy, _Mapping]] = ..., fallbacks: _Optional[_Iterable[str]] = ..., traffic_split: _Optional[_Iterable[_Union[TrafficSplit, _Mapping]]] = ..., sticky: _Optional[_Union[StickyBy, str]] = ..., sticky_header: _Optional[str] = ..., plugin_timeout_ms: _Optional[int] = ..., reasoning_default_level: _Optional[str] = ..., session_affinity: _Optional[bool] = ..., guardrail_ids: _Optional[_Iterable[str]] = ...) -> None: ...
 
 class RetryPolicy(_message.Message):
     __slots__ = ("max_attempts", "retry_on_status", "total_timeout_ms")

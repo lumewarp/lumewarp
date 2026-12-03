@@ -348,10 +348,10 @@ pub struct Router {
     /// model is eligible. Capability `session_affinity`.
     #[serde(default)]
     pub session_affinity: bool,
-    /// Extra request header read as a session id after `x-lumewarp-id`; must
-    /// match `^x-[a-z0-9-]+-id$`. Empty = headers plus the body `session_id`.
+    /// Removed setting, accepted so existing files load: ignored with a
+    /// startup warning. Any `x-<name>-session-id` header is read now.
     #[serde(default)]
-    pub session_affinity_header: String,
+    pub session_affinity_header: Option<serde::de::IgnoredAny>,
     /// WASM strategies: how long one `pick` may run; 0 = 60 s.
     #[serde(default)]
     pub plugin_timeout_ms: u32,
@@ -827,6 +827,15 @@ impl Config {
     pub fn into_parts(self) -> Result<(LocalSettings, Snapshot), ConfigError> {
         let settings = self.local_settings()?;
         let snapshot = self.to_snapshot()?;
+        for router in &self.routers {
+            if router.session_affinity_header.is_some() {
+                tracing::warn!(
+                    router = %router.name,
+                    "session_affinity_header is no longer used and is ignored: \
+                     session affinity reads any x-<name>-session-id header"
+                );
+            }
+        }
         Ok((settings, snapshot))
     }
 
@@ -1073,7 +1082,6 @@ impl Config {
                 } as i32,
                 sticky_header: r.sticky_header.clone(),
                 session_affinity: r.session_affinity,
-                session_affinity_header: r.session_affinity_header.clone(),
                 plugin_timeout_ms: r.plugin_timeout_ms,
                 reasoning_default_level: r.reasoning_default_level.clone(),
                 guardrail_ids: Vec::new(),
@@ -1237,9 +1245,7 @@ impl Config {
                     ),
                     (
                         "session_affinity",
-                        self.routers
-                            .iter()
-                            .any(|r| r.session_affinity || !r.session_affinity_header.is_empty()),
+                        self.routers.iter().any(|r| r.session_affinity),
                     ),
                     (
                         "vllm_load",
@@ -1425,6 +1431,18 @@ routers:
     #[test]
     fn session_affinity_yaml_compiles_its_capability() {
         let (_, s) = Config::parse(
+            "routers: [{name: public, members: [{model: d}], session_affinity: true}]",
+        )
+        .unwrap();
+        assert!(s.routers[0].session_affinity);
+        assert!(s
+            .required_capabilities
+            .contains(&"session_affinity".to_string()));
+    }
+
+    #[test]
+    fn removed_session_affinity_header_key_still_loads() {
+        let (_, s) = Config::parse(
             r#"
 routers:
   - name: public
@@ -1435,17 +1453,13 @@ routers:
         )
         .unwrap();
         assert!(s.routers[0].session_affinity);
-        assert_eq!(s.routers[0].session_affinity_header, "x-conversation-id");
-        assert!(s
-            .required_capabilities
-            .contains(&"session_affinity".to_string()));
-        // The header alone still declares the capability; the gateway
-        // validation rejects the combination later.
+        // On its own it does nothing: no capability, nothing to reject.
         let (_, s) = Config::parse(
-            r#"routers: [{name: public, members: [{model: d}], session_affinity_header: x-conversation-id}]"#,
+            "routers: [{name: public, members: [{model: d}], session_affinity_header: x-conversation-id}]",
         )
         .unwrap();
-        assert!(s
+        assert!(!s.routers[0].session_affinity);
+        assert!(!s
             .required_capabilities
             .contains(&"session_affinity".to_string()));
     }

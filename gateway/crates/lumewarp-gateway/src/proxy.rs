@@ -738,10 +738,12 @@ pub async fn forward(
         );
     }
     let router = &*called.target;
-    // Only an affinity router reads a session id; headers first, then the
-    // configured header, then the JSON body field.
-    let session = router.affinity.as_ref().and_then(|affinity| {
-        crate::affinity::session_hash(&parts.headers, affinity.header.as_ref(), || {
+    // Only an affinity router reads a session id: `x-lumewarp-session-id`, then
+    // another `x-session-id` or `x-<name>-session-id` header, then the JSON body field. Keep this before any
+    // `parts.headers.remove`: removal reorders `HeaderMap::keys`, which the scan
+    // relies on for request order.
+    let session = router.affinity.as_ref().and_then(|_| {
+        crate::affinity::session_hash(&parts.headers, || {
             fields.is_some().then(|| body_session_id(&body)).flatten()
         })
     });

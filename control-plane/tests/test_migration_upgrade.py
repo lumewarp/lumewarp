@@ -27,7 +27,7 @@ async def test_downgrade_is_refused() -> None:
 
 
 async def test_router_session_affinity_upgrade_keeps_existing_routers() -> None:
-    """The new columns default off for rows written before the revision."""
+    """The switch defaults off for rows written before the revision."""
     url = await create_database()
     engine = create_async_engine(url)
     name_id = uuid.uuid4()
@@ -46,14 +46,62 @@ async def test_router_session_affinity_upgrade_keeps_existing_routers() -> None:
         async with engine.connect() as conn:
             row = (
                 await conn.execute(
-                    text(
-                        "SELECT session_affinity, session_affinity_header FROM routers"
-                        " WHERE name_id = :id"
-                    ),
+                    text("SELECT session_affinity FROM routers WHERE name_id = :id"),
                     {"id": name_id},
                 )
             ).one()
-        assert row == (False, None)
+        assert row == (False,)
+    finally:
+        await engine.dispose()
+        await drop_database(url)
+
+
+async def test_dropping_the_session_affinity_header_keeps_the_router() -> None:
+    """0010 drops the column and its constraints; the router and its switch stay."""
+    url = await create_database()
+    engine = create_async_engine(url)
+    name_id = uuid.uuid4()
+    try:
+        await migrate.upgrade(engine, "0009")
+        async with engine.begin() as conn:
+            await conn.execute(
+                text(
+                    "INSERT INTO catalog_names (id, name, kind)"
+                    " VALUES (:id, 'sticky-router', 'router')"
+                ),
+                {"id": name_id},
+            )
+            await conn.execute(
+                text(
+                    "INSERT INTO routers (name_id, session_affinity, session_affinity_header)"
+                    " VALUES (:id, true, 'x-conversation-id')"
+                ),
+                {"id": name_id},
+            )
+        await migrate.upgrade(engine, "head")
+        async with engine.connect() as conn:
+            row = (
+                await conn.execute(
+                    text("SELECT session_affinity FROM routers WHERE name_id = :id"),
+                    {"id": name_id},
+                )
+            ).one()
+            columns = await conn.scalar(
+                text(
+                    "SELECT count(*) FROM information_schema.columns"
+                    " WHERE table_schema = current_schema() AND table_name = 'routers'"
+                    " AND column_name = 'session_affinity_header'"
+                )
+            )
+            constraints = await conn.scalar(
+                text(
+                    "SELECT count(*) FROM pg_constraint"
+                    " WHERE conname LIKE 'ck_routers_session_affinity_header%'"
+                )
+            )
+        assert row == (True,)
+        assert columns == 0
+        assert constraints == 0
     finally:
         await engine.dispose()
         await drop_database(url)
@@ -231,7 +279,7 @@ async def test_drop_max_parallel_keeps_other_limits_and_removes_empty_rows() -> 
         # The default carrying only max_parallel is gone; the tpm one remains.
         assert defaults == [(empty_team, None, 100)]
         assert key_row == (7, "legacy")
-        assert revision == "0009"
+        assert revision == "0010"
     finally:
         await engine.dispose()
         await drop_database(url)

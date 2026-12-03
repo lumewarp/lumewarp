@@ -213,12 +213,22 @@ is reserved in every kind.
 - `Alias { name, target }`: a second name for a model or a router, one level
   only. It shares the target's pool and has no settings of its own.
 - `Router { name, members, strategy, params_json, retry, fallbacks,
-  traffic_split, sticky, sticky_header, reasoning_default_level }`: a strategy pool.
+  traffic_split, sticky, sticky_header, session_affinity, reasoning_default_level }`: a
+  strategy pool.
   `RouterMember { model, weight, params_json }` holds a model and its weight in
   this router, so one model can have different weights in different routers.
   Members and `fallbacks` are always models, never routers or aliases. With
   `traffic_split`, members live in the splits and `Router.members` is ignored
   and may be empty.
+
+`Router.session_affinity` routes every request that carries a session id to the same member
+model, with or without a traffic split; with splits and `STICKY_BY_NONE` the id also picks
+the split. The id is the first usable value of the `x-lumewarp-session-id` header, the
+other `x-session-id` or `x-<name>-session-id` request headers in request order, and the
+top-level JSON string field `session_id`; see
+[session affinity](./admin/routers.md#session-affinity). The snapshot names no session
+header: field 17 of `Router` and the name `session_affinity_header` are reserved. Requires
+capability `session_affinity`.
 
 `Router.reasoning_default_level` is added to a request that sends no
 `reasoning_effort` (absent or null; `reasoning.effort` on `/v1/responses`) before the
@@ -323,7 +333,7 @@ Standalone YAML has no previous-hash field.
 ### Routing capabilities
 
 The gateway advertises `retry`, `fallbacks`, `health_check`, `circuit_breaker`,
-`traffic_split`, `vllm_load`, `rotation_grace`, `model_chat_check`, `model_types`,
+`traffic_split`, `session_affinity`, `vllm_load`, `rotation_grace`, `model_chat_check`, `model_types`,
 `passthrough`, `audio_price`, `router_reasoning_default`, `guardrail`, `mcp`, `a2a`,
 `upstream_probe`, `strategy:<name>`, `auth:<name>`, `a2a_middleware:<name>` and
 `llm_middleware:<name>`: the last four name plugins the gateway has (built-ins
@@ -338,6 +348,7 @@ Compilers add a capability only when it is used:
 | `health_check` | Present `Upstream.health_check` |
 | `circuit_breaker` | Present `Upstream.circuit_breaker`, including an empty message |
 | `traffic_split` | Nonempty split, non-NONE sticky, or nonempty sticky header |
+| `session_affinity` | `Router.session_affinity` is true |
 | `vllm_load` | Nonempty `Upstream.metrics_url` |
 | `rotation_grace` | Nonempty `ApiKey.previous_key_hash` |
 | `model_chat_check` | Present `Model.chat_check` |

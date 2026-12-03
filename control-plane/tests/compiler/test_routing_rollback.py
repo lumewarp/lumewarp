@@ -3,10 +3,11 @@
 import pytest
 from sqlalchemy import delete, select
 
-from lumewarp_control_plane.compiler import compile_zone, publish_pending, rollback_routing
+from lumewarp_control_plane.compiler import compile_zone, publish, publish_pending, rollback_routing
 from lumewarp_control_plane.models import (
     Alias,
     CatalogName,
+    ConfigVersion,
     Model,
     ModelDeployment,
     Router,
@@ -181,7 +182,6 @@ async def _set_group(session, group, configured):
                     )
     elif group == "session_affinity":
         router.session_affinity = configured
-        router.session_affinity_header = "x-conversation-id" if configured else None
     elif group == "members":
         await session.execute(delete(RouterMember).where(RouterMember.router_id == router.id))
         for position, name in enumerate(("b", "a") if configured else ("a", "b")):
@@ -280,3 +280,41 @@ async def test_rollback_recreates_removed_routers_before_fallback_edges(factory)
         router.retry_max_attempts = None
     assert await _publish(factory) == 2
     await _rollback_and_compare(factory)
+
+
+async def test_rollback_accepts_a_stored_state_with_the_removed_affinity_header(
+    factory, monkeypatch
+):
+    """Versions published before 0010 carry `routers.session_affinity_header`."""
+    await _seed(factory)
+    async with factory() as session, session.begin():
+        await _set_group(session, "session_affinity", True)
+    capture = publish.capture_catalog_state
+
+    async def capture_before_0010(session):
+        state = await capture(session)
+        for row in state["tables"]["routers"]:
+            row["session_affinity_header"] = (
+                "x-conversation-id" if row["session_affinity"] else None
+            )
+        return state
+
+    with monkeypatch.context() as patched:
+        patched.setattr(publish, "capture_catalog_state", capture_before_0010)
+        assert await _publish(factory) == 1
+    async with factory() as session:
+        stored = await session.get(ConfigVersion, (SCOPE, 1))
+        assert all(
+            "session_affinity_header" in r for r in stored.catalog_state["tables"]["routers"]
+        )
+    async with factory() as session, session.begin():
+        await _set_group(session, "session_affinity", False)
+    assert await _publish(factory) == 2
+    await _rollback_and_compare(factory)
+    async with factory() as session:
+        router = await session.scalar(select(Router).where(Router.name == "public"))
+        assert router.session_affinity
+        restored = await session.get(ConfigVersion, (SCOPE, 3))
+        assert all(
+            "session_affinity_header" not in r for r in restored.catalog_state["tables"]["routers"]
+        )
