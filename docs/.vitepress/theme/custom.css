@@ -665,6 +665,64 @@
   background: var(--vp-c-bg-elv);
 }
 
+/* Authorize dialog and other modals */
+.dark .swagger .swagger-ui .dialog-ux .backdrop-ux {
+  background: rgba(0, 0, 0, 0.6);
+}
+
+.dark .swagger .swagger-ui .dialog-ux .modal-ux {
+  background: var(--vp-c-bg-elv);
+  border-color: var(--vp-c-divider);
+  box-shadow: var(--vp-shadow-4);
+  color: var(--vp-c-text-1);
+}
+
+.dark .swagger .swagger-ui .dialog-ux .modal-ux-header {
+  border-bottom-color: var(--vp-c-divider);
+}
+
+.dark .swagger .swagger-ui .dialog-ux .modal-ux-header h3,
+.dark .swagger .swagger-ui .dialog-ux .modal-ux-content h4,
+.dark .swagger .swagger-ui .dialog-ux .modal-ux-content h6,
+.dark .swagger .swagger-ui .dialog-ux .modal-ux-content label,
+.dark .swagger .swagger-ui .dialog-ux .modal-ux-content p,
+.dark .swagger .swagger-ui .dialog-ux .modal-ux-content .renderedMarkdown p {
+  color: var(--vp-c-text-1);
+}
+
+.dark .swagger .swagger-ui .dialog-ux .modal-ux-content h4 small,
+.dark .swagger .swagger-ui .dialog-ux .modal-ux-content .renderedMarkdown {
+  color: var(--vp-c-text-2);
+}
+
+.dark .swagger .swagger-ui .dialog-ux .modal-ux-header .close-modal svg {
+  fill: var(--vp-c-text-1);
+}
+
+.dark .swagger .swagger-ui .auth-container {
+  border-color: var(--vp-c-divider);
+}
+
+.dark .swagger .swagger-ui .auth-container .errors {
+  background: var(--vp-c-danger-soft);
+  color: var(--vp-c-danger-1);
+}
+
+.dark .swagger .swagger-ui .btn.authorize {
+  color: var(--vp-c-green-1);
+  border-color: var(--vp-c-green-1);
+  background: transparent;
+}
+
+.dark .swagger .swagger-ui .btn.authorize svg,
+.dark .swagger .swagger-ui .authorization__btn svg {
+  fill: var(--vp-c-text-2);
+}
+
+.dark .swagger .swagger-ui .btn.authorize svg {
+  fill: var(--vp-c-green-1);
+}
+
 .dark .swagger .swagger-ui .expand-operation,
 .dark .swagger .swagger-ui .expand-methods,
 .dark .swagger .swagger-ui .opblock-control-arrow,

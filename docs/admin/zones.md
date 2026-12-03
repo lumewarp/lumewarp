@@ -4,6 +4,8 @@ A zone is one configuration boundary inside a Lumewarp installation. It is ortho
 identity and tenancy: orgs, teams, users, roles and grants are shared across zones, while
 runtime resources and traffic are kept in a zone.
 
+<Figure name="zones" caption="One control plane holds orgs, teams, users, grants and model definitions and pushes each zone its own configuration. Each zone's gateways serve that zone's keys and upstreams; upstreams are defined per zone, so a dev zone may also point one at the production vLLM." />
+
 ![The zone switcher](/screenshots/zone-switcher.png)
 
 ## What belongs to a zone
