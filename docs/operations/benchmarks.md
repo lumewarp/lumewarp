@@ -3,9 +3,27 @@
 The benchmark suite in [`bench/`](https://github.com/lumewarp/lumewarp/tree/main/bench)
 measures the gateway and the control plane against a mock upstream, and — where a
 profile includes it — against LiteLLM on the same machine. The flag and environment
-reference, the result schema and the recorded workstation numbers are in
+reference and the result schema are in
 [`bench/README.md`](https://github.com/lumewarp/lumewarp/blob/main/bench/README.md);
 this page maps the measurements to the question each one answers.
+
+## Headline numbers
+
+From the v0.5.0 baseline on the 20-thread WSL2 workstation described under [Baseline](#baseline)
+(not a target for other hardware):
+
+| Measure | Result |
+| --- | --- |
+| Non-stream, 10,000 RPS, four cores | 9,990 rps, 0 errors, p99 overhead 0.36 ms |
+| Same four cores, LiteLLM offered 10,000 RPS | 461 rps, 38.6% errors, saturated |
+| Stream, 1,000 concurrent | 3,705 rps, 0 errors, TTFT overhead p99 1.47 ms |
+| 50,000 held SSE streams | 50,000 open, 0 errors, 1,826 MiB PSS, steady TTFT p50 51.8 ms |
+| 1 h soak at 1,000 RPS | flat, last-75% slope 3.40 MB/h, 0 errors |
+| Config propagation p99, small / 10k keys | 242 / 799 ms |
+| Overhead p50 at 100 RPS, mock 0 / 50 ms | 0.52 / 0.44 ms (the 0.1 ms gate is not met on this host) |
+
+The rest of this page explains each profile, how to run it, and how to read and compare
+results.
 
 ## What each part answers
 

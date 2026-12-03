@@ -29,3 +29,10 @@ entry; it appears in the request log.
 If the page says the Playground is not configured, the selected key's zone either disallows
 the Playground or has no gateway URL configured. Each zone's URL is managed by an
 installation admin on **Manage zones**; see [Zones](../admin/zones.md#switch-zones).
+
+## Next
+
+- Manage the keys the Playground offers: [Your keys](./index.md).
+- See the requests the Playground made: [Requests](../admin/requests.md).
+- Check a failure the same way a client would: [Errors, limits and
+  retries](../using/errors.md).

@@ -197,5 +197,11 @@ personal access token only.
 A tool call runs the same REST handler as the matching request, so a write is audited exactly
 as it would be from the Admin UI, with the same details. `via` records how the caller
 authenticated: `mcp` for these calls, `pat` for a direct REST call and `session` for the
-browser. `GET /api/v1/audit?via=mcp` lists only the MCP ones. [Usage and
-audit](../admin/usage-and-audit.md#audit) describes the audit scope.
+browser. `GET /api/v1/audit?via=mcp` lists only the MCP ones. [Audit](../admin/audit.md)
+describes the audit scope.
+
+## Next
+
+- Create and rotate the token this page uses: [Your keys](./index.md#personal-access-tokens).
+- Connect the gateway's MCP proxy instead, for upstream tools: [MCP](../using/mcp.md).
+- Read the REST API behind each tool: [Control plane API](../reference/control-plane-api.md).

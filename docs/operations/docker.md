@@ -33,6 +33,8 @@ cp env.example .env
 
 In `.env`, set at least:
 
+- `LUMEWARP_VERSION`: the release to run. The example file's default is older than the
+  current release (v0.5.0), so set it explicitly.
 - `POSTGRES_PASSWORD`.
 - `LUMEWARP_GATEWAY_ZONE_DEFAULT_TOKEN`: at least 32 characters. This fixed token declares
   the default zone to the control plane and is also supplied to the gateway.
@@ -68,20 +70,15 @@ plane creates the default zone at startup and reads its gateway token from
 ## 3. Connect the gateway
 
 The gateway uses the same secret as the control plane's
-`LUMEWARP_GATEWAY_ZONE_DEFAULT_TOKEN`. The Compose configuration passes it to both
-processes. The environment contract is the same for other zones:
-`LUMEWARP_GATEWAY_ZONE_<ID>_TOKEN`, with the zone ID upper-cased and `-` replaced by `_`.
-For gateway flags and per-zone setup, see [Gateway settings](./gateway.md) and
-[Zones](../admin/zones.md#declare-and-configure-a-zone).
+`LUMEWARP_GATEWAY_ZONE_DEFAULT_TOKEN`; the Compose configuration passes it to both
+processes. Another zone uses its own `LUMEWARP_GATEWAY_ZONE_<ID>_TOKEN` on the control plane
+and a gateway release with `--zone` set to that zone. The token contract and rotation are in
+[Zone tokens](./gateway.md#zone-tokens).
 
 ```sh
-docker compose up -d
+docker compose ps                        # migrate exited 0; control-plane and gateway are up
 curl -s http://127.0.0.1:9464/readyz     # "ready" once the first config version is applied
 ```
-
-Changing the token requires updating the control-plane and gateway environments to the same
-value, then recreating both containers. There is no rotation grace; the gateway keeps serving
-its last good snapshot while it reconnects.
 
 ## 4. Create the routing config
 
@@ -130,7 +127,7 @@ docker run --rm -u 65532:65532 -v lumewarp_gateway-plugins:/p -v "$PWD":/s:ro bu
 | Task | How |
 | --- | --- |
 | Logs | `docker compose logs -f gateway control-plane` |
-| Another zone | Set `LUMEWARP_GATEWAY_ZONE_<ID>_TOKEN` on the control plane and pass the same secret to its gateway; see [Zones](../admin/zones.md#declare-and-configure-a-zone). |
+| Another zone | Set `LUMEWARP_GATEWAY_ZONE_<ID>_TOKEN` on the control plane and pass the same secret to its gateway; see [Zone tokens](./gateway.md#zone-tokens). |
 | MCP and A2A | Set `LUMEWARP_GATEWAY_ID_KEY` (`openssl rand -base64 32`) and `LUMEWARP_GATEWAY_PUBLIC_URL` in `.env` |
 | Alerts and incidents | Uncomment `LUMEWARP_ALERTMANAGER_TOKEN` in `.env`; the control plane reads `.env` through `env_file`, so `compose.yaml` does not change ([Alerts and incidents](./alerts-and-incidents.md)). Leave an unused variable commented out: an empty token is refused at startup |
 | WASM plugins | Use `compose.plugins.yaml` for the published examples, or mount a directory into the gateway and set `LUMEWARP_ROUTER_PLUGIN_DIR`, `LUMEWARP_AUTH_PLUGIN_DIR`, `LUMEWARP_A2A_MIDDLEWARE_DIR` and `LUMEWARP_LLM_MIDDLEWARE_DIR` ([Gateway plugins](../plugins.md#loading)); plugin secrets are `LUMEWARP_PLUGIN_SECRET_*` variables |
@@ -168,8 +165,10 @@ docker run -d --name lumewarp-gateway --restart unless-stopped \
   -p 4000:4000 -p 127.0.0.1:9464:9464 \
   -v "$PWD/lumewarp.yaml:/etc/lumewarp/lumewarp.yaml:ro" \
   -e VLLM_API_KEY \
-  ghcr.io/lumewarp/lumewarp-gateway:0.1.0 --config /etc/lumewarp/lumewarp.yaml
+  ghcr.io/lumewarp/lumewarp-gateway:<version> --config /etc/lumewarp/lumewarp.yaml
 ```
+
+`<version>` is the release to run; the latest release is v0.5.0.
 
 The YAML is read once at startup: restart the container to apply a change. Generate the
 client key and its hash as in [Gateway YAML](../reference/gateway-yaml.md#server).

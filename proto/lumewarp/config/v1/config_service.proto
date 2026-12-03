@@ -202,7 +202,7 @@ message RouterStrategyInfo {
 
 // What the gateway observed upstream that the control plane cannot fetch
 // itself (it cannot run WASM auth plugins or hold users' tokens). Untrusted
-// data: bounded by the gateway (docs/plugins.md, "Catalog reports") and shown
+// data: bounded by the gateway (docs/reference/mcp-a2a-protocol.md, "Catalog reports") and shown
 // only as text. Each report adds to what was reported before.
 message CatalogReport {
   repeated ObservedDefinition definitions = 1;

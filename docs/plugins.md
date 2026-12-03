@@ -1,6 +1,6 @@
 # Gateway plugins
 
-A plugin is a WebAssembly component that changes one behaviour of the data plane: which member of a router serves a request, how the gateway authenticates to an MCP server, an A2A agent or an LLM upstream, or what an A2A request or response contains. It is loaded from a directory at startup, so shipping one is a file and a restart, not a gateway build; the Rust SDK targets `wasm32-wasip2`. `gateway/wit/plugin.wit` fixes the function signatures; this page is the reference for writing a plugin and for the host that runs it.
+A plugin is a WebAssembly component that changes one behaviour of the data plane: which member of a router serves a request, how the gateway authenticates to an MCP server, an A2A agent or an LLM upstream, what an A2A request or response contains, or whether an LLM request is allowed, rewritten or denied before routing. It is loaded from a directory at startup, so shipping one is a file and a restart, not a gateway build; the Rust SDK targets `wasm32-wasip2`. `gateway/wit/plugin.wit` fixes the function signatures; this page is the reference for writing a plugin and for the host that runs it.
 
 Built-ins are native code inside the gateway, reported as plugins so the control plane and the UI handle them the same way.
 
@@ -19,30 +19,9 @@ One file is one plugin: it implements exactly one world and exports `manifest()`
 
 The gateway advertises `strategy:<name>`, `auth:<name>`, `a2a_middleware:<name>` or `llm_middleware:<name>` for every plugin it has, built-ins included. The gateway also advertises `mcp` and `a2a`: a snapshot that carries an MCP server requires `mcp`, and one that carries an A2A agent requires `a2a`. Requiring a capability the gateway does not advertise is NACKed `UNSUPPORTED_FEATURE`; using a field without its capability is `INVALID_CONFIG`. See "Routing capabilities" in [config-protocol.md](config-protocol.md).
 
-A router strategy runs on the LLM request path, so the four built-in strategies are dispatched inline; an LLM request reaches WebAssembly when a router names a WASM strategy or its upstream has a WASM auth plugin whose result is not cached. Traffic splits, retries, fallbacks, stickiness and circuit breakers belong to the gateway, never to a strategy.
+A router strategy runs on the LLM request path, so the four built-in strategies are dispatched inline; an LLM request reaches WebAssembly when a guardrail (`llm-middleware`) is attached, when a router names a WASM strategy, or when its upstream has a WASM auth plugin whose result is not cached. Traffic splits, retries, fallbacks, stickiness and circuit breakers belong to the gateway, never to a strategy.
 
-## MCP and A2A endpoints
-
-The gateway speaks MCP revision 2025-11-25 over Streamable HTTP, and proxies an upstream that negotiates 2025-06-18 without converting fields. `POST /mcp` is one virtual server for the key: tool and prompt names are `<server>__<name>`, split at the first `__`, and the answer is filtered by the key's grants. `POST /mcp/servers/<name>` is a single upstream with unprefixed names. Server and agent names match `^[a-z][a-z0-9_-]{0,62}$` and contain no `__`; they are unique within their kind, so the prefix is unambiguous.
-
-The aggregate endpoint answers `initialize` itself and returns an opaque gateway `Mcp-Session-Id`: an AES-GCM token sealed under a key derived with HKDF from `LUMEWARP_GATEWAY_ID_KEY`, carrying the key id, each upstream's session id and negotiated version, and the issue time. It expires after 24 hours, and any gateway with the same id key can serve it, so sessions need no stickiness. `DELETE` is forwarded to every upstream; an upstream that answers 404 for its session makes the gateway answer 404, so the client initializes again. An upstream's request to the client gets the JSON-RPC id `"lw:<server>:<original id JSON>"`, and aggregate list cursors are sealed `(server position, upstream cursor)` values. `GET /mcp` answers 405; `GET /mcp/servers/<name>` is forwarded, so `list_changed` notifications arrive only on the single-server endpoint and an aggregate client re-lists.
-
-The A2A endpoints use A2A v1.0 over JSON-RPC and SSE: `POST /a2a/<agent>` (including `SendStreamingMessage` and `SubscribeToTask`), `GET /a2a/<agent>/.well-known/agent-card.json`, and `GET /a2a` for the agents this key may use. Every JSON-RPC request must carry `A2A-Version: 1.0`; a missing or different version gets `VersionNotSupportedError` (`-32009`). Push-notification configuration is refused. The card the gateway serves is its own rewrite: `supportedInterfaces` keeps exactly one JSON-RPC 1.0 entry whose URL is `LUMEWARP_GATEWAY_PUBLIC_URL` plus `/a2a/<agent>` (the Host header is not trusted); `securitySchemes` and `securityRequirements` are replaced by an apiKey scheme in `X-Lumewarp-Key`; `signatures` are removed; and `capabilities.pushNotifications` is false. The `GetExtendedAgentCard` response is rewritten the same way.
-
-MCP and A2A accept exactly one `X-Lumewarp-Key`; zero or several is 401. These endpoints authenticate only that header: an `Authorization: Bearer` or a Playground `lwpg.` token does not authenticate. A revoked, suspended or expired key is refused; a key with `KEY_STATUS_BUDGET_EXCEEDED` is accepted, because budget enforcement belongs to the LLM path. Every request is authorized by the key's compiled grants: a server, tool or agent the key does not have is invisible in a list and refused on a call.
-
-A2A task and context ids belong to the key that minted them, not to the member: another key of the same user cannot use them. The gateway hands out opaque `lwt.` ids that bind the upstream id to the agent and to the key. `ListTasks` is forwarded only for an agent whose outbound auth is `passthrough` (the upstream then isolates by the user's own token), and the task ids it returns are wrapped for the caller's key; for any other auth the gateway answers `UnsupportedOperationError` (`-32004`).
-
-MCP `tools/call` is charged as one request against the key's existing `requests_per_minute` scopes; tokens and budgets are not charged, and A2A is not rate limited.
-
-Bodies are bounded: an MCP or A2A request body over 4 MiB is refused with 413; a non-streaming response over 16 MiB, or one SSE event over 1 MiB, fails with 502. Both are counted in `lumewarp_mcp_requests_total` or `lumewarp_a2a_requests_total` with that status.
-
-| Variable | |
-| --- | --- |
-| `LUMEWARP_GATEWAY_ID_KEY` | Base64, at least 32 bytes, identical on every gateway. It is the key material for the A2A task and context id MAC and, through HKDF, for the key that seals MCP sessions; it is never in a snapshot. A malformed value is logged and treated as unset. When it is unset, the MCP and A2A endpoints answer 503 (MCP sessions cannot be sealed); LLM traffic is unaffected. |
-| `LUMEWARP_GATEWAY_PUBLIC_URL` | External base URL for agent cards, for example `https://gateway.example.com`; an absolute http(s) URL without a query or userinfo. Agent card URLs are built from it, never from the Host header. A malformed value is logged and treated as unset; the A2A endpoints answer 503 when it is unset, and MCP and LLM traffic are unaffected. |
-
-The rules behind definition review, including what a TOFU gateway decides on its own, are in [MCP definition review](#mcp-definition-review).
+For the MCP and A2A wire protocols, session sealing, definition review and agent card rewriting, see [MCP and A2A protocol](./reference/mcp-a2a-protocol.md).
 
 ## Loading
 
@@ -108,10 +87,10 @@ Standalone YAML and a snapshot name plugins by the same names: `routers[].strate
 | Field | Meaning |
 | --- | --- |
 | `abi` | `1`: the plugin ABI, which is the major version of the WIT package. |
-| `kind` | `router-strategy`, `upstream-auth` or `a2a-middleware`. Must match the world the file implements and the directory it is in. |
+| `kind` | `router-strategy`, `upstream-auth`, `a2a-middleware` or `llm-middleware`. Must match the world the file implements and the directory it is in. |
 | `name` | `^[a-z][a-z0-9_]{0,62}$`, unique within the kind, built-ins included. The suffix of the capability. |
 | `title`, `description` | Shown in the UI, as plain text. `title` is at most 200 characters, `description` at most 2000, and neither may contain control characters; a manifest over either refuses to load. |
-| `params_schema` | JSON Schema of the settings `configure` receives: `Router.params_json` for a router strategy, `PluginRef.params_json` for the other two kinds. At most 16 KiB, inside the subset below. |
+| `params_schema` | JSON Schema of the settings `configure` receives: `Router.params_json` for a router strategy, `PluginRef.params_json` for the other three kinds. At most 16 KiB, inside the subset below. |
 | `needs_body` | `upstream-auth` only: whether `authorize` receives the LLM request body. Defaults to `false`, which sends an empty body for LLM traffic; MCP and A2A always carry it. |
 | `router` | Router strategies only; absent for the other kinds. |
 | `router.uses_weight` | Whether member weights matter. `false` hides them in the UI; the gateway keeps them either way. |
@@ -128,12 +107,12 @@ The Rust SDK builds this object from `register!` and `schemars`, so a manifest c
 
 ### Control-plane validation
 
-A write is a router, an MCP server, an A2A agent or an LLM upstream that names a plugin. Every save path applies the same rule:
+A write is a router, an MCP server, an A2A agent, an LLM upstream or a guardrail that names a plugin. Every save path applies the same rule:
 
 | Situation | What the write gets |
 | --- | --- |
 | No gateway reports it and it is not built in | 422. `force` does not help. |
-| A connected gateway lacks it | 422 listing them. `force: true` saves and audits a forced save naming the missing gateways (`router.force_save`, `upstream.force_save`, `mcp_server.force_save` or `a2a_agent.force_save`). Each such gateway NACKs `UNSUPPORTED_FEATURE` and skips every version that references the plugin, key revocations included, until it is upgraded or the reference goes away; the other gateways keep receiving them. |
+| A connected gateway lacks it | 422 listing them. `force: true` saves and audits a forced save naming the missing gateways (`router.force_save`, `upstream.force_save`, `mcp_server.force_save`, `a2a_agent.force_save` or `guardrail.force_save`). Each such gateway NACKs `UNSUPPORTED_FEATURE` and skips every version that references the plugin, key revocations included, until it is upgraded or the reference goes away; the other gateways keep receiving them. |
 | Gateways with different schemas (rolling upgrade) | The settings must pass every connected gateway's schema. Forms show the newest connected one. |
 | No gateway connected | Built-ins validate against the descriptors committed with the control plane; other plugins against the most recent report from any gateway. |
 | Stored settings fail a schema after an upgrade | For a router, MCP server or A2A agent, the entity reads `config_invalid: true` with `config_problems`; the data is not altered, and writes that do not touch the plugin or its settings still save. An LLM upstream has no such field: the gateway's `configure` refuses that version. |
@@ -223,7 +202,7 @@ LLM upstream auth also has `lumewarp_upstream_auth_total{upstream,result}` (`ok`
 
 `router.needs` decides what the gateway collects: `latency` fills `latency-ewma-us`, `vllm_load` fills `load`. A signal that is not declared is absent on every candidate, and an absent signal is the plugin's own case to handle.
 
-Request headers are opt-in through a reserved field. `params.headers` lists the header names the strategy may read; it belongs to the platform, so the gateway reads it and removes it before `configure`, and a struct does not declare it — `deny_unknown_fields` does not reject it. `request-info.headers` holds those names only, lowercased. Credential headers (`authorization`, `proxy-authorization`, `cookie`, `set-cookie`, `x-api-key`) are refused by the control plane and the gateway whatever a schema says.
+Request headers are opt-in through a reserved field. `params.headers` lists the header names the strategy may read; it belongs to the platform, so the gateway reads it and removes it before `configure`, and a struct does not declare it — `deny_unknown_fields` does not reject it. `request-info.headers` holds those names only, lowercased. Credential headers (`authorization`, `proxy-authorization`, `cookie`, `set-cookie`, `x-api-key`, `x-lumewarp-key`) are refused by the control plane and the gateway whatever a schema says.
 
 To give the UI a header picker for a field of your own, mark it:
 
@@ -320,60 +299,6 @@ The world is `llm` and the exported interface is `llm-middleware`: `manifest`, `
 
 The example `pii-redact` finds email addresses and phone numbers with small hand-written ASCII scanners rather than the `regex` crate: `regex` builds a `std::collections::HashMap` whose seed asks WASI for entropy, which traps inside the sandbox like any other `HashMap::new()` (see [Sandbox](#sandbox)). A plugin that needs a real regex should enable a fixed-seed hasher or use a matcher that does not allocate one.
 
-## MCP definition review
-
-The gateway learns a server's tools and prompts from the upstream, and decides which of them to serve. A snapshot carries each known definition's name, hash and state — approved, pending or rejected; an unspecified state counts as pending — never the definition itself. Under `tofu` and `manual` the gateway serves only what the upstream sent, and it drops a definition whose hash the snapshot does not approve — except a TOFU first sight.
-
-### Definition hash
-
-The hash is `sha256` over RFC 8785 (JCS) canonical JSON of a projection of the definition object:
-
-| Definition | Keys kept |
-| --- | --- |
-| Tool | `name`, `title`, `description`, `inputSchema`, `outputSchema`, `annotations` |
-| Prompt | `name`, `title`, `description`, `arguments` |
-
-A key the upstream omitted is omitted from the projection; every other key it sent — `_meta` and anything vendor-specific — is dropped before hashing. The result is 32 bytes, stored in `McpDefinition.hash` and `ObservedDefinition.hash`. The server name is not part of it: (server, kind, name, hash) identifies a definition. The control plane recomputes the hash from the reported definition; it does not trust the hash a gateway supplies.
-
-### Review modes
-
-`McpServer.review_mode` decides what a list response shows. `MCP_REVIEW_MODE_UNSPECIFIED` means `tofu`. `MCP_DEFINITION_STATE_UNSPECIFIED` counts as pending: the name is known and its hash is not approved.
-
-| Mode | A name absent from the snapshot | A known name with a new hash |
-| --- | --- | --- |
-| `tofu` (default) | Served and reported as auto-approved | Withheld until approved |
-| `manual` | Withheld until approved | Withheld until approved |
-| `off` | Served | Served |
-
-A withheld definition is removed from the `tools/list` or `prompts/list` response.
-
-A call (`tools/call`, `prompts/get`) is gated separately, and hiding a changed definition from a list is not enough to pass it. Under `tofu` and `manual`, a call is allowed only when the last hash the gateway observed for that (server, kind, name) is approved. If the gateway has never observed the name, the snapshot decides: an approved definition allows the call; a name the snapshot knows only as pending (including unspecified) or rejected is refused; a name the snapshot does not know is a first sight under `tofu` and served, and refused under `manual`. `off` never refuses. The gateway keeps the last observed hash in memory per (server, kind, name) and drops it when the server leaves the snapshot. A definition the control plane does not approve stays withheld while the upstream keeps sending it.
-
-TOFU is a local decision: a gateway serves a first sight at once and reports it, so two gateways can briefly serve different definitions of the same new name before the first report reaches the control plane and a snapshot reaches the others. The control plane records the first report for a name (first writer wins) and treats any different hash that arrives after that as pending. This detects a changed definition; it does not attest what the upstream executes, and a definition that never changes can still behave differently.
-
-### Catalog reports
-
-The control plane cannot fetch definitions itself when a server uses a WASM auth plugin or a user's token, so the gateway reports what it observed in `CatalogReport`, on the same config stream as `HealthReport`:
-
-- every definition it withheld, and
-- every definition `tofu` approved on first sight, once, so the control plane has the tool list that grants are written against.
-
-Each report adds to what was reported before; unlike `HealthReport` it does not replace it. A definition report carries the server name and id, the kind, the upstream name, the canonical definition JSON and its hash, the observation time, `auto_approved`, and the config version the gateway was serving. A card report carries the agent name and id, the card, the fetch time or error, and the same config version. The control plane discards a report whose id no longer matches the name, whose `config_version` it never published, or whose version was compiled before the target's last write; it honours `auto_approved` only when the name is also new to it and the server is not `MANUAL`.
-
-The bounds: a definition is at most 64 KiB, a gateway holds at most 200 unreported definitions per server, and the same (server, hash) is reported at most once per gateway per 10 minutes. Anything beyond that is dropped and counted in `lumewarp_mcp_catalog_reports_dropped_total`. Reports are untrusted data and are shown only as text.
-
-### Discover now
-
-For a server whose auth the control plane can reproduce — `none`, `static_bearer` or `passthrough` — the edit page can fetch `tools/list` and `prompts/list` once. `none` needs no token; `static_bearer` uses the server's stored secret (an environment reference or the sealed ciphertext) or a token an administrator pastes for that call; `passthrough` needs the administrator to paste the user's token. A pasted token is used once, not stored, not audited and not returned. The results are recorded like observed definitions, with the same hashes, so they can be approved before traffic has seen them, but only when the URL and the saved configuration are unchanged while the call runs; otherwise the answer is a preview and nothing is recorded.
-
-A server behind a WASM auth plugin shows "observable from traffic only": the control plane does not run WASM, so those definitions arrive only in `CatalogReport`.
-
-### Agent cards
-
-The gateway fetches an A2A agent's card from `A2aAgent.card_url` (empty means the origin of `url` plus `/.well-known/agent-card.json`) with the agent's outbound auth, every 5 minutes by default, and reports it in `CatalogReport.cards` with the fetch time or the error. The credential is attached only when `card_url` is on the same origin as `url`; a card URL on another origin is fetched without it. The report carries the card as the gateway serves it (the rewrite), so the control plane displays what clients receive; a failed fetch keeps the last card that arrived.
-
-A `passthrough` agent has no token of its own, so its fetch usually fails: an administrator pastes the card, which is stored as `A2aAgent.card_json` and used when the gateway has no fetched card. The card the gateway serves to clients is its own rewrite, as described in [MCP and A2A endpoints](#mcp-and-a2a-endpoints).
-
 ## Writing a plugin
 
 `gateway/crates/lumewarp-plugin-sdk` has the WIT bindings, `register!`, the schema helpers and the subset assertion. A router strategy:
@@ -466,19 +391,19 @@ Each kind has one configuration trait and one behaviour trait:
 | `a2a-middleware` | `ConfigureMiddleware<Params>` and `Middleware` |
 | `llm-middleware` | `ConfigureLlmMiddleware<Params>` and `LlmMiddleware` |
 
-`Strategy::pick` takes `&RequestInfo`, `&Candidates` and `&mut dyn RngCore` and returns `Option<usize>`; `Configure::configure` takes `&RouterInfo`, the params and one member-params value per member. `Authenticator::authorize` takes an owned `OutboundRequest` and returns `Result<AuthResult, String>`; `ConfigureAuth::configure` takes `&TargetInfo` and the params. `Middleware`'s hooks take the method as a `String` and the body as `Vec<u8>` and return `Result<Vec<u8>, RpcError>`, or `Result<Option<Vec<u8>>, RpcError>` for the stream event; `ConfigureMiddleware::configure` takes `&AgentInfo` and the params.
+`Strategy::pick` takes `&RequestInfo`, `&Candidates` and `&mut dyn RngCore` and returns `Option<usize>`; `Configure::configure` takes `&RouterInfo`, the params and one member-params value per member. `Authenticator::authorize` takes an owned `OutboundRequest` and returns `Result<AuthResult, String>`; `ConfigureAuth::configure` takes `&TargetInfo` and the params. `Middleware`'s hooks take the method as a `String` and the body as `Vec<u8>` and return `Result<Vec<u8>, RpcError>`, or `Result<Option<Vec<u8>>, RpcError>` for the stream event; `ConfigureMiddleware::configure` takes `&AgentInfo` and the params. `LlmMiddleware::on_request` takes `llm_types::RequestInfo` and the body as `Vec<u8>` and returns `Result<llm_types::RequestAction, llm_types::Deny>`; `ConfigureLlmMiddleware::configure` takes `&llm_types::PolicyInfo` and the params.
 
 | `register!` field | Meaning |
 | --- | --- |
-| `kind` | Which world the crate implements, and therefore which directory its file belongs in. |
+| `kind` | Which world the crate implements (`"router-strategy"`, `"upstream-auth"`, `"a2a-middleware"` or `"llm-middleware"`), and therefore which directory its file belongs in. |
 | `name`, `title`, `description` | The manifest fields, with the name rules above. |
 | `uses_weight`, `needs` | Router strategies only: the manifest's `router` metadata. Both may be omitted, which means `false` and `Needs::default()`. |
 | `params` | The type `configure` receives, and what `params_schema` comes from. `lumewarp_plugin_sdk::NoParams` when there are none. |
 | `needs_body` | `upstream-auth` only: the manifest's `needs_body`; true when `authorize` reads the LLM request body. Omitted means false. |
 | `member_params` | Router strategies only: the per-member type, and what `member_schema` comes from. |
-| `strategy` / `authenticator` / `middleware` | The type implementing the kind's trait (`llm-middleware` uses `middleware:` too). |
+| `strategy` / `authenticator` / `middleware` | The type implementing the kind's trait (`a2a-middleware` and `llm-middleware` both use `middleware:`). |
 
-The other two kinds use the same fields, without `member_params`, `uses_weight` or `needs`. Each has its own `Params` type and a type implementing the kind's traits:
+The other three kinds use the same fields, without `member_params`, `uses_weight` or `needs`. Each has its own `Params` type and a type implementing the kind's traits:
 
 ```rust
 lumewarp_plugin_sdk::register! {
@@ -498,6 +423,15 @@ lumewarp_plugin_sdk::register! {
     description: "Drop stream events that carry an artifact of a chosen MIME type.",
     params: Params,
     middleware: StripArtifacts,
+}
+
+lumewarp_plugin_sdk::register! {
+    kind: "llm-middleware",
+    name: "pii_redact",
+    title: "PII redact",
+    description: "Redact or deny email addresses and phone numbers in LLM requests.",
+    params: Params,
+    middleware: PiiRedact,
 }
 ```
 
@@ -546,7 +480,7 @@ The example crates are their own Cargo workspace (`[workspace]` in `Cargo.toml`)
 
 `bash gateway/plugins/build.sh` builds the example components it lists (the two router strategies, `hmac-signature`, `strip-artifacts` and `pii-redact`) and copies them to `gateway/target/plugins/<kind>/<name>.wasm`; `--tests` also builds the seven test fixtures into `gateway/target/plugins-test/<kind>/`. A new crate is built with the `cargo build` command above.
 
-To install the examples without building them, use the `ghcr.io/lumewarp/lumewarp-plugins:<version>` image (published by releases after v0.5.0): it holds the five examples at `/plugins/<kind>/<name>.wasm`, and its entrypoint copies them into `/mnt/plugins`. Helm runs it as an init container when `gateway.plugins.image.repository` is set ([Gateway plugins](./operations/helm.md#gateway-plugins-wasm)).
+To install the examples without building them, use the `ghcr.io/lumewarp/lumewarp-plugins:<version>` image: it holds the five examples at `/plugins/<kind>/<name>.wasm`, and its entrypoint copies them into `/mnt/plugins`. Helm runs it as an init container when `gateway.plugins.image.repository` is set ([Gateway plugins](./operations/helm.md#gateway-plugins-wasm)).
 
 Deploy the plugin to every gateway first. A gateway without it NACKs every version that references it, and the control plane refuses a write that names it unless the write is forced; see [Control-plane validation](#control-plane-validation).
 

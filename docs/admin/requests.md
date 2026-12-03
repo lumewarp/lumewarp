@@ -3,28 +3,39 @@
 **Requests** is the request log: one row per gateway request, newest first. Each event is
 attributed to the key's zone. Usage aggregates the same events; the audit log records
 administrative changes only. The header zone selects the view; choose **All zones** to see
-every zone.
+every zone, and the table then adds a **Zone** column.
 
 ![The Requests page](/screenshots/requests.png)
 
-The page shows one row per request: **Date**, **Status** (the HTTP status, green for 2xx,
-amber for 4xx and red for 5xx, with the outcome when the request did not complete),
-**Requested** (the name the client called), **Resolved** (the model that served it; only an
-installation admin sees it), **Key** (a pill with the key name; hover or focus it for the
-org, team, owner (or service account), zone, `lw-` prefix and id),
-**Tokens** (total, with input + output in brackets), **Cost**, and the gateway's **error code** when the request failed. The filter bar holds the
-range (**From** and **To**, date and time), zone, team, key and requested name; the other filters, including the resolved names, are
-under **More filters** and only an installation admin sees the routing ones. The copy button
-next to the date copies the request id.
+The table has these columns:
 
-**From** and **To** are date and time pickers in the browser's time zone. **From** is inclusive; **To** includes the chosen minute, so the page sends the
-next minute as the API's exclusive `to`. Empty **From** starts 24 hours ago and empty **To** ends
-now. A link with a bare day (`from=2026-11-20`, as older bookmarks have) opens as that local
-day: **From** at 00:00 and **To** at 23:59.
+| Column | What it shows |
+| --- | --- |
+| **Date** | When the request finished. |
+| **Status** | The HTTP status, green for 2xx, amber for 4xx and red for 5xx, with the outcome badge when the request did not complete, and the gateway's **error code** under it when the request failed. |
+| **Requested** | The name the client called; clicking it opens the details. |
+| **Zone** | The key's zone, only while **All zones** is selected. |
+| **Resolved** | The model that served the request, with a **fallback** badge when a fallback served it; installation admins only. |
+| **Key** | A pill with the key name; hover or focus it for the org, team, owner (or service account), `lw-` prefix and id. |
+| **Guardrail** | The most severe guardrail action and the guardrail's name, or "—". |
+| **Tokens** | Total tokens, with input + output in brackets. |
+| **Cost** | The request's cost. |
+
+The main filter bar holds **From**, **To**, **Team**, **Zone**, **Key**, **Requested** and,
+for an installation admin, **Resolved**. **Key** needs a team first. **More filters** holds
+**Kind** (LLM, MCP or A2A), **Owner** (a team admin, after choosing a team), **Alias** and
+**Router** (installation admin only), **Status**, **Outcome**, **Error code**, **Guardrail**
+and **Request id**.
+
+**From** and **To** are date and time pickers in the browser's time zone. **From** is
+inclusive; **To** includes the chosen minute, so the page sends the next minute as the API's
+exclusive `to`. Empty **From** starts 24 hours ago and empty **To** ends now. A link with a
+bare day (`from=2026-11-20`) opens as that local day: **From** at 00:00 and **To** at 23:59.
 
 ## Request details
 
-Click a row to open its details beside the log.
+Click a row to open its details beside the log. The request id is at the bottom of **Sender**,
+with a copy button for an OTel lookup.
 
 ![A request's details](/screenshots/request-detail.png)
 
@@ -80,14 +91,14 @@ Rows are ordered by the usage event's timestamp (`ts`) and `request_id`, newest 
 and paginated with a keyset cursor, so a page stays stable while new requests arrive.
 
 Each row carries `error_code` and `ttft_ms`, both null when unknown: a request without an
-error has no code, a request that did not stream has no first-token time, and rows stored
-before these fields existed have neither. `guardrail_action` and `guardrail_name` say which
-guardrail decided the request and how, and are null when no guardrail acted (an allowed
-request is not recorded); the action is the most severe one when several guardrails ran.
+error has no code, and a request that did not stream has no first-token time.
+`guardrail_action` and `guardrail_name` say which guardrail decided the request and how, and
+are null when no guardrail acted (an allowed request is not recorded); the action is the
+most severe one when several guardrails ran.
 Each row carries its `zone`, `key_id` and `key`, the shared key reference (`id`, `name`,
 `display_prefix`, `team_id`, `team_name`, `org_id`, `org_name`, `owner_kind`, `user_id`,
-`service_account_id`, `service_account_name`, `lifecycle`). `key` is null when the key row
-no longer exists; `key_id` remains and the UI shows **Deleted key**.
+`service_account_id`, `service_account_name`, `lifecycle`). `key` is null when the key row is
+gone; `key_id` remains and the UI shows **Deleted key**.
 
 The routing chain is installation-admin-only. For every other caller the row's `model`,
 `model_id`, `alias`, `alias_id`, `router`, `router_id`, `upstream`, `upstream_model`,

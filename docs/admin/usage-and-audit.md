@@ -1,17 +1,15 @@
-# Usage and audit
+# Usage
 
-Usage aggregates gateway requests; [Requests](./requests.md) lists them one by one, and the
-audit log records administrative changes. Usage and Requests come from the same recorded
-usage events; audit answers a different question.
-
-## Usage
+Usage aggregates gateway requests; [Requests](./requests.md) lists them one by one. The
+audit log records administrative changes only, on its own [Audit](./audit.md) page. Usage and
+Requests come from the same recorded usage events; audit answers a different question.
 
 Every request a gateway finishes becomes one usage event, stamped with the zone of its API
 key and reported to the control plane about once a second. The Usage page and
 `GET /api/v1/usage` aggregate them by zone, team, owner, key, called name, endpoint, model
-type and status. The Admin UI header selects one zone; choose **All zones** to include every zone.
-The API's optional `zone` filter behaves the same way: omitted means all zones. `zone` is
-also a supported `group_by` dimension.
+type and status. The Admin UI header selects one zone; choose **All zones** to include every
+zone. The API's optional `zone` filter behaves the same way: omitted means all zones. `zone`
+is also a supported `group_by` dimension.
 
 `GET /api/v1/usage` takes an optional `tz` query parameter, an IANA time zone name such as
 `Asia/Taipei` (default `UTC`; an unknown name is 422). The `day` dimension is the calendar
@@ -22,7 +20,8 @@ daylight-saving fall-back stay two buckets. Buckets are UTC hours, so in a zone 
 half-hour or 45-minute offset they start at `:30` or `:15` local time ([how usage is
 stored](#how-usage-is-stored)). A request that groups by `hour` may span at most 31 days,
 otherwise it is 422. `compare=previous` keeps working with either dimension. The monthly
-team-totals fast path is used only for `tz=UTC`.
+team-totals fast path is used only for an installation admin grouping by team alone over
+UTC, with no other filter and no comparison.
 
 Only an installation admin sees where a request was served: the `model`, `upstream_model`,
 `alias` and `router` dimensions, their ids and `_missing` filters, and the `served_by`,
@@ -68,9 +67,9 @@ local midnight 29 days ago and now. The chart and the insight sparklines bucket 
 hour when the range is at most 48 hours, and by local day otherwise.
 
 The filter bar matches the one on Requests: range, zone, team, model and **Group by** on one
-row on a wide screen, and upstream model, alias, router, endpoint and model type under **More filters**. The
-MCP and A2A tabs have the range, zone, team and **Group by** only. The routing-specific
-filters and group-by choices are only available to an installation admin.
+row on a wide screen, and upstream model, alias, router, endpoint and model type under **More
+filters**. The MCP and A2A tabs have the range, zone, team and **Group by** only. The
+routing-specific filters and group-by choices are only available to an installation admin.
 
 **Group by** offers Model (the called name, the default), Served model, Model × served,
 As typed, Upstream model, Alias, Router, Endpoint, Model type, Status, Team, Owner, API key
@@ -208,58 +207,8 @@ Reading the rollup has consequences worth knowing:
   within one bucket of the exact value; counts, tokens, cost, audio and mean durations are exact.
   A group with no request has no percentile.
 
-## Budget enforcement
-
-Rate limits and budgets are per zone, even though the org, team and key-owner hierarchy is
-shared. Usage totals and budget windows are kept separately for each zone. Each newly
-reported LLM event adds cost once to the zone's team total and once to its owner total; org
-spend is derived from that zone's teams. When a budget is exhausted, the affected keys in
-that zone are recompiled to `BUDGET_EXCEEDED`.
-
-The gateway also enforces the budget itself. Every snapshot carries the remaining budget of
-each org, team, member and service-account scope as the control plane read it, and the
-gateway adds the cost of the requests it completes after that moment, so a key is refused
-with 429 `insufficient_quota` even while the control plane is unreachable or has not yet
-published the flip. It leans early: spend from about three seconds before the reading is
-counted again, so a key may be refused a little before its budget is really spent. The
-gateway keeps its running totals in its state directory and restores them after a restart.
-Each gateway counts what it serves; with shared limits Redis the gateways of a zone share
-their spend, and without it N gateways can together spend about N times the remainder
-before the control plane catches up. See
-[Local budget guard](../operations/gateway.md#local-budget-guard). In-flight streams are never
-cut. MCP and A2A events are recorded but have no budgets or token/rate limits of their own.
-
-Usage is stored in Postgres; ClickHouse is later.
-
 ## Audit
 
 The audit log records administrative changes only. A model request, including one sent from
 the Playground, is not an audit entry; it appears in [Requests](./requests.md) instead. The
-page filters by range (empty means no bound; the end day is inclusive), org, team and action.
-Every management mutation writes an `audit_log` row in the same transaction. Reads are
-installation-wide for installation admins; team admins see rows of the teams they administer
-and org admins additionally see their org-level events and rows for archived teams. A plain
-member has no audit view (`403`). Audit is not filtered by the header zone: some events
-change global identity, grants or catalog definitions, and zone-specific events name their
-zone in the event details.
-
-Every row also records `via`, how the caller authenticated: `session` for a browser session
-(break-glass included), `pat` for a personal access token and `mcp` for a tool call through
-the control plane's [MCP server](../self-service/mcp-client.md). It is null for gateway and
-system events and for rows written before the field existed. `GET /api/v1/audit` takes an
-optional `via=` filter with those three values; the Audit page shows it as a badge in the
-**Via** column and filters on it.
-
-`details` is an allowlist per action (`DETAIL_ALLOWLIST` in `audit.py`): only fields
-classified for that action are stored, and anything else is dropped rather than redacted.
-Nested objects such as `changes`, `settings` and `traffic_split` have their own field lists,
-and free-form strategy params are never recorded. The failure column
-(`config_outbox.last_error`) keeps only the exception class name. A test scans every
-`audit.record(action=...)` call site, so a new action without a classification fails the
-suite, and `tests/test_schema_secrets.py` fails when a new Text/String/JSONB column is not
-classified as non-secret.
-
-![The audit log](/screenshots/audit.png)
-
-A key resource is shown as the same key pill; other resource types keep their type and a
-short id. `GET /api/v1/audit` entries with `resource_type: "key"` carry `key`.
+page, its scope and the recorded fields are described in [Audit](./audit.md).

@@ -18,12 +18,46 @@ YAML strings is not implemented. Every model must explicitly declare its `type`.
 | `server` | Defaults below | Local listener, authentication shorthand, and shutdown settings. |
 | `upstreams` | `[]` | List of upstream objects. |
 | `models` | `[]` | List of models binding an upstream to a model. |
-| `routers` | `[]` | List of public model aliases and their model choices. |
+| `aliases` | `[]` | Second callable names for a model or router. |
+| `routers` | `[]` | List of strategy pools over models, with optional retries, fallbacks and traffic splits. |
 | `teams` | `[]` | Teams: the bounded `team` metric label and shared rate-limit scopes. |
-| `keys` | `[]` | Virtual keys with status, expiry, model allowlist and rate limits. |
+| `keys` | `[]` | Virtual keys with status, expiry, model/MCP/A2A grants and rate limits. |
+| `mcp_servers` | `[]` | Upstream MCP servers (Streamable HTTP); see [MCP servers](#mcp-servers). |
+| `a2a_agents` | `[]` | Upstream A2A agents (JSON-RPC and SSE); see [A2A agents](#a2a-agents). |
 
 Guardrails are not in this schema: they are bound to orgs, teams, keys and catalog names,
 which exist only in control-plane mode.
+
+## Minimal example
+
+```yaml
+server:
+  listen: 0.0.0.0:4000
+  admin_listen: 127.0.0.1:9464
+
+upstreams:
+  - name: openai
+    kind: openai
+    base_url: https://api.openai.com/v1
+    api_key_env: OPENAI_API_KEY
+
+models:
+  - name: gpt-4o-mini
+    type: llm
+    upstream: openai
+    upstream_model: gpt-4o-mini
+
+aliases:
+  - name: default
+    target: gpt-4o-mini
+
+routers:
+  - name: chat
+    strategy: weighted
+    members:
+      - model: gpt-4o-mini
+        weight: 1
+```
 
 ## Server
 
@@ -85,7 +119,7 @@ the gateway.
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `upstreams[].name` | Required | Unique upstream name. |
-| `upstreams[].kind` | Required | `openai`, `vllm`, or `openai_compatible`. All serve the OpenAI-compatible endpoints; a `/v1/messages` call is passed through natively on `vllm` and translated to chat completions on the other two (see [Endpoints](../using/endpoints.md#anthropic-messages)). |
+| `upstreams[].kind` | Required | `openai`, `vllm`, or `openai_compatible`. All serve the OpenAI-compatible endpoints; a `/v1/messages` call is passed through natively on `vllm` and translated to chat completions on the other two (see [Anthropic Messages](../using/anthropic-messages.md)). |
 | `upstreams[].base_url` | Required | Absolute HTTP/HTTPS base URI, with an authority and without userinfo or a query. Include `/v1` when that is the upstream API prefix. |
 | `upstreams[].api_key_env` | Absent | Name of the environment variable containing the raw upstream bearer token, **not** the token or a client-key hash. Mutually exclusive with `auth`. |
 | `upstreams[].auth` | Absent | WASM `upstream-auth` plugin: `{plugin, params, timeout_ms}`. Only a WASM plugin; the built-ins (`none`, `static_bearer`, `passthrough`) and `secret_env` are MCP/A2A-only, and a static bearer is `api_key_env`. Mutually exclusive with `api_key_env`. `params` are at most 16 KiB and never a secret; the plugin reads `LUMEWARP_PLUGIN_SECRET_*`. Used for every attempt, health checks, vLLM metric scrapes and probes; `timeout_ms` bounds one plugin call (`0` = 60 s). Requires capability `auth:<plugin>` and a component loaded from `LUMEWARP_AUTH_PLUGIN_DIR`. |
@@ -279,6 +313,10 @@ the removed `Accept-Encoding` is forwarded as is and counted in
 | `keys[].allowed_models` | `[]` | Names of any kind the key may call when `allow_all_models` is false. A grant covers exactly that name: a router's members and an alias's target need their own. **Fail-closed:** a key with neither may call nothing. |
 | `keys[].rate_limits` | Absent | Limits for this key alone (scope `key:<key_id>`). |
 | `keys[].scopes` | Absent | Explicit scopes: a list of `{id, requests_per_minute, tokens_per_minute}`. Replaces the team/key shorthand for this key and lets a standalone config reproduce the control plane's `org:`/`member:`/`sa:` levels. At most four; the gateway rejects a snapshot with more. |
+| `keys[].allow_all_mcp` | `false` | Grant every MCP server and approved tool. **Fail-closed:** without this or `mcp_grants`, the key sees no MCP servers. |
+| `keys[].mcp_grants` | `[]` | Per-server MCP grants when `allow_all_mcp` is false: `[{server, all_tools, tools}]`. `server` is an existing MCP server name; `all_tools: true` grants every approved tool of that server (`tools` is ignored); otherwise `tools` lists unprefixed upstream tool names. A granted server exposes all of its approved prompts. |
+| `keys[].allow_all_agents` | `false` | Grant every A2A agent. **Fail-closed:** without this or `allowed_agents`, the key sees no A2A agents. |
+| `keys[].allowed_agents` | `[]` | A2A agent names the key may call when `allow_all_agents` is false. |
 
 `rate_limits` objects have `requests_per_minute` and `tokens_per_minute`
 (each `0`/absent = unlimited). These are the only two dimensions: a file that
@@ -300,6 +338,35 @@ the next minute boundary. A request acquires all of its scopes or none:
 `requests_per_minute` is checked before forwarding; `tokens_per_minute` is charged
 after usage is known and blocks later requests while the window stays full. A
 rejection is 429 `rate_limit_exceeded` with `Retry-After` (1–60 s).
+
+## MCP servers
+
+Requires `LUMEWARP_GATEWAY_ID_KEY` at runtime (for sealing aggregate sessions) and emits capability `mcp`. See [MCP and A2A protocol](./mcp-a2a-protocol.md) for wire behaviour and definition review.
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `mcp_servers[].id` | `name` | Stable server id. |
+| `mcp_servers[].name` | Required | Unique MCP server name matching `^[a-z][a-z0-9_-]{0,62}$` without `__`. |
+| `mcp_servers[].url` | Required | Upstream Streamable HTTP endpoint; absolute http(s) URL without userinfo. |
+| `mcp_servers[].auth` | Absent (`none`) | Outbound auth `{plugin, params, secret_env, timeout_ms}`. `plugin` is `none`, `static_bearer`, `passthrough`, or a loaded `upstream-auth` WASM plugin (`auth:<plugin>`). `secret_env` names the gateway environment variable for `static_bearer` (never the raw token). `params` is a JSON object (at most 16 KiB, never a secret; built-ins take none). `timeout_ms` bounds one WASM auth call (`0` = 60 s). |
+| `mcp_servers[].timeout_ms` | `0` (30 s) | Upstream HTTP request timeout in milliseconds. |
+| `mcp_servers[].review_mode` | `tofu` | `tofu`, `manual`, or `off`. |
+| `mcp_servers[].definitions` | `[]` | Pre-reviewed tools/prompts: `[{kind, name, hash, state}]`, where `kind` is `tool` or `prompt`, `name` is the unprefixed upstream name, `hash` is the 64-character lowercase SHA-256 hex of the canonical definition, and `state` is `approved` (default), `pending`, or `rejected`. |
+
+## A2A agents
+
+Requires `LUMEWARP_GATEWAY_ID_KEY` and `LUMEWARP_GATEWAY_PUBLIC_URL` at runtime and emits capability `a2a`. See [MCP and A2A protocol](./mcp-a2a-protocol.md) for wire behaviour and card rewriting.
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `a2a_agents[].id` | `name` | Stable agent id. |
+| `a2a_agents[].name` | Required | Unique A2A agent name matching `^[a-z][a-z0-9_-]{0,62}$` without `__`. |
+| `a2a_agents[].url` | Required | Upstream JSON-RPC endpoint; absolute http(s) URL without userinfo. |
+| `a2a_agents[].card_url` | Empty | Agent Card URL; empty means the origin of `url` plus `/.well-known/agent-card.json`. |
+| `a2a_agents[].auth` | Absent (`none`) | Same `{plugin, params, secret_env, timeout_ms}` object as `mcp_servers[].auth`. |
+| `a2a_agents[].middleware` | Absent | Optional `a2a-middleware` WASM plugin: `{plugin, params, timeout_ms}` (`a2a_middleware:<plugin>`). `timeout_ms` defaults to `0` (60 s). |
+| `a2a_agents[].timeout_ms` | `0` (30 s) | Upstream HTTP request timeout in milliseconds. |
+| `a2a_agents[].card_json` | Empty | Fallback Agent Card JSON string (at most 64 KiB) served until the gateway fetches one. |
 
 ## Routing
 

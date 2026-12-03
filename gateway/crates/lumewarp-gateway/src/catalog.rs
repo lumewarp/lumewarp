@@ -1,6 +1,6 @@
 //! What the gateway learned from upstream and has to tell the control plane:
 //! MCP tool/prompt definitions and A2A agent cards, bounded and deduplicated
-//! (`docs/plugins.md`, "Catalog reports").
+//! (`docs/reference/mcp-a2a-protocol.md`, "Catalog reports").
 //!
 //! The control plane cannot fetch these itself when a server uses a WASM auth
 //! plugin or a client's token, so the gateway reports them in `CatalogReport` on
@@ -574,7 +574,7 @@ pub struct Review {
     pub auto_approved: bool,
 }
 
-/// The review decision of `docs/plugins.md` ("Review modes").
+/// The review decision of `docs/reference/mcp-a2a-protocol.md` ("Review modes").
 ///
 /// `known`: the snapshot has a definition of this name in **any** state
 /// (`targets::Approved::knows`) — TOFU's first sight is exactly `!known` (L2).

@@ -5,9 +5,10 @@ and set of targets whose intervals overlap. The shipped rules fire once per gate
 outage seen by four gateways is four alerts and one incident, "reported by 4 gateways".
 Installation admins read the history here; every signed-in user sees the firing alerts as a
 status banner, limited to the names they can call. Alerts come from your Prometheus rules;
-how to connect Alertmanager and which labels make an alert visible to users are in [Alerts and
-incidents](../operations/alerts-and-incidents.md). Lumewarp shows only what it received and its
-own request log; it runs no Prometheus queries.
+how to connect Alertmanager, which labels make an alert visible to users and how alerts are
+grouped into incidents are in [Alerts and
+incidents](../operations/alerts-and-incidents.md). Lumewarp shows only what it received and
+its own request log; it runs no Prometheus queries.
 
 ## The status banner
 
@@ -44,22 +45,34 @@ were grouped, what users saw (the `lumewarp_status`, or "Admin
 only" when the alert never reached a banner), the zone ("Every zone" for an alert without one),
 when it started and its severity.
 
-The filters are the time range (24 hours, 7 days, 30 days, or a custom start range), the zone
-(which also includes incidents without a zone), firing or resolved (which hides the other
-part), the impact (user-visible or admin only) and a search over the alert name, the `summary`
-and the target names. Incidents are kept forever. An alert whose names matched nothing in the
-catalog is listed too, with no targets.
+The filters are the time range (24 hours, 7 days, 30 days, or a custom start and end), the
+zone (which also includes incidents without a zone), firing or resolved (which hides the
+other part), the impact (user-visible or admin only) and a search over the alert name, the
+`summary` and the target names. Incidents are kept forever. An alert whose names matched
+nothing in the catalog is listed too, with no targets.
 
-### How alerts are grouped
+## Triage an incident
 
-When an alert arrives for the first time it joins the incident with the same alert name, the
-same zone (or both without one) and the same resolved targets whose interval overlaps its own
-(the incident is still firing, or ended after the alert started); otherwise it opens a new
-incident. An alert with no resolved target is grouped by its labels instead, ignoring
-`instance`, `gateway_id`, `pod`, `job`, `endpoint` and `service`. The incident starts at its
-earliest alert, fires while any alert fires, ends at the latest end once all resolved, and takes
-the worst severity and state of its alerts. An alert never moves to another incident later,
-and a new firing after the incident resolved is a new incident.
+1. **Start at Incidents.** **Firing now** is on top, whatever the time range shows. The
+   banner already tells affected users which of their names are impacted.
+2. **Read the incident.** The page shows what users saw, the severity, the gateways that
+   reported it and the timeline of related incidents. Open **Open in Prometheus** to see the
+   expression that fired; check the alert's labels against [what an alert must
+   carry](../operations/alerts-and-incidents.md#what-an-alert-must-carry).
+3. **Look at the traffic.** The traffic section is the request log around the incident window
+   (10 minutes before it started until it resolved or now, clipped to the newest 24 hours).
+   The KPI row separates failed requests from those rescued by a fallback; the per-minute
+   chart switches between requests, time to first token and context; the error codes, teams,
+   keys and failed-request table narrow the blast radius.
+4. **Go to the requests.** **View failed requests** jumps to the table of failed requests in
+   the incident window, each linking to its row in [Requests](./requests.md). The called and
+   served names show whether a router or fallback was involved.
+5. **Check the known causes.** The rules table and the recovery paths for a quarantine,
+   Redis outage, missing credential and upstream failure are in
+   [Troubleshooting](../operations/troubleshooting.md).
+6. **Resolve and review.** When the alert resolves, the incident moves to **Resolved** and
+   keeps its time to repair and traffic for the selected range. A new firing after that is a
+   new incident.
 
 ## An incident
 
@@ -95,7 +108,7 @@ upstream name, so a router incident includes traffic that was routed through it.
 
 ## The API
 
-All of it requires an installation admin, except `GET /status`.
+All of it requires an installation admin, except `GET /api/v1/status`.
 
 | Operation | |
 | --- | --- |

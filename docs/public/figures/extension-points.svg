@@ -1,0 +1,113 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="688" height="424" viewBox="0 0 688 424">
+  <!-- Gateway data plane zone -->
+  <rect x="16" y="16" width="656" height="216" rx="12" class="fig-zone" />
+  <text x="32" y="36" class="fig-muted">Gateway — data plane (4 WASM plugin kinds, loaded at startup · never runs Python)</text>
+
+  <!-- Client request -->
+  <rect x="28" y="100" width="76" height="56" rx="8" class="fig-client" />
+  <text x="66" y="124" text-anchor="middle" class="fig-label">Client</text>
+  <text x="66" y="142" text-anchor="middle" class="fig-muted">request</text>
+
+  <!-- Branch from Client to 3 paths -->
+  <path d="M 104 116 L 116 116 L 116 70 L 132 70" class="fig-line" marker-end="url(#fig-arrow)" />
+  <path d="M 104 128 L 440 128" class="fig-line" marker-end="url(#fig-arrow)" />
+  <path d="M 104 140 L 116 140 L 116 190 L 284 190" class="fig-line" marker-end="url(#fig-arrow)" />
+
+  <text x="108" y="64" text-anchor="end" class="fig-muted">LLM</text>
+  <text x="180" y="122" class="fig-muted">MCP (/mcp*)</text>
+  <text x="180" y="184" class="fig-muted">A2A (/a2a/*)</text>
+
+  <!-- LLM path -->
+  <rect x="136" y="48" width="132" height="44" rx="8" class="fig-plugin" />
+  <text x="202" y="67" text-anchor="middle" class="fig-label">llm-middleware</text>
+  <text x="202" y="84" text-anchor="middle" class="fig-muted">guardrail (no I/O)</text>
+
+  <path d="M 268 70 L 284 70" class="fig-line" marker-end="url(#fig-arrow)" />
+
+  <rect x="288" y="48" width="136" height="44" rx="8" class="fig-plugin" />
+  <text x="356" y="67" text-anchor="middle" class="fig-label">router-strategy</text>
+  <text x="356" y="84" text-anchor="middle" class="fig-muted">pick member (no I/O)</text>
+
+  <path d="M 424 70 L 440 70" class="fig-line" marker-end="url(#fig-arrow)" />
+
+  <rect x="444" y="48" width="116" height="44" rx="8" class="fig-plugin" />
+  <text x="502" y="67" text-anchor="middle" class="fig-label">upstream-auth</text>
+  <text x="502" y="84" text-anchor="middle" class="fig-muted">http + secret()</text>
+
+  <path d="M 560 70 L 576 70" class="fig-line" marker-end="url(#fig-arrow)" />
+
+  <rect x="580" y="48" width="76" height="44" rx="8" class="fig-ext" />
+  <text x="618" y="67" text-anchor="middle" class="fig-label">LLM</text>
+  <text x="618" y="84" text-anchor="middle" class="fig-muted">upstream</text>
+
+  <!-- MCP path -->
+  <rect x="444" y="108" width="116" height="44" rx="8" class="fig-plugin" />
+  <text x="502" y="127" text-anchor="middle" class="fig-label">upstream-auth</text>
+  <text x="502" y="144" text-anchor="middle" class="fig-muted">http + secret()</text>
+
+  <path d="M 560 130 L 576 130" class="fig-line" marker-end="url(#fig-arrow)" />
+
+  <rect x="580" y="108" width="76" height="44" rx="8" class="fig-ext" />
+  <text x="618" y="127" text-anchor="middle" class="fig-label">MCP</text>
+  <text x="618" y="144" text-anchor="middle" class="fig-muted">server</text>
+
+  <!-- A2A path -->
+  <rect x="288" y="168" width="136" height="44" rx="8" class="fig-plugin" />
+  <text x="356" y="187" text-anchor="middle" class="fig-label">a2a-middleware</text>
+  <text x="356" y="204" text-anchor="middle" class="fig-muted">req/resp/SSE (no I/O)</text>
+
+  <path d="M 424 190 L 440 190" class="fig-line" marker-end="url(#fig-arrow)" />
+
+  <rect x="444" y="168" width="116" height="44" rx="8" class="fig-plugin" />
+  <text x="502" y="187" text-anchor="middle" class="fig-label">upstream-auth</text>
+  <text x="502" y="204" text-anchor="middle" class="fig-muted">http + secret()</text>
+
+  <path d="M 560 190 L 576 190" class="fig-line" marker-end="url(#fig-arrow)" />
+
+  <rect x="580" y="168" width="76" height="44" rx="8" class="fig-ext" />
+  <text x="618" y="187" text-anchor="middle" class="fig-label">A2A</text>
+  <text x="618" y="204" text-anchor="middle" class="fig-muted">agent</text>
+
+  <!-- Snapshot boundary arrow (Control plane -> Gateway) -->
+  <path d="M 596 304 L 596 236" class="fig-line" marker-end="url(#fig-arrow)" />
+  <text x="586" y="256" text-anchor="end" class="fig-muted">Immutable snapshot (gRPC) — Python never on request path</text>
+
+  <!-- Control plane zone -->
+  <rect x="16" y="272" width="656" height="136" rx="12" class="fig-zone" />
+  <text x="32" y="292" class="fig-muted">Control plane — management plane (2 Python entry-point groups · compiled into snapshots)</text>
+
+  <!-- SSO -> lumewarp.auth -->
+  <rect x="32" y="304" width="112" height="40" rx="8" class="fig-client" />
+  <text x="88" y="328" text-anchor="middle" class="fig-label">SSO (IdP)</text>
+
+  <path d="M 144 324 L 164 324" class="fig-line" marker-end="url(#fig-arrow)" />
+
+  <rect x="168" y="304" width="224" height="40" rx="8" class="fig-plugin" />
+  <text x="280" y="321" text-anchor="middle" class="fig-label">lumewarp.auth</text>
+  <text x="280" y="337" text-anchor="middle" class="fig-muted">first login: claims → email &amp; name</text>
+
+  <!-- Admin API -> lumewarp.authz -> External IAM -->
+  <rect x="32" y="356" width="152" height="40" rx="8" class="fig-cp" />
+  <text x="108" y="373" text-anchor="middle" class="fig-label">Admin API</text>
+  <text x="108" y="389" text-anchor="middle" class="fig-muted">&amp; key reconciler</text>
+
+  <path d="M 184 376 L 204 376" class="fig-line" marker-end="url(#fig-arrow)" />
+
+  <rect x="208" y="356" width="184" height="40" rx="8" class="fig-plugin" />
+  <text x="300" y="373" text-anchor="middle" class="fig-label">lumewarp.authz</text>
+  <text x="300" y="389" text-anchor="middle" class="fig-muted">check · list · changes</text>
+
+  <path d="M 392 376 L 412 376" class="fig-line" marker-end="url(#fig-arrow)" />
+
+  <rect x="416" y="356" width="104" height="40" rx="8" class="fig-ext" />
+  <text x="468" y="380" text-anchor="middle" class="fig-label">External IAM</text>
+
+  <!-- Config compiler -->
+  <rect x="536" y="304" width="120" height="92" rx="8" class="fig-cp" />
+  <text x="596" y="340" text-anchor="middle" class="fig-label">Config</text>
+  <text x="596" y="358" text-anchor="middle" class="fig-label">compiler</text>
+  <text x="596" y="378" text-anchor="middle" class="fig-muted">per-zone build</text>
+
+  <!-- auth -> compiler -->
+  <path d="M 392 324 L 532 324" class="fig-line" marker-end="url(#fig-arrow)" />
+</svg>

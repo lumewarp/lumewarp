@@ -13,9 +13,8 @@ What each role may do is in [Roles](../admin/index.md).
 
 The installation uses PATs and virtual API keys as user-facing secrets, plus a fixed
 environment token for each gateway zone. PAT and API key hashes are stored in Postgres.
-For a gateway token, the control plane reads `LUMEWARP_GATEWAY_ZONE_<ID>_TOKEN` at startup
-and keeps only its SHA-256 hash in memory; `<ID>` is the uppercase zone ID with `-`
-replaced by `_`, and the value must be at least 32 characters.
+The gateway token contract and rotation are in [Zone tokens](./gateway.md#zone-tokens);
+the control plane keeps only its SHA-256 hash in memory.
 
 | Credential | Prefix | Used by |
 | --- | --- | --- |
@@ -53,24 +52,21 @@ never come from the IdP.
 
 ![The sign-in page](/screenshots/login.png)
 
-| Setting | Meaning |
-| --- | --- |
-| `LUMEWARP_SECRET_KEY` | At least 32 bytes of random text; **required when SSO is enabled**. Derives the AES-256-GCM key for the login-state cookie. `serve` refuses to start with `LUMEWARP_OIDC_ISSUER` set and no key. Changing it invalidates pending logins only. |
-| `LUMEWARP_ENCRYPTION_KEY` | At least 32 bytes of random text; **required to store an upstream API key** (`api_key` on `/upstreams`). Seals the key with AES-256-GCM; every gateway needs the same value to open it. Changing it makes stored keys unreadable until they are entered again. |
-| `LUMEWARP_OIDC_ISSUER` | Issuer URL; unset disables SSO. |
-| `LUMEWARP_OIDC_CLIENT_ID`, `LUMEWARP_OIDC_CLIENT_SECRET` | Client credentials (secret optional for a public PKCE client). |
-| `LUMEWARP_OIDC_SCOPES` | Default `openid email profile`. |
-| `LUMEWARP_SSO_DISPLAY_NAME` | The IdP's name on the login page's button, `Sign in with <name>`; unset shows `Sign in with SSO`. With SSO the break-glass password is folded under "Emergency sign-in". |
-| `LUMEWARP_INITIAL_ADMIN_EMAIL` | The first login with this email becomes `proxy_admin` while no proxy_admin exists (it must also pass `LUMEWARP_OIDC_REQUIRE_EMAIL_VERIFIED`). Changing the setting afterwards never moves the role. |
-| `LUMEWARP_PUBLIC_URL` | External base URL; the redirect URI is `<public_url>/api/v1/session/oidc/callback`. |
-| `LUMEWARP_OIDC_JIT_USERS` | Create a user with no grants on first login (default true). |
-| `LUMEWARP_OIDC_REQUIRE_EMAIL_VERIFIED` | Require `email_verified: true` before an OIDC email links an account or creates a user (default true). See the rules below. |
-| `LUMEWARP_SESSION_TTL_SECONDS` | Absolute session lifetime (default 12 h). |
-| `LUMEWARP_SESSION_COOKIE_SECURE` | `Secure` cookie flag (default true; turn off only for plain-http dev). |
+Every setting is listed in [Control plane settings](./control-plane.md#sso-oidc). The
+minimum for a working login is:
 
-With the Helm chart, pass `LUMEWARP_SECRET_KEY` through `controlPlane.extraEnv` with a
-`secretKeyRef`, as in the [Helm SSO
-example](./helm.md#sso-and-authorization-backend).
+```sh
+LUMEWARP_OIDC_ISSUER=https://idp.example.com/realms/main
+LUMEWARP_OIDC_CLIENT_ID=lumewarp
+LUMEWARP_OIDC_CLIENT_SECRET=...           # omit for a public PKCE client
+LUMEWARP_SECRET_KEY=...                   # 32+ characters; required with an issuer
+LUMEWARP_PUBLIC_URL=https://lumewarp.example.com
+```
+
+With the Helm chart, put the key in `controlPlane.oidc.secretKey.secretName` (and `.key`),
+not in `extraEnv`: the chart refuses to render an `issuer` without it because the control
+plane will not start. The chart values are in [Deploy with
+Helm](./helm.md#sso-and-authorization-backend).
 
 - Users are identified by the token's `iss` + `sub`. On a first login whose email passes the
   `email_verified` check (on by default), the identity links to an existing account with that
@@ -181,15 +177,13 @@ Two external backends ship with the control plane:
     `{"user_ids": ["<uuid>", ...], "cursor": "<non-empty string>", "reset": false}`, the users
     whose relations may have changed since `cursor`. A null cursor (the first call) asks for the
     current position, and Lumewarp rescans everything whatever the answer; `reset: true` asks for a rescan when the cursor is unknown or
-    expired. With it the key reconciler suspends the keys of a removed member on the next poll
-    (`LUMEWARP_KEY_RECONCILE_POLL_SECONDS`, 2 s); without it only the full rescan
-    (`LUMEWARP_KEY_RECONCILE_FULL_SECONDS`, 300 s) notices.
+    expired. With it the key reconciler suspends the keys of a removed member on the next
+    poll; without it only the full rescan notices.
 
   Both endpoints use the same bearer token and timeout as `check`. A non-2xx status, a timeout or
   an invalid body is an error, answered with 503, never an empty list or a deny.
 
-Every backend call is bounded by `LUMEWARP_AUTHZ_TIMEOUT_SECONDS` (default 2 s); a
-timeout is `ERROR`.
+Every backend call is bounded by `LUMEWARP_AUTHZ_TIMEOUT_SECONDS`; a timeout is `ERROR`.
 
 ### OpenFGA
 
@@ -207,14 +201,9 @@ the store has none; it never replaces an existing model, so it is safe to run on
 deploy (the [Helm chart](./helm.md#sso-and-authorization-backend) can run it as an init
 container). `openfga check` runs the same checks without writing.
 
-| Setting | Meaning |
-| --- | --- |
-| `LUMEWARP_OPENFGA_URL` | OpenFGA's HTTP API. |
-| `LUMEWARP_OPENFGA_STORE` | The store by name, looked up once. Two stores with the name are an error. |
-| `LUMEWARP_OPENFGA_STORE_ID` | The store by id instead of `LUMEWARP_OPENFGA_STORE`; set exactly one of the two. |
-| `LUMEWARP_OPENFGA_MODEL_ID` | Optional. Pins one model; unset, every request uses the store's latest model, so writing a new model needs no restart. |
-| `LUMEWARP_OPENFGA_API_TOKEN` | Optional bearer token for OpenFGA's API. |
-| `LUMEWARP_OPENFGA_OBJECT_TYPES`, `LUMEWARP_OPENFGA_RELATIONS` | Optional JSON maps for a store whose names differ, below. |
+All settings, including the store name or id, the optional model pin and API token, and
+the rename maps, are in the [Control plane
+settings](./control-plane.md#authorization-org-and-team-relations).
 
 At startup the control plane resolves the store and checks that the model (the pinned one,
 or the latest) has the `user` type and every type and relation Lumewarp asks about, under the
@@ -257,11 +246,11 @@ A user-owned key stays active only while its owner is a `member` of the key's te
 `key_reconciler` background loop enforces this for external backends (the built-in
 backend already suspends keys in the same transaction that removes the member):
 
-- With `changes()` (OpenFGA) it polls every `LUMEWARP_KEY_RECONCILE_POLL_SECONDS`
-  (default 2 s) and rechecks only the users that changed, so a removed member's keys are
-  rejected by the gateway within about 5 s.
-- Every `LUMEWARP_KEY_RECONCILE_FULL_SECONDS` (default 300 s), and whenever the change
-  cursor is reset, it rechecks every active user-owned key (in slices).
+- With `changes()` (OpenFGA) it polls on `LUMEWARP_KEY_RECONCILE_POLL_SECONDS` and
+  rechecks only the users that changed, so a removed member's keys are rejected by the
+  gateway within a few seconds.
+- On `LUMEWARP_KEY_RECONCILE_FULL_SECONDS`, and whenever the change cursor is reset, it
+  rechecks every active user-owned key (in slices).
 - Ownership is checked as in `keys.owners` (direct member, installation admin, admin of the
   team's org). When every source answers an explicit `DENY`, the owner's keys in that team
   are suspended with
@@ -269,4 +258,5 @@ backend already suspends keys in the same transaction that removes the member):
   publishes a new snapshot. `ERROR` or a timeout never suspends anything.
 - Restoring membership or an admin role does not resume keys automatically; the owner or a team admin
   resumes them. Service-account keys are never touched: rotate them when people leave.
-- `LUMEWARP_KEY_RECONCILE_ENABLED=false` turns the loop off.
+- `LUMEWARP_KEY_RECONCILE_ENABLED=false` turns the loop off. The three intervals are in
+  [Control plane settings](./control-plane.md#key-reconciler).

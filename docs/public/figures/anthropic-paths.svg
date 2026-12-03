@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="688" height="320" viewBox="0 0 688 320">
+  <!-- Start: client request -->
+  <rect x="8" y="104" width="144" height="64" rx="8" class="fig-client" />
+  <text x="80" y="128" text-anchor="middle" class="fig-label">POST /v1/messages</text>
+  <text x="80" y="148" text-anchor="middle" class="fig-muted">Bearer or x-api-key</text>
+
+  <!-- Arrow to gateway decision -->
+  <path d="M 152 136 L 168 136" class="fig-line" marker-end="url(#fig-arrow)" />
+
+  <!-- Gateway attempt decision -->
+  <rect x="172" y="104" width="128" height="64" rx="8" class="fig-gw" />
+  <text x="236" y="128" text-anchor="middle" class="fig-label">Gateway attempt</text>
+  <text x="236" y="148" text-anchor="middle" class="fig-muted">upstream kind?</text>
+
+  <!-- Side note: mixed router -->
+  <text x="236" y="188" text-anchor="middle" class="fig-muted">Router may mix kinds;</text>
+  <text x="236" y="204" text-anchor="middle" class="fig-muted">chosen per attempt</text>
+
+  <!-- Top branch: vllm native passthrough -->
+  <path d="M 300 120 L 316 120 L 316 64 L 332 64" class="fig-line" marker-end="url(#fig-arrow)" />
+
+  <rect x="336" y="16" width="184" height="104" rx="8" class="fig-ok" />
+  <text x="428" y="38" text-anchor="middle" class="fig-label">vllm (native)</text>
+  <text x="428" y="56" text-anchor="middle" class="fig-muted">&lt;base&gt;/messages</text>
+  <text x="428" y="74" text-anchor="middle" class="fig-muted">thinking &amp; cache preserved</text>
+  <text x="428" y="90" text-anchor="middle" class="fig-muted">anthropic-* &amp; query kept</text>
+  <text x="428" y="106" text-anchor="middle" class="fig-muted">x-api-key removed</text>
+
+  <path d="M 520 48 L 540 48" class="fig-line" marker-end="url(#fig-arrow)" />
+  <rect x="544" y="16" width="136" height="56" rx="8" class="fig-ext" />
+  <text x="612" y="40" text-anchor="middle" class="fig-label">vLLM upstream</text>
+  <text x="612" y="58" text-anchor="middle" class="fig-muted">/messages</text>
+
+  <rect x="544" y="84" width="136" height="36" rx="8" class="fig-warn" />
+  <text x="612" y="106" text-anchor="middle" class="fig-muted fig-warn">errors pass through</text>
+
+  <!-- Bottom branch: openai / openai_compatible translation -->
+  <path d="M 300 152 L 316 152 L 316 204 L 332 204" class="fig-line" marker-end="url(#fig-arrow)" />
+
+  <rect x="336" y="144" width="184" height="120" rx="8" class="fig-gw" />
+  <text x="428" y="166" text-anchor="middle" class="fig-label">openai / compatible</text>
+  <text x="428" y="184" text-anchor="middle" class="fig-muted">to /chat/completions</text>
+  <text x="428" y="202" text-anchor="middle" class="fig-muted">response / SSE → Anthropic</text>
+  <text x="428" y="224" text-anchor="middle" class="fig-muted">empty thinking signature;</text>
+  <text x="428" y="240" text-anchor="middle" class="fig-muted">history thinking dropped</text>
+
+  <path d="M 520 176 L 540 176" class="fig-line" marker-end="url(#fig-arrow)" />
+  <rect x="544" y="144" width="136" height="56" rx="8" class="fig-ext" />
+  <text x="612" y="168" text-anchor="middle" class="fig-label">OpenAI upstream</text>
+  <text x="612" y="186" text-anchor="middle" class="fig-muted">/chat/completions</text>
+
+  <rect x="544" y="212" width="136" height="52" rx="8" class="fig-warn" />
+  <text x="612" y="232" text-anchor="middle" class="fig-muted fig-warn">Anthropic error;</text>
+  <text x="612" y="250" text-anchor="middle" class="fig-muted fig-warn">SSE → event: error</text>
+
+  <!-- Footer emphasis -->
+  <rect x="8" y="280" width="672" height="28" rx="8" class="fig-zone" />
+  <text x="344" y="298" text-anchor="middle" class="fig-muted">Upstreams stay OpenAI-compatible; translation runs only in the gateway.</text>
+</svg>

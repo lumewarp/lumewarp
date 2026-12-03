@@ -10,8 +10,9 @@ uses it for two things:
   ([Incidents](../admin/incidents.md)): the alerts of one outage grouped into one incident,
   their timeline, and what Lumewarp saw in the request log around it.
 
-[Incident flow, end to end](./incident-flow.md) follows one outage through every stage, with
-timings and a rehearsal on the development stack.
+This page is the operator setup and the label/grouping contract. [Incident flow, end to
+end](./incident-flow.md) follows one outage through every stage, with timings and a
+rehearsal on the development stack.
 
 Lumewarp only receives alerts. It never forwards them to Slack, a pager or anything else;
 that stays in Alertmanager. Without Alertmanager no banner appears and the incident list is
@@ -19,10 +20,10 @@ empty; the health badges in the Admin UI keep working.
 
 ```mermaid
 flowchart TD
-  P[Prometheus rules] --> A[Alertmanager]
-  A -->|webhook| C[Control plane]
-  C --> B[Status banner]
-  C --> I[Incidents]
+  P[Prometheus rules]:::ext --> A[Alertmanager]:::ext
+  A -->|webhook| C[Control plane]:::cp
+  C --> B[Status banner]:::client
+  C --> I[Incidents]:::client
 ```
 
 ## Turn the receiver on

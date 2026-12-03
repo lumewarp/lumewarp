@@ -5,7 +5,7 @@ deploys the control plane and a gateway (one replica or many) on Kubernetes. Eac
 also publishes it as `oci://ghcr.io/lumewarp/charts/lumewarp`, versioned like the images.
 For one host without Kubernetes, see [Deploy with Docker](./docker.md); for a cluster
 without Helm, [Deploy with plain manifests](./kubernetes.md); for a database and OpenFGA
-in the same install, [Full stack: lumewarp-stack](#full-stack-lumewarp-stack). For what the
+in the same install, [Deploy with Helm: full stack](./helm-stack.md). For what the
 parts are, see [Deploy](./index.md).
 
 ## Prerequisites
@@ -24,41 +24,69 @@ parts are, see [Deploy](./index.md).
 
 ## Install
 
-Create the database secret first:
+Create the database Secret and, if upstream keys will be stored in the Admin UI, the
+encryption Secret:
 
 ```sh
 kubectl create namespace lumewarp
 kubectl -n lumewarp create secret generic lumewarp-control-plane \
   --from-literal=database-url='postgresql+asyncpg://lumewarp:secret@postgres.example:5432/lumewarp'
+kubectl -n lumewarp create secret generic lumewarp-encryption \
+  --from-literal=encryption-key="$(openssl rand -base64 48)"
 ```
 
+The chart creates `<release>-gateway-tokens` with one random 48-character token per zone:
+`global.zone`, plus every zone in `global.gatewayTokens.zones`. Set
+`global.gatewayTokens.secretName` to use an existing Secret with
+`LUMEWARP_GATEWAY_ZONE_<ID>_TOKEN` keys instead. The chart creates this Secret only when the
+control plane is in the same release: a gateway-only release (`controlPlane.enabled=false`)
+must set `global.gatewayTokens.secretName` to a Secret holding its zone's token, and each
+zone's gateways are their own release (the gateway uses only `global.zone`'s token). Read
+the generated token with:
+
+```sh
+kubectl -n lumewarp get secret lumewarp-gateway-tokens \
+  -o jsonpath='{.data.LUMEWARP_GATEWAY_ZONE_DEFAULT_TOKEN}' | base64 -d
+```
+
+The token contract, including rotation, is in [Zone tokens](./gateway.md#zone-tokens).
 The commands below install the published chart; from a checkout, use the path
-`deploy/helm/lumewarp` instead of `$CHART` and drop `--version`.
+`deploy/helm/lumewarp` instead of `$CHART` and drop `--version`. `VERSION` is the release
+to install; the latest release is v0.5.0.
 
 ```sh
 CHART=oci://ghcr.io/lumewarp/charts/lumewarp
-VERSION=0.1.0
+VERSION=<version>
 ```
-
-Each zone has one fixed gateway token. The control plane reads
-`LUMEWARP_GATEWAY_ZONE_<ID>_TOKEN` at startup; `<ID>` is the uppercase zone ID with `-`
-replaced by `_`, and the token must be at least 32 characters. Supply the same secret to
-the gateway through the environment variable named by `--gateway-token-env`. The control
-plane keeps only its SHA-256 hash in memory. The chart wires these environment variables
-from its configured Secret; see the [chart README](https://github.com/lumewarp/lumewarp/blob/main/deploy/helm/lumewarp/README.md)
-for its token Secret setup, the [chart values](https://github.com/lumewarp/lumewarp/blob/main/deploy/helm/lumewarp/values.yaml)
-for all current chart settings, and [Control plane settings](./control-plane.md#settings)
-for the environment contract. There is no UI, API or CLI action to create a token.
 
 ```sh
 helm install lumewarp "$CHART" --version "$VERSION" -n lumewarp \
-  --set controlPlane.databaseUrl.secretName=lumewarp-control-plane
+  --set controlPlane.databaseUrl.secretName=lumewarp-control-plane \
+  --set global.encryptionKey.secretName=lumewarp-encryption
 ```
 
 The control plane creates the default zone and any zone declared by a token environment
 variable at startup. The gateway runs one replica by default. `gateway.replicaCount` raises
 that: every replica uses the zone's token and is its own gateway
 ([Gateway replicas](#gateway-replicas)).
+
+### Check the install
+
+```sh
+kubectl -n lumewarp wait --for=condition=available deploy/lumewarp-control-plane --timeout=5m
+kubectl -n lumewarp rollout status deploy/lumewarp-gateway --timeout=5m
+# with gateway.persistence.enabled the gateway is a StatefulSet:
+# kubectl -n lumewarp rollout status statefulset/lumewarp-gateway --timeout=5m
+kubectl -n lumewarp port-forward svc/lumewarp-control-plane 8091:8091
+curl -s http://127.0.0.1:8091/readyz
+```
+
+The control plane's `/readyz` answers `ready` only when the database is reachable,
+migrations are at head and its loops are alive. The gateway's `/readyz` is on its admin
+port; forward `svc/lumewarp-gateway 9464:9464` and expect `ready` once the first snapshot
+is applied.
+
+### First sign-in
 
 Installation admins are stored in Postgres: the first verified login whose email matches
 `controlPlane.initialAdminEmail` becomes the proxy_admin, who can then assign other admins (and
@@ -96,7 +124,41 @@ Readiness/liveness:
   healthy during a control-plane outage so Kubernetes does not restart a gateway that is
   correctly serving its cached config.
 
-## Gateway replicas
+## Day 2: operate
+
+### Upgrade
+
+Set `VERSION` to the new release and upgrade the release; the `pre-upgrade` migration Job
+runs before the new control-plane pod, so the database is at head first:
+
+```sh
+helm upgrade lumewarp "$CHART" --version "$VERSION" -n lumewarp --reuse-values
+kubectl -n lumewarp rollout status deploy/lumewarp-control-plane
+kubectl -n lumewarp rollout status deploy/lumewarp-gateway
+# or statefulset/lumewarp-gateway with gateway.persistence.enabled
+```
+
+`--reuse-values` keeps the values set at install, including any `global.imageTag`; add
+`--set global.imageTag=<version>` to move both images, or set a component's own
+`image.tag`. Gateway pods are replaced by a rolling update; each new pod boots from its
+state volume and follows the config stream.
+
+`helm rollback lumewarp <revision>` restores the Kubernetes objects, not the database.
+There is no schema downgrade: restore the database backup taken before the upgrade. The
+full runbook, including the migration window for large releases, is in [Upgrades and
+limits](./upgrades.md#upgrade-runbook).
+
+### Rotate credentials
+
+- **Gateway zone token:** change the Secret value for the zone and restart the control
+  plane and its gateways; there is no grace period. See [Zone tokens](./gateway.md#zone-tokens).
+- **Encryption key:** a new value makes every stored upstream key unreadable; re-enter
+  each one after the rollout, or keep the old value.
+- **OIDC secret key:** rotating it invalidates pending logins only.
+- **Gateway id key:** rotating it invalidates MCP sessions and every A2A task and context
+  id already handed out; set `gateway.idKey.secretName` and restart the gateway pods.
+
+### Gateway replicas
 
 `gateway.replicaCount` sets how many gateway processes serve the deployment; with
 autoscaling the HorizontalPodAutoscaler chooses the number. Every pod is its own gateway.
@@ -122,7 +184,7 @@ Three consequences:
   old-build pods can keep an older config and NACK every version that needs the new build,
   so finish the rollout before publishing such a config.
 
-### State volume
+#### State volume
 
 `gateway.persistence.enabled=false` (the default) renders the gateway as a Deployment
 whose state directory (`/var/lib/lumewarp`) is a per-pod `emptyDir`. Setting it to `true` renders a StatefulSet with
@@ -171,7 +233,7 @@ default is 1 GiB) when the control plane is unreachable. Size the volume for it:
   When the spool reaches its cap the newest events are dropped and
   `lumewarp_usage_spool_dropped_total{reason="full"}` counts them.
 
-### Autoscaling and disruptions
+#### Autoscaling and disruptions
 
 `gateway.autoscaling.enabled` renders an `autoscaling/v2` HorizontalPodAutoscaler and drops
 the fixed replica count from the workload. It targets CPU utilization against
@@ -183,7 +245,7 @@ metrics-server; with no CPU request it never scales.
 (`replicaCount > 1` or autoscaling on), because a budget over a single pod only blocks node
 drains.
 
-## Shared rate limits
+### Shared rate limits
 
 The gateway decides admission locally and never calls Redis on the request path: it syncs its
 counts with the other gateways in the background. rpm and tpm are counted per
@@ -193,7 +255,7 @@ counting for itself, which makes the limits per gateway again until the sync rec
 `lumewarp_shared_limits_*` metrics and the `LumewarpSharedLimitsFallback` alert show both
 ([Observability](./observability.md)).
 
-### Bundled Valkey
+#### Bundled Valkey
 
 `valkey.enabled=true` adds one Valkey (Redis protocol, BSD-licensed) to the release: a
 ClusterIP Service on 6379, a Deployment of a pinned image, and a Secret with its password. It
@@ -218,7 +280,7 @@ gateway pods (`kubectl rollout restart deploy/<release>-lumewarp-valkey` and
 `deploy/<release>-lumewarp-gateway`, or `statefulset/` when persistence is on), otherwise they
 keep using the old password until something restarts them.
 
-### An existing Redis
+#### An existing Redis
 
 To use a Redis you run yourself, managed or in another namespace, create a Secret with the
 full URL (`rediss://` for TLS) and point the gateway at it:
@@ -240,7 +302,7 @@ gateway:
 `valkey.enabled` and `gateway.sharedLimits.redis.existingSecret` are mutually exclusive: a
 release with both fails to render.
 
-### Several releases on one Redis
+#### Several releases on one Redis
 
 One release can hold the gateway replicas and their Valkey; a gateway-only release elsewhere
 (another cluster, `controlPlane.enabled=false`, `gateway.controlPlaneUrl` set) points at the
@@ -249,7 +311,7 @@ counts needs the same Redis and the same `gateway.sharedLimits.namespace`, which
 config zone unless it is set. Router state — health, circuit breakers, latency — stays local
 to each gateway.
 
-## Upstream API keys
+### Upstream API keys
 
 An upstream's API key can be entered in the Admin UI instead of naming a gateway
 environment variable. It is stored sealed with `LUMEWARP_ENCRYPTION_KEY`, which both the
@@ -272,20 +334,23 @@ It is separate from `LUMEWARP_SECRET_KEY` (OIDC login cookie, control plane only
 Changing it makes the stored keys unreadable: gateways NACK the next snapshot until every
 stored key is entered again.
 
-## Gateway plugins (WASM)
+### Gateway plugins (WASM)
 
-The gateway loads WASM components from four directories at startup and never reads them
-again. They are not in the gateway image: a plugin is one `.wasm` file in its kind's
+Plugins are not in the gateway image: a plugin is one `.wasm` file in its kind's
 directory, so installing or replacing one is a file write plus a pod restart. The chart
 mounts the volume you give it at `/etc/lumewarp/plugins`, or copies the published examples
 into an `emptyDir`, and gives each kind a fixed subdirectory:
 
-| Subdirectory | Variable | Advertised capability |
+| Subdirectory | Kind | Advertised capability |
 | --- | --- | --- |
-| `router` | `LUMEWARP_ROUTER_PLUGIN_DIR` | `strategy:<name>` |
-| `auth` | `LUMEWARP_AUTH_PLUGIN_DIR` | `auth:<name>` |
-| `a2a-middleware` | `LUMEWARP_A2A_MIDDLEWARE_DIR` | `a2a_middleware:<name>` |
-| `llm-middleware` | `LUMEWARP_LLM_MIDDLEWARE_DIR` | `llm_middleware:<name>`, `guardrail` |
+| `router` | router strategy | `strategy:<name>` |
+| `auth` | upstream auth | `auth:<name>` |
+| `a2a-middleware` | A2A middleware | `a2a_middleware:<name>` |
+| `llm-middleware` | LLM middleware | `llm_middleware:<name>`, `guardrail` |
+
+The gateway side of this contract, including the four directory variables, the memory
+limits and the `LUMEWARP_PLUGIN_SECRET_<NAME>` prefix, is in [Gateway
+settings](./gateway.md#plugins).
 
 Build the example components with `bash gateway/plugins/build.sh` (from the `gateway/plugins`
 submodule, so run `git submodule update --init` in a fresh clone; see
@@ -339,18 +404,17 @@ directory variable, which is valid: built-in strategies and built-in auth are na
 directory that the variable names but that does not exist refuses to start the gateway, so
 create all four subdirectories on a volume even when one stays empty.
 
-`memoryLimitBytes` caps all plugin instances together; each instance is capped at 32 MiB
-on its own. Every key of every Secret in `secretEnvs` becomes an environment variable, so
-name them `LUMEWARP_PLUGIN_SECRET_<NAME>`: an `upstream-auth` component reads them through
-`secret()`, and the host exposes no variable without that prefix. The host does not scope
-them per plugin, so put the plugin name in the key. No credential belongs in plugin
-settings: those are stored in the snapshot and the audit trail.
+`memoryLimitBytes` is the gateway's process-wide plugin memory budget; `secretEnvs` turns
+every key of each listed Secret into `LUMEWARP_PLUGIN_SECRET_<NAME>`, which an
+`upstream-auth` component reads through `secret()`. The host does not scope them per
+plugin, so put the plugin name in the key. No credential belongs in plugin settings: those
+are stored in the snapshot and the audit trail.
 
 Deploy the component to every gateway before a router, MCP server, A2A agent or LLM upstream names it. A
 gateway without it NACKs every version that references it — key revocations included —
 until it is restarted with the file present.
 
-### MCP and A2A endpoints
+#### MCP and A2A endpoints
 
 The MCP and A2A endpoints need two more settings; LLM traffic reads neither.
 
@@ -377,7 +441,7 @@ MCP still works and A2A answers 503. Nothing else is affected.
 Both are read at startup: changing `publicUrl` or rotating the id key is a rollout, and a
 rotation invalidates MCP sessions and the A2A task ids already handed out.
 
-## SSO and authorization backend
+### SSO and authorization backend
 
 The control plane reads every setting from `LUMEWARP_*` environment variables (see the
 [Control plane](./control-plane.md)). Sign-in through an OIDC provider has its own values,
@@ -458,6 +522,7 @@ the gateway take `extraEnv`. `nameOverride` and `fullnameOverride` are top-level
 | `global.commonLabels` | `{}` | Extra labels on every object. |
 | `global.zone` | `default` | Config zone the control plane publishes and the gateway follows. |
 | `global.encryptionKey.secretName` / `.key` | empty / `encryption-key` | Existing Secret with `LUMEWARP_ENCRYPTION_KEY` (32+ characters), given to both components; required once an upstream stores a key. |
+| `global.gatewayTokens.secretName` / `.zones` | empty / `[]` | Existing Secret with `LUMEWARP_GATEWAY_ZONE_<ID>_TOKEN` keys instead of the chart-created one; extra zones to include besides `global.zone`. |
 | `controlPlane.enabled` | `true` | Deploy the control plane; always one pod. |
 | `controlPlane.image.repository` / `.tag` | `ghcr.io/lumewarp/lumewarp-control-plane` / `global.imageTag` | Control-plane image. |
 | `controlPlane.databaseUrl.secretName` / `.key` | `lumewarp-control-plane` / `database-url` | Existing Secret with `LUMEWARP_DATABASE_URL`. |
@@ -477,7 +542,7 @@ the gateway take `extraEnv`. `nameOverride` and `fullnameOverride` are top-level
 | `controlPlane.grpcTls.enabled` / `.secretName` / `.certKey` / `.keyKey` | `false` / empty / `tls.crt` / `tls.key` | TLS for the gateway-facing gRPC listener from one Secret; the gateway verifies with the WebPKI roots only. |
 | `controlPlane.migrate.enabled` / `.backoffLimit` | `true` / `3` | The `pre-install,pre-upgrade` migration Job. |
 | `controlPlane.terminationGracePeriodSeconds` | `20` | Pod grace period. |
-| `gateway.enabled` | `true` | Deploy the gateway; set `false` for the first install, before a token exists. |
+| `gateway.enabled` | `true` | Deploy the gateway; the chart creates its zone token Secret, so a first install needs no separate token step. Set `false` only for a control-plane-only release. |
 | `gateway.replicaCount` | `1` | Gateway pods; every pod is its own gateway. |
 | `gateway.autoscaling.enabled` / `.minReplicas` / `.maxReplicas` / `.targetCPUUtilizationPercentage` | `false` / `2` / `5` / `80` | HorizontalPodAutoscaler; replaces `replicaCount`. |
 | `gateway.podDisruptionBudget.enabled` / `.minAvailable` / `.maxUnavailable` | `false` / `1` / empty | Set one of the two; rendered only when the gateway can have more than one pod. |
@@ -513,78 +578,10 @@ the gateway take `extraEnv`. `nameOverride` and `fullnameOverride` are top-level
 ## Full stack: lumewarp-stack
 
 [`deploy/helm/lumewarp-stack`](https://github.com/lumewarp/lumewarp/tree/main/deploy/helm/lumewarp-stack)
-is an umbrella chart for an install that should work from one command. It depends on the
-`lumewarp` chart of the same version and adds the pieces Lumewarp needs but does not ship:
-
-- **A PostgreSQL database** (`postgres.enabled`, on by default): one pod with one
-  PersistentVolumeClaim (`postgres.persistence.size`, default 10Gi) and a generated password
-  kept across upgrades, wired into the `lumewarp-stack-database` Secret the control plane
-  reads. Set `postgres.auth.existingSecret` to supply the password yourself.
-- **OpenFGA** (`openfga.enabled`, off by default): the official OpenFGA chart, using a
-  second database (`openfga`) on the bundled PostgreSQL, with the control plane's
-  `authz.openfga.url` pointing at it and `init: true`, so the store and model are created at
-  startup.
-
-The stack's `global.*` values are the `lumewarp` chart's (`global.imageTag`, `global.zone`,
-`global.encryptionKey`, ...); everything else of the `lumewarp` chart goes under a
-`lumewarp:` key, for example `lumewarp.gateway.replicaCount`. The stack is not published to
-the registry: install it from a checkout of the release tag, after fetching its dependencies
-(the `lumewarp` chart beside it and the OpenFGA chart from its repository):
-
-```sh
-git clone --depth 1 --branch "v$VERSION" https://github.com/lumewarp/lumewarp.git
-cd lumewarp
-helm repo add openfga https://openfga.github.io/helm-charts
-helm dependency build deploy/helm/lumewarp-stack
-
-kubectl create namespace lumewarp
-kubectl -n lumewarp create secret generic lumewarp-encryption \
-  --from-literal=encryption-key="$(openssl rand -base64 48)"
-
-helm install lumewarp deploy/helm/lumewarp-stack \
-  -n lumewarp \
-  --set global.encryptionKey.secretName=lumewarp-encryption
-```
-
-The `lumewarp` chart's own migration hook cannot run before the bundled database exists, so
-the stack runs `migrate` as an ordinary Job that waits for PostgreSQL (`migrate.enabled`).
-The control plane and gateway use the same per-zone token environment contract described in
-[Install](#install); configure a token for each zone before starting its gateway. The chart
-values define how the Secret is wired into both pods.
-
-### Bundled PostgreSQL caveats
-
-The bundled database is for evaluation and small installs: a single pod, no replication,
-no backups, no tuning. Everything Lumewarp stores, including key hashes and the audit trail,
-lives in it, and deleting the release's claim deletes the data. For production point the
-stack at a database you operate: create the Secret the control plane reads, name it, and
-turn the bundled one off:
-
-```sh
-kubectl -n lumewarp create secret generic lumewarp-control-plane \
-  --from-literal=database-url='postgresql+asyncpg://lumewarp:secret@postgres.example:5432/lumewarp'
-
-helm install lumewarp deploy/helm/lumewarp-stack \
-  -n lumewarp \
-  --set postgres.enabled=false \
-  --set lumewarp.controlPlane.databaseUrl.secretName=lumewarp-control-plane \
-  --set global.encryptionKey.secretName=lumewarp-encryption \
-  --set lumewarp.gateway.enabled=false
-```
-
-### Enabling OpenFGA
-
-```sh
-helm upgrade lumewarp deploy/helm/lumewarp-stack \
-  -n lumewarp --reuse-values \
-  --set openfga.enabled=true \
-  --set lumewarp.controlPlane.authz.backend=openfga
-```
-
-The URL (`http://lumewarp-openfga:8080`), the init container and the datastore are filled in
-for the bundled PostgreSQL. With `postgres.enabled=false`, OpenFGA needs its own datastore:
-set `openfga.datastore.uriSecret` to a Secret whose key `uri` holds a `postgres://` URL. See
-[Sign-in and authorization](./identity.md#openfga) for what the backend answers.
+is an umbrella chart that adds a bundled single-pod PostgreSQL and optional OpenFGA to this
+chart, for evaluation and small installs. It is not published to the registry; install it
+from a checkout of the release tag. Install, `values-openfga.yaml`, the production-database
+overrides and the caveats are in [Deploy with Helm: full stack](./helm-stack.md).
 
 ## Checking the chart
 

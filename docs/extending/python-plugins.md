@@ -10,7 +10,7 @@ install -e ./your-plugin`) and restart `serve`:
 | `lumewarp.auth` | Map an external identity (OIDC, LDAP, ...) to a user's email and display name. | Called on a first SSO login; the first plugin (by entry-point name) wins. |
 | `lumewarp.authz` | Answer relation questions. | Named by `LUMEWARP_AUTHZ_BACKEND`, see [Authorization](../admin/index.md), which has its own contract (no `api_version`). |
 
-Router strategies and the two other kinds of gateway plugin are **not** Python: a gateway
+Router strategies and the three other kinds of gateway plugin are **not** Python: a gateway
 loads them as WASM components from its own directories at startup, so a Python plugin cannot
 decide a route. See [gateway plugins](../plugins.md) and
 [router strategies](../router-strategies.md).
@@ -29,6 +29,84 @@ Auth plugins implement `async map_identity(claims) -> IdentityMapping | None`, w
 `IdentityMapping(email, display_name="")`. Anything but a mapping, or an invalid email or name,
 refuses the login. The mapping says who the user is and grants nothing; the email must still be
 verified by the IdP.
+
+## Worked example: domain-restricted login
+
+A `lumewarp.auth` package that admits only addresses in the domains listed in
+`MY_AUTH_ALLOWED_DOMAINS` (comma-separated) and builds the display name from `given_name`
+and `family_name`:
+
+```toml
+# pyproject.toml
+[project]
+name = "my-lumewarp-auth"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = []
+
+[project.entry-points."lumewarp.auth"]
+my-auth = "my_lumewarp_auth:Identity"
+
+[dependency-groups]
+dev = [
+  "lumewarp-control-plane @ git+https://github.com/lumewarp/lumewarp@v<release>#subdirectory=control-plane",
+  "pytest>=8",
+  "pytest-asyncio>=0.24",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+```
+
+Do not list `lumewarp-control-plane` in runtime `dependencies`: it is already installed in
+the control-plane image, and listing it there can replace the image's own version.
+
+```python
+# src/my_lumewarp_auth/__init__.py
+import os
+from collections.abc import Mapping
+from typing import Any
+
+from lumewarp_control_plane.plugins import IdentityMapping
+
+
+class Identity:
+    api_version = 1
+
+    def __init__(self) -> None:
+        raw = os.environ.get("MY_AUTH_ALLOWED_DOMAINS", "")
+        self.allowed_domains = {d.strip().lower() for d in raw.split(",") if d.strip()}
+
+    async def map_identity(self, claims: Mapping[str, Any]) -> IdentityMapping | None:
+        email = claims.get("email")
+        if not isinstance(email, str) or "@" not in email:
+            return None
+        if email.rsplit("@", 1)[1].lower() not in self.allowed_domains:
+            return None
+        parts = [claims.get("given_name"), claims.get("family_name")]
+        name = " ".join(p for p in parts if isinstance(p, str) and p)
+        return IdentityMapping(email=email, display_name=name[:200])
+```
+
+### Packaging into the control-plane image
+
+The control-plane container image keeps its Python environment at `/app/.venv`. Install the
+plugin into that environment in a derived image and point your deployment (for example,
+Helm's `controlPlane.image`) at it:
+
+```dockerfile
+FROM ghcr.io/lumewarp/lumewarp-control-plane:<release>
+USER root
+COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
+COPY . /src/plugin
+RUN uv pip install --python /app/.venv/bin/python /src/plugin && rm -rf /src/plugin
+USER 10001:10001
+```
+
+Pass the plugin's own configuration (such as `MY_AUTH_ALLOWED_DOMAINS`) through the control
+plane's environment. An auth plugin takes effect as soon as it is installed and the control
+plane restarts; an authz backend is selected with `LUMEWARP_AUTHZ_BACKEND=<entry-point-name>`.
 
 ## Writing an authorization backend
 
@@ -86,10 +164,8 @@ my-authz = "my_plugin.authz:check"
 ```
 
 The backend conformance suite is importable from
-`lumewarp_control_plane.authz.contract_tests`
-(`src/lumewarp_control_plane/authz/contract_tests.py`). Run it against a backend before
-setting `LUMEWARP_AUTHZ_BACKEND`; it covers the implied relations, org admin as a direct
-relation only, inactive and unknown users, batch ordering, `list_objects` consistency and
-`ERROR` handling. `tests/authz` runs it for the built-in backend, the HTTP backend (with and
-without its optional list endpoint) and a live OpenFGA when `LUMEWARP_TEST_OPENFGA_URL` is set (the dev instance from `scripts/dev-idp.sh up`
-is `http://127.0.0.1:18081`).
+`lumewarp_control_plane.authz.contract_tests`. Run it against a backend before setting
+`LUMEWARP_AUTHZ_BACKEND`; it covers the implied relations, org admin as a direct relation
+only, inactive and unknown users, batch ordering, `list_objects` consistency and `ERROR`
+handling. The [plugin development skill](./skill.md) includes complete starter templates for
+both `lumewarp.auth` and `lumewarp.authz` wired up to this suite.

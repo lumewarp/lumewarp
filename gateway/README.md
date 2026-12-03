@@ -18,7 +18,7 @@ Everything about running and configuring it is in the manual:
 | [Gateway YAML](../docs/reference/gateway-yaml.md) | Every standalone field: upstreams, models, routers, teams, keys. |
 | [Endpoints](../docs/using/endpoints.md) and [errors](../docs/using/errors.md) | What clients send and get back, passthrough rules, headers. |
 | [Metrics](../docs/reference/metrics.md) and [observability](../docs/operations/observability.md) | `lumewarp_*` metrics, timing definitions, OTLP tracing. |
-| [Gateway plugins](../docs/plugins.md) and [router strategies](../docs/router-strategies.md) | WASM plugins, MCP and A2A. |
+| [Gateway plugins](../docs/plugins.md), [router strategies](../docs/router-strategies.md) and [MCP and A2A protocol](../docs/reference/mcp-a2a-protocol.md) | WASM plugins, MCP and A2A. |
 
 `lumewarp openapi` prints the gateway's OpenAPI document, `lumewarp plugins [--json]` the
 plugins it would load. [config.example.yaml](config.example.yaml) has OpenAI and vLLM

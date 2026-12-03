@@ -1,0 +1,86 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="688" height="392" viewBox="0 0 688 392">
+  <!-- Request -> RPM & budget admission -->
+  <rect x="16" y="52" width="76" height="44" rx="8" class="fig-client" />
+  <text x="54" y="78" text-anchor="middle" class="fig-label">Request</text>
+
+  <path d="M 92 74 L 116 74" class="fig-line" marker-end="url(#fig-arrow)" />
+
+  <rect x="120" y="48" width="108" height="52" rx="8" class="fig-gw" />
+  <text x="174" y="70" text-anchor="middle" class="fig-label">Admission</text>
+  <text x="174" y="88" text-anchor="middle" class="fig-muted">budget &amp; rpm</text>
+
+  <path d="M 228 74 L 264 74" class="fig-line" marker-end="url(#fig-arrow)" />
+
+  <!-- Left summary card -->
+  <rect x="16" y="136" width="212" height="168" rx="8" class="fig-client" />
+  <text x="32" y="160" class="fig-label">Pipeline rules</text>
+  <text x="32" y="184" class="fig-muted">• Key list: org → team → key</text>
+  <text x="32" y="206" class="fig-muted">• Then called name list</text>
+  <text x="32" y="228" class="fig-muted">• Dedupe by id (first wins)</text>
+  <text x="32" y="250" class="fig-muted">• Cap 4 per request (409)</text>
+  <text x="32" y="272" class="fig-muted">• LLM models only; no I/O</text>
+
+  <!-- Before routing band -->
+  <rect x="252" y="16" width="420" height="296" rx="12" class="fig-zone" />
+  <text x="268" y="36" class="fig-muted">Before routing — dedupe by id (first wins), cap 4 per request</text>
+
+  <!-- Four ordered guardrail slots -->
+  <rect x="268" y="52" width="84" height="40" rx="8" class="fig-plugin" />
+  <text x="310" y="76" text-anchor="middle" class="fig-label">1. Org</text>
+
+  <path d="M 352 72 L 364 72" class="fig-line" marker-end="url(#fig-arrow)" />
+
+  <rect x="368" y="52" width="84" height="40" rx="8" class="fig-plugin" />
+  <text x="410" y="76" text-anchor="middle" class="fig-label">2. Team</text>
+
+  <path d="M 452 72 L 464 72" class="fig-line" marker-end="url(#fig-arrow)" />
+
+  <rect x="468" y="52" width="84" height="40" rx="8" class="fig-plugin" />
+  <text x="510" y="76" text-anchor="middle" class="fig-label">3. Key</text>
+
+  <path d="M 552 72 L 564 72" class="fig-line" marker-end="url(#fig-arrow)" />
+
+  <rect x="568" y="52" width="88" height="40" rx="8" class="fig-plugin" />
+  <text x="612" y="76" text-anchor="middle" class="fig-label">4. Name</text>
+
+  <text x="410" y="110" text-anchor="middle" class="fig-muted">key list</text>
+  <text x="612" y="110" text-anchor="middle" class="fig-muted">called name</text>
+
+  <!-- Branch down into outcomes -->
+  <path d="M 460 116 L 460 128 L 360 128 L 360 136" class="fig-line" marker-end="url(#fig-arrow)" />
+  <path d="M 460 128 L 564 128 L 564 136" class="fig-line fig-warn" marker-end="url(#fig-arrow-warn)" />
+
+  <!-- Continue outcomes (left column inside zone) -->
+  <rect x="268" y="140" width="184" height="44" rx="8" class="fig-ok" />
+  <text x="360" y="159" text-anchor="middle" class="fig-label">allow / rewrite</text>
+  <text x="360" y="176" text-anchor="middle" class="fig-muted">continue to router</text>
+
+  <rect x="268" y="196" width="184" height="44" rx="8" class="fig-plugin" />
+  <text x="360" y="215" text-anchor="middle" class="fig-label">deny + monitor</text>
+  <text x="360" y="232" text-anchor="middle" class="fig-muted">continue (monitor_denied)</text>
+
+  <rect x="268" y="252" width="184" height="44" rx="8" class="fig-plugin" stroke-dasharray="4 3" />
+  <text x="360" y="271" text-anchor="middle" class="fig-label">failed + fail_open</text>
+  <text x="360" y="288" text-anchor="middle" class="fig-muted">continue (error_open)</text>
+
+  <!-- Stop outcomes (right column inside zone) -->
+  <rect x="472" y="140" width="184" height="60" rx="8" class="fig-warn" />
+  <text x="564" y="164" text-anchor="middle" class="fig-label fig-warn">deny + enforce</text>
+  <text x="564" y="184" text-anchor="middle" class="fig-muted">400 content_policy_violation</text>
+
+  <rect x="472" y="220" width="184" height="60" rx="8" class="fig-warn" />
+  <text x="564" y="244" text-anchor="middle" class="fig-label fig-warn">failed + fail_closed</text>
+  <text x="564" y="264" text-anchor="middle" class="fig-muted">503 guardrail_unavailable</text>
+
+  <!-- Continue -> Router & Upstream (outside zone) -->
+  <path d="M 360 296 L 360 328" class="fig-line fig-ok" marker-end="url(#fig-arrow)" />
+
+  <rect x="268" y="332" width="184" height="44" rx="8" class="fig-ext" />
+  <text x="360" y="351" text-anchor="middle" class="fig-label">Router → Upstream</text>
+  <text x="360" y="368" text-anchor="middle" class="fig-muted">only if not stopped</text>
+
+  <!-- Bottom-right billing note -->
+  <rect x="472" y="332" width="200" height="44" rx="8" class="fig-client" />
+  <text x="572" y="351" text-anchor="middle" class="fig-muted">Denied request counts rpm,</text>
+  <text x="572" y="368" text-anchor="middle" class="fig-muted">charges no tokens or budget.</text>
+</svg>

@@ -245,9 +245,11 @@ curl -sS -H 'content-type: application/json' \
 curl -s http://127.0.0.1:9464/metrics | grep lumewarp_plugin_calls_total
 ```
 
-Standalone YAML has no MCP servers or A2A agents, so `upstream-auth` and `a2a-middleware`
-are verified end to end with a control plane: select the plugin under Auth on an MCP server
-or A2A agent, or under Middleware on an agent, in the Admin UI. Standalone YAML also has no
+Standalone YAML supports `mcp_servers` and `a2a_agents` (including `auth` and
+`middleware`), so `upstream-auth` and `a2a-middleware` can be verified in standalone mode
+(set `LUMEWARP_GATEWAY_ID_KEY`, plus `LUMEWARP_GATEWAY_PUBLIC_URL` for A2A) as well as with
+a control plane by selecting the plugin under Auth on an MCP server, A2A agent or LLM
+upstream, or under Middleware on an agent, in the Admin UI. Standalone YAML has no
 guardrails; an `llm-middleware` plugin is verified with a control plane, bound to an org,
 team, key or catalog name.
 

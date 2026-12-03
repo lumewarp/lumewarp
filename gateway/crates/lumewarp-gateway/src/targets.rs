@@ -1,6 +1,6 @@
 //! MCP servers and A2A agents compiled from a snapshot into what the request
 //! path reads: URLs, outbound auth, timeouts, review state and approved
-//! definition hashes (`docs/plugins.md`, `docs/config-protocol.md`).
+//! definition hashes (`docs/reference/mcp-a2a-protocol.md`, `docs/config-protocol.md`).
 //!
 //! Nothing here runs per request: [`Targets::compile`] runs on the apply task,
 //! after [`validate`], once per snapshot. Secrets are opened here (sealed by the

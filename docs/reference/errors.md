@@ -12,8 +12,7 @@ body; `code` is stable:
 `type` is `authentication_error` for 401, `permission_error` for 403, `insufficient_quota`
 and `rate_limit_error` for the two 429 codes, `upstream_error` for 502 and 504, `api_error`
 for 408 and every other 5xx (500, 503 and so on: a fault or a state of the gateway, not of
-the request), and `invalid_request_error` otherwise. Before this mapping a 408, 500 or 503 was
-reported as `invalid_request_error`.
+the request), and `invalid_request_error` otherwise.
 
 On `/v1/messages` the envelope is Anthropic-shaped instead:
 `{"type":"error","error":{"type":"…","message":"…","lumewarp_code":"…"}}`. The status
@@ -57,26 +56,32 @@ Every non-2xx response of the management API is:
 | --- | --- | --- |
 | 400 | `bad_request` | The request cannot apply to this caller or state. |
 | 400 | `model_type_mismatch` | The Playground was asked for a name that is not `llm`. |
-| 401 | `unauthorized` | Missing or invalid credentials. |
+| 400 | `upstream_kind_incompatible` | A `passthrough` model was deployed on or paired with an `openai` upstream instead of `vllm` or `openai_compatible`. |
 | 401 | `invalid_credentials` | Wrong break-glass password. |
-| 403 | `forbidden` | The caller may read the resource but not do this. |
-| 403 | `routing_detail_forbidden` | Usage or requests asked for served-model, upstream, alias or router detail; only an installation admin sees it. |
+| 401 | `unauthorized` | Missing or invalid credentials. |
 | 403 | `csrf_failed` | A cookie-authenticated write without a valid `X-Lumewarp-CSRF`. |
+| 403 | `forbidden` | The caller may read the resource but not do this. |
+| 403 | `playground_not_allowed` | The key's zone is unavailable or does not allow the Playground. |
+| 403 | `routing_detail_forbidden` | Usage or requests asked for served-model, upstream, alias or router detail; only an installation admin sees it. |
 | 404 | `not_found` | The resource does not exist, or the caller may not read it. |
 | 404 | `user_not_found` | No user has the email given when adding a member. |
 | 409 | `conflict` | The current state does not allow the change. |
+| 409 | `guardrail_limit` | Attaching the guardrail would exceed the four-guardrail per-request limit for a key or team in that zone. |
 | 409 | `managed_externally` | Memberships belong to the authorization backend. |
 | 409 | `model_type_in_use` | A model's type cannot change while a router uses it. |
 | 409 | `no_gateway_for_plugin` | A saved Test now for an upstream or model with a WASM auth plugin found no connected gateway on this control-plane process that advertises `upstream_probe` and the plugin. |
-| 422 | `validation_error` | A field is invalid; the message names it. |
+| 413 | `payload_too_large` | An Alertmanager webhook body exceeds 1 MiB. |
 | 422 | `invalid_next` | The login's `next` is not a same-site relative path. |
+| 422 | `invalid_payload` | An Alertmanager webhook body is not a valid Alertmanager v4 payload. |
+| 422 | `validation_error` | A field is invalid; the message names it. |
 | 429 | `rate_limited` | Too many key writes or login attempts; see `Retry-After`. |
-| 503 | `authz_unavailable` | The authorization backend did not answer. Never treated as a denial. |
-| 503 | `playground_disabled` | No gateway URL is configured for the Playground. |
 | 502 | `playground_gateway_unreachable` | The Playground could not reach the gateway. |
-| 502 | `upstream_unavailable` | An upstream or MCP server the control plane was asked to query (Test now, model list, Discover now) could not be reached. |
+| 502 | `playground_misconfigured` | The Playground gateway rejected the control plane's signed token (for example, mismatched `LUMEWARP_ENCRYPTION_KEY`). |
 | 502 | `probe_gateway_gone` | The gateway running a saved Test now disconnected before it answered. |
-| 504 | `probe_timeout` | A gateway did not answer a saved Test now within the upstream timeout, capped at 15 s. |
+| 502 | `upstream_unavailable` | An upstream or MCP server the control plane was asked to query (Test now, model list, Discover now) could not be reached. |
+| 503 | `authz_unavailable` | The authorization backend did not answer. Never treated as a denial. |
+| 503 | `playground_disabled` | No gateway URL or encryption key is configured for the Playground in that zone. |
 | 503 | `sso_unconfigured` | OIDC login was requested but no issuer is configured. |
+| 504 | `probe_timeout` | A gateway did not answer a saved Test now within the upstream timeout, capped at 15 s. |
 
 The [control plane API](./control-plane-api.md) lists the statuses of each operation.

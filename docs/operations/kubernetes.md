@@ -5,7 +5,7 @@ PostgreSQL, OpenFGA, the control plane and a gateway. They come as one file per 
 [`deploy/kubernetes/manifests`](https://github.com/lumewarp/lumewarp/tree/main/deploy/kubernetes/manifests)
 and as one `lumewarp-<version>.yaml` file attached to every GitHub Release; both apply with
 plain `kubectl apply -f`. Both are generated from
-the [lumewarp-stack chart](./helm.md#full-stack-lumewarp-stack), so they run what that chart
+the [lumewarp-stack chart](./helm-stack.md), so they run what that chart
 runs; the charts stay the place for options such as autoscaling, persistence or monitoring.
 For what the parts are, see [Deploy](./index.md).
 
@@ -70,8 +70,10 @@ kubectl -n lumewarp create secret generic lumewarp-gateway-tokens \
 
 Apply the release asset, or the files from a checkout:
 
+`VERSION` is the release to apply; the latest release is v0.5.0.
+
 ```sh
-VERSION=0.2.0
+VERSION=<version>
 kubectl apply -f "https://github.com/lumewarp/lumewarp/releases/download/v${VERSION}/lumewarp-${VERSION}.yaml"
 
 # or, from a checkout
@@ -93,10 +95,10 @@ kubectl -n lumewarp rollout status deploy/lumewarp-control-plane
 ```
 
 The control plane creates the default zone and every zone declared by a
-`LUMEWARP_GATEWAY_ZONE_<ID>_TOKEN` variable at startup. There is no zone-creation API or UI,
-and gateway tokens are not created through the UI, API or CLI. The gateway uses the same
-fixed zone token through the environment variable named by `--gateway-token-env`; any number
-of gateway pods may share it. See [Gateway settings](./gateway.md) for the handshake details.
+`LUMEWARP_GATEWAY_ZONE_<ID>_TOKEN` variable at startup. There is no zone-creation API or UI.
+The gateway uses the same fixed zone token through the variable named by
+`--gateway-token-env`; any number of gateway pods may share it. See [Zone
+tokens](./gateway.md#zone-tokens) for the contract and rotation.
 Port-forward the UI when you need to administer the installation:
 
 ```sh
@@ -104,9 +106,7 @@ kubectl -n lumewarp port-forward svc/lumewarp-control-plane 8091:8091
 ```
 
 Open <http://127.0.0.1:8091/> and sign in (the initial admin or break-glass; see below).
-The gateway becomes ready after it receives its first snapshot. To rotate a token, update
-the control-plane value and the gateway's value, then restart both workloads; there is no
-grace period, and a gateway keeps serving its last good snapshot while reconnecting.
+The gateway becomes ready after it receives its first snapshot.
 
 Installation admins, first login and the break-glass password work as in
 [Deploy with Helm](./helm.md#install): the first verified login whose email matches
@@ -144,7 +144,7 @@ and edit the copy. The usual changes:
   ```
 
 To carry such changes across versions, edit `deploy/kubernetes/values.yaml` (the values of
-the [lumewarp-stack chart](./helm.md#full-stack-lumewarp-stack)) and regenerate, or install
+the [lumewarp-stack chart](./helm-stack.md)) and regenerate, or install
 the chart with Helm. The control plane stays at one replica: the compiler and rollover
 scheduler run once per installation.
 

@@ -18,16 +18,22 @@ only to gateways authenticated for that zone.
   `INVALID_CONFIG` quarantines the version for every gateway in that zone, and
   `UNSUPPORTED_FEATURE` makes only the gateway that lacks the capability skip it.
 
+<Figure name="config-publish" caption="A change compiles per zone, is pushed over each gateway's stream, and is applied only after the gateway validates and persists it. INVALID_CONFIG withholds a version for the whole zone; UNSUPPORTED_FEATURE skips it for one gateway." />
+
 ## Rollback
 
 Rollback is installation-wide, even though the version you choose belongs to one zone. It
 restores the catalog state captured by that version, then compiles and publishes a new
 version in every live zone from that zone's own upstreams, deployments, MCP servers and A2A
-agents. A model deployed in only one zone remains absent from the others. Keys, grants and
-policies come from current source state, so a revoked key is not restored. Reviewed MCP
-definition states are not rolled back. Restored routers, MCP servers and A2A agents go
-through plugin checks; an upstream's auth plugin is restored as stored, so a gateway lacking
-it NACKs the version.
+agents. A model deployed in only one zone remains absent from the others. Keys, grants,
+budgets and policies come from current source state, so a revoked key is not restored.
+Reviewed MCP definition states are not rolled back. Restored routers, MCP servers and A2A
+agents go through plugin checks; an upstream's auth plugin is restored as stored, so a
+gateway lacking it NACKs the version.
+
+Rollback is audited and needs `CONFIG_ROLLBACK`. The Config versions page lists the zone's
+versions with their kind (including the version a rollback restored), creation time, key
+count, size, digest and current badge; the rollback control is on each retained version.
 
 ![Config versions](/screenshots/config-versions.png)
 
@@ -39,18 +45,10 @@ from `Hello.hostname` and is sanitized by the control plane. Every stream gets a
 row, including a reconnect. Disconnected rows remain visible for 24 hours before automatic
 deletion. Usage sent before a stream has welcomed the gateway has no gateway attribution.
 
-Each zone's fixed gateway token is configured on the control plane as
-`LUMEWARP_GATEWAY_ZONE_<ID>_TOKEN`, where `<ID>` is the uppercase zone id with `-` replaced
-by `_`. The token must be at least 32 characters. The control plane reads it at startup and
-keeps only its SHA-256 hash in memory. The same secret is supplied to each gateway process
-for its `--gateway-token-env` setting; any number of gateways may share it. There is no
-gateway-token creation or revoke action in the UI or API; configure the credential through
-the deployment environment. A zone without an environment token is shown as having no token
-configured.
-
-To rotate a token, change the control-plane environment value and the gateway secret to the
-same new value, then restart the control plane and gateways so they load it. There is no
-rotation grace. While reconnecting, gateways continue serving their last good snapshots.
+Each zone's fixed gateway token is configured on the control plane and supplied to its
+gateways; any number of gateways may share it, and rotation has no grace. The variable
+format, the gateway flags and what a gateway needs to connect are in
+[Zone tokens](../operations/gateway.md#zone-tokens).
 
 ![Gateways](/screenshots/gateways.png)
 

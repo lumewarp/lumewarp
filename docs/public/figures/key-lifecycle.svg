@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="688" height="336" viewBox="0 0 688 336">
+  <!-- Lifecycle zone -->
+  <rect x="16" y="16" width="656" height="208" rx="12" class="fig-zone" />
+  <text x="32" y="38" class="fig-muted">Key lifecycle (status)</text>
+
+  <!-- Rotation self-loop above Active -->
+  <path d="M 224 88 L 224 64 L 296 64 L 296 84" class="fig-line" marker-end="url(#fig-arrow)" />
+  <text x="260" y="46" text-anchor="middle" class="fig-muted">rotate (optional grace ≤ 24h;</text>
+  <text x="260" y="58" text-anchor="middle" class="fig-muted">new rotate ends older grace)</text>
+
+  <!-- Created -->
+  <rect x="28" y="88" width="128" height="52" rx="8" class="fig-client" />
+  <text x="92" y="110" text-anchor="middle" class="fig-label">Created</text>
+  <text x="92" y="128" text-anchor="middle" class="fig-muted">secret shown once</text>
+
+  <path d="M 156 114 L 188 114" class="fig-line" marker-end="url(#fig-arrow)" />
+
+  <!-- Active -->
+  <rect x="192" y="88" width="136" height="52" rx="8" class="fig-ok" />
+  <text x="260" y="110" text-anchor="middle" class="fig-label">Active</text>
+  <text x="260" y="128" text-anchor="middle" class="fig-muted">serves requests</text>
+
+  <!-- Active -> Suspended -->
+  <path d="M 328 104 L 380 104" class="fig-line fig-warn" marker-end="url(#fig-arrow-warn)" />
+  <text x="354" y="96" text-anchor="middle" class="fig-muted">suspend</text>
+
+  <!-- Suspended -> Active -->
+  <path d="M 384 124 L 332 124" class="fig-line" marker-end="url(#fig-arrow)" />
+  <text x="354" y="138" text-anchor="middle" class="fig-muted">resume</text>
+
+  <!-- Suspended -->
+  <rect x="384" y="88" width="128" height="52" rx="8" class="fig-warn" />
+  <text x="448" y="110" text-anchor="middle" class="fig-label">Suspended</text>
+  <text x="448" y="128" text-anchor="middle" class="fig-muted">401 invalid_api_key</text>
+
+  <!-- Suspended -> Revoked -->
+  <path d="M 512 114 L 552 114" class="fig-line fig-warn" marker-end="url(#fig-arrow-warn)" />
+  <text x="534" y="106" text-anchor="middle" class="fig-muted">revoke</text>
+
+  <!-- Active -> Revoked (top bypass) -->
+  <path d="M 312 88 L 312 72 L 608 72 L 608 84" class="fig-line fig-warn" marker-end="url(#fig-arrow-warn)" />
+  <text x="468" y="66" text-anchor="middle" class="fig-muted fig-warn">revoke (clears active &amp; grace hash)</text>
+
+  <!-- Revoked -->
+  <rect x="556" y="88" width="100" height="52" rx="8" class="fig-warn" />
+  <text x="606" y="110" text-anchor="middle" class="fig-label">Revoked</text>
+  <text x="606" y="128" text-anchor="middle" class="fig-muted">permanent</text>
+
+  <!-- Suspension reasons note -->
+  <rect x="328" y="160" width="328" height="48" rx="8" class="fig-client" />
+  <text x="492" y="180" text-anchor="middle" class="fig-muted">owner / owner_removed → member can resume</text>
+  <text x="492" y="198" text-anchor="middle" class="fig-muted">admin / owner_deactivated → admin only</text>
+
+  <!-- Storage & rate limit note -->
+  <rect x="32" y="160" width="280" height="48" rx="8" class="fig-store" />
+  <text x="172" y="180" text-anchor="middle" class="fig-muted">Only SHA-256 hash stored · bound to 1 zone</text>
+  <text x="172" y="198" text-anchor="middle" class="fig-muted">create / rotate / update: 30 attempts / min</text>
+
+  <!-- Separate runtime gates zone -->
+  <rect x="16" y="240" width="656" height="80" rx="12" class="fig-zone" />
+  <text x="32" y="262" class="fig-muted">Separate runtime gates (checked per call — lifecycle status stays Active)</text>
+
+  <rect x="32" y="272" width="304" height="36" rx="8" class="fig-warn" />
+  <text x="184" y="294" text-anchor="middle" class="fig-muted"><tspan class="fig-label">Expired (time)</tspan>  →  401 invalid_api_key</text>
+
+  <rect x="352" y="272" width="304" height="36" rx="8" class="fig-warn" />
+  <text x="504" y="294" text-anchor="middle" class="fig-muted"><tspan class="fig-label">Budget exhausted</tspan>  →  429 insufficient_quota</text>
+</svg>

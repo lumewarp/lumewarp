@@ -1,9 +1,857 @@
-/* Swagger UI ships a light theme only: keep it on a light surface in dark mode. */
-.dark .swagger {
-  background: #fafafa;
-  border-radius: 8px;
-  padding: 8px;
+/* ==========================================================================
+ * Lumewarp Manual — Theme Styles
+ * 1. Figure kit (hand-drawn inline SVGs via <Figure>)
+ * 2. Mermaid diagrams (semantic classes, clusters, edges, sequence, dark mode)
+ * 3. Swagger UI dark theme (light mode stays untouched)
+ * ========================================================================== */
+
+/* --------------------------------------------------------------------------
+ * 1. Figure Kit — Authoring Note
+ * --------------------------------------------------------------------------
+ * Place figures at `docs/public/figures/<name>.svg` and embed them with:
+ *   <Figure name="request-path" caption="..." alt="..." />
+ *
+ * Conventions:
+ * - Canvas width: 688 px. Always set explicit `width="688" height="<H>"` and
+ *   `viewBox="0 0 688 <H>"` on `<svg>` so desktop fits 1:1 and narrow viewports
+ *   scroll horizontally without shrinking text below legibility.
+ * - Grid: align coordinates, widths, and heights to an 8 px grid.
+ * - Typography: primary label 14 px (`.fig-label`), secondary/edge label 12 px
+ *   (`.fig-muted`). Inherits `--vp-font-family-base`; text stays selectable.
+ * - Corner radius: `rx="8"` for component boxes, `rx="12"` for `.fig-zone`.
+ * - Stroke widths: 1.5 px for boxes and `.fig-line`, 1.25 px dashed for `.fig-zone`.
+ * - Classes:
+ *     fig-client  — caller, browser, SDK, CLI
+ *     fig-gw      — gateway / data plane
+ *     fig-cp      — control plane
+ *     fig-store   — Postgres, Redis/Valkey, spool, disk
+ *     fig-ext     — external upstream, IdP, Prometheus, Alertmanager
+ *     fig-plugin  — WASM / Python plugin or guardrail
+ *     fig-warn    — error, deny, quarantine, degraded (box, line, or text)
+ *     fig-ok      — healthy, allow, ACK, success (box, line, or text)
+ *     fig-line    — connector path / line / polyline
+ *     fig-label   — primary label text (14 px, semibold)
+ *     fig-muted   — secondary / edge / zone text (12 px, regular)
+ *     fig-zone    — grouping / zone / cluster container
+ * - Arrow markers: `marker-end="url(#fig-arrow)"` and
+ *   `marker-end="url(#fig-arrow-warn)"` (both use `orient="auto-start-reverse"`,
+ *   so `marker-start` also works). `<Figure>` injects shared `<defs>` once per
+ *   document — do NOT add `<defs>` or `<marker>` inside individual SVGs.
+ * - Rules: NO hard-coded colours (`fill`/`stroke` attributes) and NO `<style>`
+ *   tags inside SVGs. All colours come from this stylesheet.
+ * -------------------------------------------------------------------------- */
+
+:root {
+  --lw-fig-store-bg: rgba(14, 116, 144, 0.11);
+  --lw-fig-store-border: #0e7490;
+  --lw-fig-plugin-bg: rgba(255, 181, 71, 0.18);
+  --lw-fig-plugin-border: #b4690e;
+  --lw-fig-zone-bg: rgba(142, 150, 170, 0.08);
 }
+
+.dark {
+  --lw-fig-store-bg: rgba(34, 211, 238, 0.13);
+  --lw-fig-store-border: #38bdf8;
+  --lw-fig-plugin-bg: rgba(255, 181, 71, 0.16);
+  --lw-fig-plugin-border: #ffb547;
+  --lw-fig-zone-bg: rgba(142, 150, 170, 0.09);
+}
+
+/* Shared hidden SVG defs injected once by Figure.vue (never display:none or markers break). */
+.lw-fig-shared-defs {
+  position: absolute;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.lw-fig-shared-defs .fig-marker {
+  fill: var(--vp-c-text-2);
+}
+
+.lw-fig-shared-defs .fig-marker-warn {
+  fill: var(--vp-c-red-1);
+}
+
+.lw-figure {
+  margin: 24px 0;
+  padding: 0;
+  text-align: center;
+}
+
+.lw-figure-frame {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 8px 0;
+}
+
+.lw-figure-frame > svg {
+  display: block;
+  margin: 0 auto;
+  width: 100%;
+  max-width: 688px;
+  min-width: 520px;
+  height: auto;
+  font-family: var(--vp-font-family-base);
+  user-select: text;
+}
+
+.lw-figure-caption {
+  margin-top: 8px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--vp-c-text-2);
+}
+
+.lw-figure-missing {
+  display: inline-block;
+  padding: 20px 28px;
+  border: 1.5px dashed var(--vp-c-border);
+  border-radius: 8px;
+  background: var(--vp-c-bg-soft);
+  color: var(--vp-c-text-2);
+  font-family: var(--vp-font-family-mono);
+  font-size: 13px;
+}
+
+/* Figure kit semantic shapes */
+.lw-figure .fig-client {
+  fill: var(--vp-c-bg-soft);
+  stroke: var(--vp-c-text-3);
+  stroke-width: 1.5;
+}
+
+.lw-figure .fig-gw {
+  fill: var(--vp-c-indigo-soft);
+  stroke: var(--vp-c-indigo-2);
+  stroke-width: 1.5;
+}
+
+.lw-figure .fig-cp {
+  fill: var(--vp-c-purple-soft);
+  stroke: var(--vp-c-purple-2);
+  stroke-width: 1.5;
+}
+
+.lw-figure .fig-store {
+  fill: var(--lw-fig-store-bg);
+  stroke: var(--lw-fig-store-border);
+  stroke-width: 1.5;
+}
+
+.lw-figure .fig-ext {
+  fill: var(--vp-c-bg-alt);
+  stroke: var(--vp-c-border);
+  stroke-width: 1.5;
+  stroke-dasharray: 4 3;
+}
+
+.lw-figure .fig-plugin {
+  fill: var(--lw-fig-plugin-bg);
+  stroke: var(--lw-fig-plugin-border);
+  stroke-width: 1.5;
+}
+
+.lw-figure .fig-warn {
+  fill: var(--vp-c-red-soft);
+  stroke: var(--vp-c-red-2);
+  stroke-width: 1.5;
+}
+
+.lw-figure .fig-ok {
+  fill: var(--vp-c-green-soft);
+  stroke: var(--vp-c-green-2);
+  stroke-width: 1.5;
+}
+
+.lw-figure .fig-zone {
+  fill: var(--lw-fig-zone-bg);
+  stroke: var(--vp-c-border);
+  stroke-width: 1.25;
+  stroke-dasharray: 5 4;
+}
+
+/* Connectors */
+.lw-figure .fig-line {
+  fill: none;
+  stroke: var(--vp-c-text-2);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.lw-figure path.fig-warn,
+.lw-figure line.fig-warn,
+.lw-figure polyline.fig-warn {
+  fill: none;
+  stroke: var(--vp-c-red-1);
+}
+
+.lw-figure path.fig-ok,
+.lw-figure line.fig-ok,
+.lw-figure polyline.fig-ok {
+  fill: none;
+  stroke: var(--vp-c-green-1);
+}
+
+/* Text */
+.lw-figure .fig-label {
+  fill: var(--vp-c-text-1);
+  stroke: none;
+  font-family: var(--vp-font-family-base);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.lw-figure .fig-muted {
+  fill: var(--vp-c-text-2);
+  stroke: none;
+  font-family: var(--vp-font-family-base);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.lw-figure text.fig-warn {
+  fill: var(--vp-c-red-1);
+  stroke: none;
+}
+
+.lw-figure text.fig-ok {
+  fill: var(--vp-c-green-1);
+  stroke: none;
+}
+
+/* --------------------------------------------------------------------------
+ * 2. Mermaid Diagrams (light + dark, semantic node classes)
+ * --------------------------------------------------------------------------
+ * Note: `vitepress-plugin-mermaid` observes `<html class="dark">` and re-renders
+ * on toggle, forcing `theme: "dark"` in dark mode (which overrides `theme: "base"`
+ * and its `themeVariables`). The CSS rules below keep both light and dark modes
+ * aligned with VitePress variables and provide semantic classes (`A:::gw`, etc.)
+ * without requiring `classDef` in markdown pages.
+ * -------------------------------------------------------------------------- */
+
+.mermaid {
+  margin: 20px 0;
+  text-align: center;
+  overflow-x: auto;
+}
+
+.mermaid svg {
+  max-width: 100%;
+  height: auto;
+  font-family: var(--vp-font-family-base) !important;
+}
+
+/* Semantic node classes (flowchart / graph: `A:::client`, `B:::gw`, etc.) */
+.mermaid .node.client rect,
+.mermaid .node.client polygon,
+.mermaid .node.client circle,
+.mermaid .node.client path.basic {
+  fill: var(--vp-c-bg-soft) !important;
+  stroke: var(--vp-c-text-3) !important;
+  stroke-width: 1.5px !important;
+}
+
+.mermaid .node.gw rect,
+.mermaid .node.gw polygon,
+.mermaid .node.gw circle,
+.mermaid .node.gw path.basic {
+  fill: var(--vp-c-indigo-soft) !important;
+  stroke: var(--vp-c-indigo-2) !important;
+  stroke-width: 1.5px !important;
+}
+
+.mermaid .node.cp rect,
+.mermaid .node.cp polygon,
+.mermaid .node.cp circle,
+.mermaid .node.cp path.basic {
+  fill: var(--vp-c-purple-soft) !important;
+  stroke: var(--vp-c-purple-2) !important;
+  stroke-width: 1.5px !important;
+}
+
+.mermaid .node.store rect,
+.mermaid .node.store polygon,
+.mermaid .node.store circle,
+.mermaid .node.store path.basic {
+  fill: var(--lw-fig-store-bg) !important;
+  stroke: var(--lw-fig-store-border) !important;
+  stroke-width: 1.5px !important;
+}
+
+.mermaid .node.ext rect,
+.mermaid .node.ext polygon,
+.mermaid .node.ext circle,
+.mermaid .node.ext path.basic {
+  fill: var(--vp-c-bg-alt) !important;
+  stroke: var(--vp-c-border) !important;
+  stroke-width: 1.5px !important;
+  stroke-dasharray: 4 3;
+}
+
+.mermaid .node.plugin rect,
+.mermaid .node.plugin polygon,
+.mermaid .node.plugin circle,
+.mermaid .node.plugin path.basic {
+  fill: var(--lw-fig-plugin-bg) !important;
+  stroke: var(--lw-fig-plugin-border) !important;
+  stroke-width: 1.5px !important;
+}
+
+.mermaid .node.warn rect,
+.mermaid .node.warn polygon,
+.mermaid .node.warn circle,
+.mermaid .node.warn path.basic {
+  fill: var(--vp-c-red-soft) !important;
+  stroke: var(--vp-c-red-2) !important;
+  stroke-width: 1.5px !important;
+}
+
+.mermaid .node.ok rect,
+.mermaid .node.ok polygon,
+.mermaid .node.ok circle,
+.mermaid .node.ok path.basic {
+  fill: var(--vp-c-green-soft) !important;
+  stroke: var(--vp-c-green-2) !important;
+  stroke-width: 1.5px !important;
+}
+
+.mermaid .node .nodeLabel,
+.mermaid .node .nodeLabel p,
+.mermaid .node .nodeLabel span,
+.mermaid .node text {
+  color: var(--vp-c-text-1) !important;
+  fill: var(--vp-c-text-1) !important;
+}
+
+/* Clusters / subgraphs */
+.mermaid .cluster rect {
+  fill: var(--lw-fig-zone-bg) !important;
+  stroke: var(--vp-c-border) !important;
+  stroke-width: 1.25px !important;
+  stroke-dasharray: 5 4;
+  rx: 8px;
+}
+
+.mermaid .cluster-label .nodeLabel,
+.mermaid .cluster-label span,
+.mermaid .cluster-label text {
+  color: var(--vp-c-text-2) !important;
+  fill: var(--vp-c-text-2) !important;
+}
+
+/* Edges and edge labels */
+.mermaid .edgePath .path,
+.mermaid .flowchart-link {
+  stroke: var(--vp-c-text-2) !important;
+  stroke-width: 1.5px !important;
+}
+
+.mermaid .arrowheadPath,
+.mermaid marker path {
+  fill: var(--vp-c-text-2) !important;
+  stroke: var(--vp-c-text-2) !important;
+}
+
+.mermaid .edgeLabel,
+.mermaid .edgeLabel p,
+.mermaid .edgeLabel span {
+  color: var(--vp-c-text-2) !important;
+  background-color: var(--vp-c-bg) !important;
+}
+
+.mermaid .edgeLabel rect,
+.mermaid .labelBkg {
+  fill: var(--vp-c-bg) !important;
+  background-color: var(--vp-c-bg) !important;
+  opacity: 0.92;
+}
+
+/* Dark mode overrides for Mermaid's built-in dark theme (default nodes & sequence diagrams) */
+.dark .mermaid .node:not(.client):not(.gw):not(.cp):not(.store):not(.ext):not(.plugin):not(.warn):not(.ok) rect,
+.dark .mermaid .node:not(.client):not(.gw):not(.cp):not(.store):not(.ext):not(.plugin):not(.warn):not(.ok) polygon,
+.dark .mermaid .node:not(.client):not(.gw):not(.cp):not(.store):not(.ext):not(.plugin):not(.warn):not(.ok) circle,
+.dark .mermaid .node:not(.client):not(.gw):not(.cp):not(.store):not(.ext):not(.plugin):not(.warn):not(.ok) path.basic {
+  fill: var(--vp-c-bg-soft) !important;
+  stroke: var(--vp-c-indigo-2) !important;
+}
+
+/* Sequence diagrams (both light & dark unified with VitePress tokens) */
+.mermaid rect.actor {
+  fill: var(--vp-c-indigo-soft) !important;
+  stroke: var(--vp-c-indigo-2) !important;
+  stroke-width: 1.5px !important;
+}
+
+.mermaid text.actor,
+.mermaid text.actor > tspan {
+  fill: var(--vp-c-text-1) !important;
+  stroke: none !important;
+  font-weight: 600;
+}
+
+.mermaid .actor-line {
+  stroke: var(--vp-c-border) !important;
+  stroke-width: 1px !important;
+}
+
+.mermaid .messageLine0,
+.mermaid .messageLine1 {
+  stroke: var(--vp-c-text-2) !important;
+  stroke-width: 1.5px !important;
+}
+
+.mermaid .messageText {
+  fill: var(--vp-c-text-1) !important;
+  stroke: none !important;
+}
+
+.mermaid .note {
+  fill: var(--lw-fig-plugin-bg) !important;
+  stroke: var(--lw-fig-plugin-border) !important;
+  stroke-width: 1.25px !important;
+}
+
+.mermaid .noteText,
+.mermaid .noteText > tspan {
+  fill: var(--vp-c-text-1) !important;
+  stroke: none !important;
+}
+
+.mermaid .loopLine {
+  stroke: var(--vp-c-border) !important;
+}
+
+.mermaid .labelBox {
+  fill: var(--vp-c-bg-soft) !important;
+  stroke: var(--vp-c-border) !important;
+}
+
+.mermaid .labelText,
+.mermaid .labelText > tspan,
+.mermaid .loopText,
+.mermaid .loopText > tspan {
+  fill: var(--vp-c-text-1) !important;
+  stroke: none !important;
+}
+
+/* --------------------------------------------------------------------------
+ * 3. Swagger UI (light mode untouched; full dark theme under `.dark .swagger`)
+ * -------------------------------------------------------------------------- */
+
 .swagger .information-container {
   display: none;
+}
+
+.dark .swagger {
+  color: var(--vp-c-text-1);
+}
+
+.dark .swagger .swagger-ui {
+  color: var(--vp-c-text-1);
+  font-family: var(--vp-font-family-base);
+}
+
+/* Base text, headings, links, markdown */
+.dark .swagger .swagger-ui h1,
+.dark .swagger .swagger-ui h2,
+.dark .swagger .swagger-ui h3,
+.dark .swagger .swagger-ui h4,
+.dark .swagger .swagger-ui h5,
+.dark .swagger .swagger-ui .opblock-tag,
+.dark .swagger .swagger-ui .opblock-tag a,
+.dark .swagger .swagger-ui .opblock-description-wrapper,
+.dark .swagger .swagger-ui .opblock-description-wrapper p,
+.dark .swagger .swagger-ui .opblock-external-docs-wrapper,
+.dark .swagger .swagger-ui .opblock-title_normal,
+.dark .swagger .swagger-ui .opblock-title_normal p,
+.dark .swagger .swagger-ui .renderedMarkdown,
+.dark .swagger .swagger-ui .renderedMarkdown p,
+.dark .swagger .swagger-ui .renderedMarkdown li,
+.dark .swagger .swagger-ui .response-col_status,
+.dark .swagger .swagger-ui .response-col_description,
+.dark .swagger .swagger-ui .response-col_links,
+.dark .swagger .swagger-ui .tab li,
+.dark .swagger .swagger-ui .tab li button.tablinks {
+  color: var(--vp-c-text-1);
+}
+
+.dark .swagger .swagger-ui .opblock-tag {
+  border-bottom-color: var(--vp-c-divider);
+}
+
+.dark .swagger .swagger-ui .opblock-tag:hover {
+  background: var(--vp-c-bg-soft);
+}
+
+.dark .swagger .swagger-ui .opblock-tag small,
+.dark .swagger .swagger-ui .opblock-summary-description,
+.dark .swagger .swagger-ui .parameter__in,
+.dark .swagger .swagger-ui .parameter__type,
+.dark .swagger .swagger-ui .prop-format,
+.dark .swagger .swagger-ui .model-title__text,
+.dark .swagger .swagger-ui .responses-header td {
+  color: var(--vp-c-text-2);
+}
+
+.dark .swagger .swagger-ui a,
+.dark .swagger .swagger-ui .renderedMarkdown a {
+  color: var(--vp-c-indigo-1);
+}
+
+.dark .swagger .swagger-ui .scheme-container {
+  background: var(--vp-c-bg-soft);
+  box-shadow: none;
+  border: 1px solid var(--vp-c-divider);
+  border-radius: 8px;
+}
+
+/* Operation blocks */
+.dark .swagger .swagger-ui .opblock {
+  background: var(--vp-c-bg-soft);
+  border-color: var(--vp-c-divider);
+  box-shadow: none;
+}
+
+.dark .swagger .swagger-ui .opblock .opblock-summary {
+  border-bottom-color: var(--vp-c-divider);
+}
+
+.dark .swagger .swagger-ui .opblock .opblock-summary-path,
+.dark .swagger .swagger-ui .opblock .opblock-summary-path__deprecated {
+  color: var(--vp-c-text-1);
+}
+
+.dark .swagger .swagger-ui .opblock .opblock-summary-operation-id {
+  color: var(--vp-c-text-2);
+}
+
+/* Per-method tints */
+.dark .swagger .swagger-ui .opblock.opblock-get {
+  background: rgba(56, 139, 253, 0.08);
+  border-color: rgba(56, 139, 253, 0.35);
+}
+.dark .swagger .swagger-ui .opblock.opblock-get .opblock-summary {
+  border-color: rgba(56, 139, 253, 0.35);
+}
+.dark .swagger .swagger-ui .opblock.opblock-get .opblock-summary-method {
+  background: #2563eb;
+  color: #ffffff;
+}
+
+.dark .swagger .swagger-ui .opblock.opblock-post {
+  background: rgba(16, 185, 129, 0.08);
+  border-color: rgba(16, 185, 129, 0.35);
+}
+.dark .swagger .swagger-ui .opblock.opblock-post .opblock-summary {
+  border-color: rgba(16, 185, 129, 0.35);
+}
+.dark .swagger .swagger-ui .opblock.opblock-post .opblock-summary-method {
+  background: #059669;
+  color: #ffffff;
+}
+
+.dark .swagger .swagger-ui .opblock.opblock-put {
+  background: rgba(245, 158, 11, 0.08);
+  border-color: rgba(245, 158, 11, 0.35);
+}
+.dark .swagger .swagger-ui .opblock.opblock-put .opblock-summary {
+  border-color: rgba(245, 158, 11, 0.35);
+}
+.dark .swagger .swagger-ui .opblock.opblock-put .opblock-summary-method {
+  background: #d97706;
+  color: #ffffff;
+}
+
+.dark .swagger .swagger-ui .opblock.opblock-patch {
+  background: rgba(20, 184, 166, 0.08);
+  border-color: rgba(20, 184, 166, 0.35);
+}
+.dark .swagger .swagger-ui .opblock.opblock-patch .opblock-summary {
+  border-color: rgba(20, 184, 166, 0.35);
+}
+.dark .swagger .swagger-ui .opblock.opblock-patch .opblock-summary-method {
+  background: #0d9488;
+  color: #ffffff;
+}
+
+.dark .swagger .swagger-ui .opblock.opblock-delete {
+  background: rgba(244, 63, 94, 0.08);
+  border-color: rgba(244, 63, 94, 0.35);
+}
+.dark .swagger .swagger-ui .opblock.opblock-delete .opblock-summary {
+  border-color: rgba(244, 63, 94, 0.35);
+}
+.dark .swagger .swagger-ui .opblock.opblock-delete .opblock-summary-method {
+  background: #dc2626;
+  color: #ffffff;
+}
+
+.dark .swagger .swagger-ui .opblock.opblock-head,
+.dark .swagger .swagger-ui .opblock.opblock-options {
+  background: rgba(139, 92, 246, 0.08);
+  border-color: rgba(139, 92, 246, 0.35);
+}
+.dark .swagger .swagger-ui .opblock.opblock-head .opblock-summary-method,
+.dark .swagger .swagger-ui .opblock.opblock-options .opblock-summary-method {
+  background: #7c3aed;
+  color: #ffffff;
+}
+
+.dark .swagger .swagger-ui .opblock-body {
+  background: var(--vp-c-bg);
+}
+
+.dark .swagger .swagger-ui .opblock .opblock-section-header {
+  background: var(--vp-c-bg-soft);
+  box-shadow: none;
+  border-top: 1px solid var(--vp-c-divider);
+  border-bottom: 1px solid var(--vp-c-divider);
+}
+
+.dark .swagger .swagger-ui .opblock .opblock-section-header h4,
+.dark .swagger .swagger-ui .opblock .opblock-section-header label {
+  color: var(--vp-c-text-1);
+}
+
+/* Tables & parameters */
+.dark .swagger .swagger-ui table thead tr th,
+.dark .swagger .swagger-ui table thead tr td {
+  color: var(--vp-c-text-2);
+  border-bottom-color: var(--vp-c-divider);
+}
+
+.dark .swagger .swagger-ui table tbody tr td {
+  color: var(--vp-c-text-1);
+  border-color: var(--vp-c-divider);
+}
+
+.dark .swagger .swagger-ui .parameter__name {
+  color: var(--vp-c-text-1);
+}
+
+.dark .swagger .swagger-ui .parameter__name.required::after,
+.dark .swagger .swagger-ui .parameter__name.required span {
+  color: var(--vp-c-red-1);
+}
+
+.dark .swagger .swagger-ui .parameters-col_description p,
+.dark .swagger .swagger-ui .parameters-col_description .markdown p {
+  color: var(--vp-c-text-2);
+}
+
+/* Inputs, selects, textareas, buttons */
+.dark .swagger .swagger-ui input[type="text"],
+.dark .swagger .swagger-ui input[type="password"],
+.dark .swagger .swagger-ui input[type="search"],
+.dark .swagger .swagger-ui input[type="email"],
+.dark .swagger .swagger-ui textarea,
+.dark .swagger .swagger-ui select {
+  background: var(--vp-c-bg-alt);
+  color: var(--vp-c-text-1);
+  border: 1px solid var(--vp-c-border);
+}
+
+.dark .swagger .swagger-ui .btn {
+  background: var(--vp-c-bg-soft);
+  color: var(--vp-c-text-1);
+  border-color: var(--vp-c-border);
+  box-shadow: none;
+}
+
+.dark .swagger .swagger-ui .btn:hover {
+  background: var(--vp-c-bg-elv);
+}
+
+/* Authorize dialog and other modals */
+.dark .swagger .swagger-ui .dialog-ux .backdrop-ux {
+  background: rgba(0, 0, 0, 0.6);
+}
+
+.dark .swagger .swagger-ui .dialog-ux .modal-ux {
+  background: var(--vp-c-bg-elv);
+  border-color: var(--vp-c-divider);
+  box-shadow: var(--vp-shadow-4);
+  color: var(--vp-c-text-1);
+}
+
+.dark .swagger .swagger-ui .dialog-ux .modal-ux-header {
+  border-bottom-color: var(--vp-c-divider);
+}
+
+.dark .swagger .swagger-ui .dialog-ux .modal-ux-header h3,
+.dark .swagger .swagger-ui .dialog-ux .modal-ux-content h4,
+.dark .swagger .swagger-ui .dialog-ux .modal-ux-content h6,
+.dark .swagger .swagger-ui .dialog-ux .modal-ux-content label,
+.dark .swagger .swagger-ui .dialog-ux .modal-ux-content p,
+.dark .swagger .swagger-ui .dialog-ux .modal-ux-content .renderedMarkdown p {
+  color: var(--vp-c-text-1);
+}
+
+.dark .swagger .swagger-ui .dialog-ux .modal-ux-content h4 small,
+.dark .swagger .swagger-ui .dialog-ux .modal-ux-content .renderedMarkdown {
+  color: var(--vp-c-text-2);
+}
+
+.dark .swagger .swagger-ui .dialog-ux .modal-ux-header .close-modal svg {
+  fill: var(--vp-c-text-1);
+}
+
+.dark .swagger .swagger-ui .auth-container {
+  border-color: var(--vp-c-divider);
+}
+
+.dark .swagger .swagger-ui .auth-container .errors {
+  background: var(--vp-c-danger-soft);
+  color: var(--vp-c-danger-1);
+}
+
+.dark .swagger .swagger-ui .btn.authorize {
+  color: var(--vp-c-green-1);
+  border-color: var(--vp-c-green-1);
+  background: transparent;
+}
+
+.dark .swagger .swagger-ui .btn.authorize svg,
+.dark .swagger .swagger-ui .authorization__btn svg {
+  fill: var(--vp-c-text-2);
+}
+
+.dark .swagger .swagger-ui .btn.authorize svg {
+  fill: var(--vp-c-green-1);
+}
+
+.dark .swagger .swagger-ui .expand-operation,
+.dark .swagger .swagger-ui .expand-methods,
+.dark .swagger .swagger-ui .opblock-control-arrow,
+.dark .swagger .swagger-ui .model-box-control,
+.dark .swagger .swagger-ui .models-control {
+  background: transparent;
+  color: var(--vp-c-text-1);
+}
+
+/* Code blocks & inline code */
+.dark .swagger .swagger-ui code,
+.dark .swagger .swagger-ui .renderedMarkdown code {
+  background: var(--vp-c-bg-soft);
+  color: var(--vp-c-indigo-1);
+  padding: 2px 5px;
+  border-radius: 4px;
+}
+
+.dark .swagger .swagger-ui pre,
+.dark .swagger .swagger-ui pre.microlight,
+.dark .swagger .swagger-ui .highlight-code pre,
+.dark .swagger .swagger-ui .opblock-body pre.microlight {
+  background: var(--vp-c-bg-alt) !important;
+  color: var(--vp-c-text-1) !important;
+  border: 1px solid var(--vp-c-divider);
+  border-radius: 6px;
+}
+
+.dark .swagger .swagger-ui pre.microlight code,
+.dark .swagger .swagger-ui .highlight-code code {
+  background: transparent;
+  color: var(--vp-c-text-1);
+  padding: 0;
+}
+
+.dark .swagger .swagger-ui .copy-to-clipboard {
+  background: var(--vp-c-bg-soft);
+  border: 1px solid var(--vp-c-border);
+}
+
+.dark .swagger .swagger-ui .copy-to-clipboard button {
+  filter: invert(0.85);
+}
+
+/* Models / Schemas */
+.dark .swagger .swagger-ui section.models {
+  border-color: var(--vp-c-divider);
+  background: var(--vp-c-bg-soft);
+}
+
+.dark .swagger .swagger-ui section.models.is-open h4 {
+  border-bottom-color: var(--vp-c-divider);
+}
+
+.dark .swagger .swagger-ui section.models h4,
+.dark .swagger .swagger-ui section.models h4 span {
+  color: var(--vp-c-text-1);
+}
+
+.dark .swagger .swagger-ui section.models .model-container {
+  background: var(--vp-c-bg);
+  border: 1px solid var(--vp-c-divider);
+}
+
+.dark .swagger .swagger-ui .model-box {
+  background: var(--vp-c-bg-alt);
+}
+
+.dark .swagger .swagger-ui .model,
+.dark .swagger .swagger-ui .model-title,
+.dark .swagger .swagger-ui .brace-open,
+.dark .swagger .swagger-ui .brace-close {
+  color: var(--vp-c-text-1);
+}
+
+.dark .swagger .swagger-ui .prop-type {
+  color: var(--vp-c-indigo-1);
+}
+
+.dark .swagger .swagger-ui .star {
+  color: var(--vp-c-red-1);
+}
+
+.dark .swagger .swagger-ui .model-hint {
+  background: var(--vp-c-bg-elv);
+  color: var(--vp-c-text-1);
+}
+
+/* Responses & tabs */
+.dark .swagger .swagger-ui .responses-inner {
+  background: var(--vp-c-bg);
+}
+
+.dark .swagger .swagger-ui .response-control-media-type__accept-message {
+  color: var(--vp-c-green-1);
+}
+
+.dark .swagger .swagger-ui .tab li:first-of-type::after {
+  background: var(--vp-c-divider);
+}
+
+.dark .swagger .swagger-ui .tab li.active button.tablinks {
+  color: var(--vp-c-indigo-1);
+}
+
+/* SVG icons (chevrons, arrows, locks, copy button) */
+.dark .swagger .swagger-ui svg.arrow,
+.dark .swagger .swagger-ui .expand-operation svg,
+.dark .swagger .swagger-ui .expand-methods svg,
+.dark .swagger .swagger-ui .opblock-control-arrow svg,
+.dark .swagger .swagger-ui .models-control svg,
+.dark .swagger .swagger-ui .authorization__btn svg,
+.dark .swagger .swagger-ui .opblock-summary .authorization__btn svg {
+  fill: var(--vp-c-text-2);
+}
+
+.dark .swagger .swagger-ui .opblock-summary .view-line-link svg {
+  fill: var(--vp-c-text-2);
+}
+
+.dark .swagger .swagger-ui .opblock-summary .copy-to-clipboard {
+  background: var(--vp-c-bg-soft);
+  border-color: var(--vp-c-border);
+}
+
+.dark .swagger .swagger-ui .model-toggle::after {
+  filter: invert(0.85);
+}
+
+.dark .swagger .swagger-ui .loading-container .loading::after {
+  color: var(--vp-c-text-2);
 }

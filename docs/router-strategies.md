@@ -8,96 +8,7 @@ A strategy defines only its own settings. Names, the member list, weights, retri
 
 ## The contract
 
-A strategy crate depends on `gateway/crates/lumewarp-plugin-sdk`, implements the `lumewarp:plugin/router@1.0.0` world from `gateway/wit/plugin.wit`, and declares itself with one `register!`. `gateway/plugins/router/priority-failover` is the smallest complete crate; `gateway/plugins/router/cheapest-first` is a full example with a Python-derived pick table.
-
-```rust
-use lumewarp_plugin_sdk::{
-    Candidates, ConfigError, Configure, Needs, RequestInfo, RngCore, RouterInfo, Strategy,
-};
-use schemars::JsonSchema;
-use serde::Deserialize;
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct Params {
-    /// Skip members with more requests in flight than this.
-    #[schemars(title = "Max in flight", range(min = 1))]
-    pub max_in_flight: Option<u32>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct MemberParams {
-    /// Lower numbers are used first.
-    #[schemars(title = "Priority", range(min = 1))]
-    pub priority: u32,
-}
-
-pub struct PriorityFailover {
-    max_in_flight: usize,
-    /// By `Candidate::member_index`: stable across traffic-split pools.
-    priorities: Box<[u32]>,
-}
-
-impl Configure<Params, MemberParams> for PriorityFailover {
-    fn configure(
-        _: &RouterInfo<'_>,
-        params: Params,
-        members: &[MemberParams],
-    ) -> Result<Self, ConfigError> {
-        // The annotation above creates no runtime check: standalone YAML skips the schema.
-        if params.max_in_flight == Some(0) {
-            return Err(ConfigError("max_in_flight must be at least 1".into()));
-        }
-        if members.iter().any(|m| m.priority == 0) {
-            return Err(ConfigError("priority must be at least 1".into()));
-        }
-        Ok(Self {
-            max_in_flight: params.max_in_flight.map_or(usize::MAX, |max| max as usize),
-            priorities: members.iter().map(|m| m.priority).collect(),
-        })
-    }
-}
-
-impl Strategy for PriorityFailover {
-    fn pick(
-        &self,
-        _: &RequestInfo<'_>,
-        candidates: &Candidates<'_>,
-        _: &mut dyn RngCore,
-    ) -> Option<usize> {
-        candidates
-            .iter()
-            .filter(|c| c.in_flight() <= self.max_in_flight)
-            .min_by_key(|c| self.priorities[c.member_index()])
-            .map(|c| c.index)
-    }
-}
-
-lumewarp_plugin_sdk::register! {
-    kind: "router-strategy",
-    name: "priority_failover",
-    title: "Priority failover",
-    description: "Use the lowest priority number that is healthy.",
-    uses_weight: false,
-    needs: Needs::default(),
-    params: Params,
-    member_params: MemberParams,
-    strategy: PriorityFailover,
-}
-```
-
-| `register!` field | Meaning |
-|---|---|
-| `kind` | `"router-strategy"`. Must match the directory the file is in; a mismatch refuses startup. |
-| `name` | `^[a-z][a-z0-9_]{0,62}$`, unique within the kind, built-ins included. What routers store and the suffix of the capability `strategy:<name>`. |
-| `title`, `description` | Shown in the UI, as plain text. `title` is at most 200 characters, `description` at most 2000, and neither may contain control characters. |
-| `uses_weight` | Whether `Candidates::weighted` or `Candidate::weight` matter. `false` hides weights in the UI. Weights stay in the gateway either way. |
-| `needs` | Signals the gateway must collect: `latency`, `vllm_load`. Static, so it is known without configuring anything. |
-| `params`, `member_params` | What `configure` receives, and where `params_schema` and `member_schema` come from. `lumewarp_plugin_sdk::NoParams` when there are none. |
-| `strategy` | A type implementing `Strategy` and `Configure<params, member_params>`. |
-
-Use at most one `register!` per crate: one crate is one component and has one manifest. The macro generates the component's `manifest()` and its world exports, plus a `cargo test` test that fails when a schema leaves the subset.
+A strategy crate depends on `gateway/crates/lumewarp-plugin-sdk`, implements the `lumewarp:plugin/router@1.0.0` world from `gateway/wit/plugin.wit`, and declares itself with one `register!`. [Gateway plugins](plugins.md#writing-a-plugin) carries the complete `PriorityFailover` example, the `Configure<Params, MemberParams>` and `Strategy` traits, and the `register!` field reference. `gateway/plugins/router/priority-failover` is the smallest complete crate; `gateway/plugins/router/cheapest-first` is a full example with a Python-derived pick table.
 
 **`configure`** runs once per router when a snapshot is applied, and in standalone mode when the YAML is loaded, for built-ins too. An error refuses the whole version (a NACK with `INVALID_CONFIG`). Its text is dropped because params may be private, so report only what you could log. Precompute tables here. `configure` receives every member of the router through all its traffic splits, in declaration order.
 
@@ -107,63 +18,15 @@ Use at most one `register!` per crate: one crate is one component and has one ma
 
 There is deliberately no prompt or body interface.
 
-## Schema subset
+## Validation, schemas and headers
 
-`register!` derives JSON Schema from the same structs with `schemars` and normalizes it. `Option<T>` is an optional `T`; an integer `format` becomes `minimum`/`maximum` bounds, intersected with any declared ones, so they match the Rust integer type; a nested struct is inlined; doc comments become `description`. The allowed types and keywords, and what falls outside them, are listed under [Schema subset](plugins.md#schema-subset).
+Router strategies share the platform's manifest, schema, validation and compatibility rules with the other WASM plugin kinds; see [Gateway plugins](plugins.md) for the canonical reference:
 
-**Schema annotations create no runtime checks.** `#[schemars(range(min = 1))]` changes only the emitted schema: serde ignores it, and the gateway calls `configure` with whatever deserializes. Standalone YAML and snapshots reach `configure` without passing the schema, so `configure` must enforce every limit the schema states, as the example does. Test it with one list of boundary payloads through each path, as `gateway/plugins/router/priority-failover/testdata/boundaries.json` does.
-
-## Three layers of validation
-
-1. The UI validates against the schema.
-2. The control plane validates every router write with `jsonschema`: params, each member's params, split members too.
-3. `configure` is the final authority. `deny_unknown_fields` makes it exact.
-
-| Situation | What a router write gets |
-|---|---|
-| No gateway reports it and it is not built in | 422. `force` does not help. |
-| A connected gateway lacks it | 422 listing them. `force: true` saves and writes the audit action `router.force_save`. Each gateway without it NACKs `UNSUPPORTED_FEATURE` and skips every version that references the strategy, key revocations included, until it is upgraded or the router changes; the other gateways keep receiving them. |
-| Gateways with different schemas (rolling upgrade) | Must pass every connected gateway's schema. Forms show the newest connected one. |
-| No gateway connected | Built-ins validate against the manifest committed with the control plane; custom ones against the most recent report. |
-| Stored settings fail a schema after an upgrade | The router reads `config_invalid: true` with `config_problems`. The data is not altered. Writes that do not touch strategy, params, members or splits still save. |
-
-A rollback restores routers from an old version, but the gateways are today's, so every restored router meets the same rules, with the same `force` and the same audit. A rejection is a 422 and changes nothing.
-
-The unit is one accepted config stream. The control plane assigns its gateway id in the
-first `Welcome`; a reconnect gets a new id and row. Any number of gateways may share the
-zone's fixed environment token. A disconnected row stays for 24 hours, then is deleted with
-its reports. A disconnected gateway does not block a write, but its last descriptor may be
-used for validation when no gateway is connected. A strategy is available for writes only
-while every connected gateway reports it. Reports are scoped to the gateway row, not the
-token value.
-
-Each gateway counts for at most 128 strategies, descriptors first, then `strategy:<name>` capabilities, with names as in `register!`. The rest of a `Hello` is ignored, logged and counted in `lumewarp_cp_gateway_plugins_ignored_total`; the stream stays up.
-
-Schemas are untrusted data from the gateway: capped at 16 KiB each, restricted to the subset before use (so no `$ref` to fetch and no regex to run), and rendered only as text. A bad schema in `Hello` never affects the stream. The `digest` and `wasm_sha256` only show that a descriptor changed: nothing verifies them against the content and nothing is trusted, cached or skipped because of them.
-
-## Compatible changes
-
-Under one name, change a schema only by **adding optional fields**. Anything else (removing or renaming a field, making one required, narrowing a type or range) needs a **new strategy name**: routers already saved under the old name would turn `config_invalid`, and gateways on the new build would NACK them.
-
-A change that leaves the schema alone is free: rewrite the body, rebuild the file, and the descriptors differ only in `digest` and `wasm_sha256`. Gateways may run different versions of the same strategy while an upgrade rolls out.
-
-## No secrets in params
-
-Params go into the snapshot, the API and the audit trail, and every gateway persists them to disk. Never put a credential there. A WASM router strategy has no secret access at all: unlike `upstream-auth`, the router world has no `secret()` or `http-fetch`.
-
-## Reserved: `headers`
-
-A strategy reads a request header only if it is named in `params.headers`. The field belongs to the platform: the gateway reads it and removes it before `configure`, so structs do not declare it and `deny_unknown_fields` does not reject it. Credentials (`authorization`, `proxy-authorization`, `cookie`, `set-cookie`, `x-api-key`, `x-lumewarp-key`) are refused by the control plane and the gateway regardless of any schema.
-
-To give the UI a header picker for a field of your own, mark it:
-
-```rust
-#[schemars(extend("x-lumewarp-widget" = "header-list"))]
-#[serde(default)]
-pub copy_headers: Vec<String>,
-```
-
-The control plane applies the same credential rule to such a field, whatever else the schema says.
+- **Schema subset and runtime checks**: `register!` derives JSON Schema with `schemars`, but schema annotations create no runtime checks — `configure` must enforce every bound (test it with boundary payloads through both control-plane and standalone YAML paths). See [Schema subset](plugins.md#schema-subset).
+- **Control-plane validation and rollouts**: three layers (UI schema, control-plane `jsonschema` validation on every router write and rollback, and `configure` on the gateway), `force: true` (`router.force_save`), rolling-upgrade schemas, `config_invalid`, and the 128-per-kind `Hello` cap. See [Control-plane validation](plugins.md#control-plane-validation).
+- **Compatible changes**: under one strategy name, only add optional fields; any other change requires a new name. See [Compatible changes](plugins.md#compatible-changes).
+- **No secrets in params**: params go into snapshots, the API, audit logs and gateway disks; unlike `upstream-auth`, router strategies have no `secret()` or `http-fetch`.
+- **Reserved `params.headers` and `x-lumewarp-widget`**: opt-in request headers are stripped before `configure`, and credential headers (`authorization`, `proxy-authorization`, `cookie`, `set-cookie`, `x-api-key`, `x-lumewarp-key`) are always refused. See [Router strategies in Gateway plugins](plugins.md#router-strategies).
 
 ## Writing a strategy
 

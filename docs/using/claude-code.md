@@ -1,7 +1,7 @@
 # Claude Code
 
 Claude Code speaks the Anthropic Messages API, which Lumewarp serves at `POST /v1/messages`
-([details](endpoints.md#anthropic-messages)). Point it at a gateway and tool use, streaming
+([details](anthropic-messages.md)). Point it at a gateway and tool use, streaming
 and multi-turn conversations work against either upstream kind.
 
 ## Point Claude Code at a gateway
@@ -61,3 +61,11 @@ upstream's own, and the gateway forwards `anthropic-version`, `anthropic-beta` a
 query string unchanged. An OpenAI or OpenAI-compatible upstream works through translation;
 the trade-offs are the empty thinking signatures (thinking is informational and is not
 replayed) and the fields listed above.
+
+## Next
+
+- Read the full Messages contract, including streaming events and errors: [Anthropic
+  Messages](./anthropic-messages.md).
+- Set a model's reasoning mode for a non-reasoning OpenAI model: [Upstreams and
+  models](../admin/catalog.md).
+- Diagnose a refusal: [Errors, limits and retries](./errors.md).

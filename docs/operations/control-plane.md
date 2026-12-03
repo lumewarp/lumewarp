@@ -50,19 +50,24 @@ each zone has its own source revision, outbox and config version stream.
 
 | Command | What it does |
 | --- | --- |
-| `serve` | HTTP API + Admin UI (uvicorn, one worker), gRPC servers and background loops. `--http-bind` / `--grpc-bind` override the env settings. |
-| `migrate [REV]` | Apply Alembic migrations up to `REV` (default `head`). Downgrades are not supported; restore a database backup instead. |
+| `serve` | HTTP API + Admin UI (uvicorn, one worker), gRPC servers and background loops. `--http-bind` / `--grpc-bind` override the env settings; `--workers` must be 1. This is also the default when no subcommand is given. |
+| `migrate [REV]` | Apply Alembic migrations up to `REV` (default `head`). `--downgrade REV` exists but downgrades are not supported; restore a database backup instead. |
 | `openapi [-o FILE]` | Print the OpenAPI document; builds the app without connecting to the database. |
+| `openfga init` | Create the store if it is missing, write Lumewarp's model if the store has none, then check it. An existing model is never replaced. |
+| `openfga check` | Check the store and model without writing anything. |
 | `hash-password` | Read a password from stdin (or prompt for it) and print its argon2id hash for `LUMEWARP_BREAK_GLASS_PASSWORD_HASH`. |
+| `seed-dev` | Development only: requires `LUMEWARP_DEV_MODE=true`, a loopback database and `LUMEWARP_BREAK_GLASS_PASSWORD`. Seed a catalog and usage history into a running control plane; `--days`, `--seed` and `--no-usage` control what is written. |
 
 The console script is `lumewarp-control-plane`; `python -m lumewarp_control_plane` is
 equivalent.
 
 ## Settings
 
-`pydantic-settings` reads these
-from the environment with the `LUMEWARP_` prefix; names are
-case-insensitive. `src/lumewarp_control_plane/settings.py` is the source of truth.
+`pydantic-settings` reads these from the environment with the `LUMEWARP_` prefix; names are
+case-insensitive. Values marked unset have no default and leave the feature off or to the
+authorization backend. The tables below are the complete environment contract.
+
+### Process and listeners
 
 | Environment variable | Default | Meaning |
 | --- | --- | --- |
@@ -71,35 +76,108 @@ case-insensitive. `src/lumewarp_control_plane/settings.py` is the source of trut
 | `LUMEWARP_HTTP_BIND` | `127.0.0.1:8091` | HTTP API/UI bind address (`host:port`, IPv6 hosts in brackets). |
 | `LUMEWARP_GRPC_BIND` | `127.0.0.1:50051` | Gateway-facing gRPC bind address. |
 | `LUMEWARP_METRICS_BIND` | `127.0.0.1:9465` | Prometheus metrics listener started by `serve` (`host:port`); empty string disables it. Not the admin API port, and not 9464 (the gateway admin listener's default). A bind failure aborts startup. |
-| `LUMEWARP_GRPC_TLS_CERT_FILE` / `LUMEWARP_GRPC_TLS_KEY_FILE` | unset | PEM certificate chain and key. Both or neither; unset means plaintext gRPC. |
-| `LUMEWARP_INITIAL_ADMIN_EMAIL` | unset | Email that becomes `proxy_admin` on its first OIDC login while no proxy_admin exists. Unset leaves break-glass as the only way to create the first one. |
-| `LUMEWARP_ALERTMANAGER_TOKEN` | unset | Bearer token of the Alertmanager webhook receiver, at least 32 characters. Unset, `POST /api/v1/alerts/alertmanager` answers 404; an empty or short value aborts startup. See [Alerts and incidents](./alerts-and-incidents.md). |
-| `LUMEWARP_API_MCP_ENABLED` | `true` | Serve the user-facing MCP endpoint at `/mcp` (`api_mcp/`), authenticated by personal access tokens. `false` makes `/mcp` and its protected-resource metadata 404. See [Use Lumewarp from an MCP client](../self-service/mcp-client.md). |
-| `LUMEWARP_API_MCP_ALLOWED_ORIGINS` | empty | Comma-separated browser origins allowed to call `/mcp`, for example `https://app.example`. Empty allows only the origin of `LUMEWARP_PUBLIC_URL`, or no browser origin when that is unset; a request without an `Origin` header is always accepted. |
-| `LUMEWARP_OIDC_REQUIRE_EMAIL_VERIFIED` | `true` | Require `email_verified: true` before an OIDC email links an existing account, creates a user or bootstraps the initial admin. `false` trusts the claim and startup logs a warning; see [Sign-in and authorization](./identity.md#sso-login-oidc). |
+| `LUMEWARP_GRPC_TLS_CERT_FILE` / `LUMEWARP_GRPC_TLS_KEY_FILE` | unset | PEM certificate chain and key. Both or neither; setting only one aborts startup, and unset means plaintext gRPC. |
+| `LUMEWARP_BACKGROUND_ENABLED` | `true` | Start gRPC and the loops in `serve`. Tests set `false`; keep it true in production. |
+| `LUMEWARP_ZONE` | `default` | Default config zone created at startup. |
+| `LUMEWARP_GATEWAY_ZONE_<ID>_TOKEN` | unset | One fixed token per zone, at least 32 characters; `<ID>` is the uppercase zone ID with `-` replaced by `_`. Declares the zone at startup and keeps only its SHA-256 hash in memory. See [Zone tokens](./gateway.md#zone-tokens). |
+
+### Admin access and sessions
+
+| Environment variable | Default | Meaning |
+| --- | --- | --- |
+| `LUMEWARP_INITIAL_ADMIN_EMAIL` | unset | Email that becomes `proxy_admin` on its first verified OIDC login while no proxy_admin exists. Unset leaves break-glass as the only way to create the first one. Changing the setting afterwards never moves the role. |
 | `LUMEWARP_BREAK_GLASS_PASSWORD_HASH` | unset | Argon2id hash of the emergency password (`lumewarp-control-plane hash-password`); an invalid hash aborts startup. See [Emergency access](./identity.md#emergency-access-break-glass). |
 | `LUMEWARP_BREAK_GLASS_PASSWORD` | unset | Plaintext emergency password; refused unless `LUMEWARP_DEV_MODE=true`. The hash wins if both are set. |
-| `LUMEWARP_DEV_MODE` | `false` | Development only: allows the plaintext password above. |
+| `LUMEWARP_DEV_MODE` | `false` | Development only: allows the plaintext password and `seed-dev`. |
 | `LUMEWARP_BREAK_GLASS_SESSION_TTL_SECONDS` | `3600` | Emergency session lifetime, 60–14400. |
 | `LUMEWARP_BREAK_GLASS_ALLOWED_CIDRS` | empty (any) | Client networks allowed to use the emergency login; others get 404. |
-| `LUMEWARP_TRUSTED_PROXIES` | empty | Proxy networks whose `X-Forwarded-For` is followed to find the client address for the two limits above. |
-| `LUMEWARP_AUTHZ_BACKEND` | `builtin` | Authorization backend for direct org/team relations: `builtin` (`org_admins` + `team_members`), `openfga`, `http` or a `lumewarp.authz` entry-point name. See [Authorization](../admin/index.md); the OpenFGA settings are in [Identity](./identity.md#openfga). |
-| `LUMEWARP_ZONE` | `default` | Default config zone created at startup. Gateways authenticate into a zone with that zone's fixed environment token. |
-| `LUMEWARP_GATEWAY_ZONE_<ID>_TOKEN` | unset | One fixed token per zone; `<ID>` is the uppercase zone ID with `-` replaced by `_`. Requires at least 32 characters. Declares the zone at startup; only its SHA-256 hash is kept in memory. |
+| `LUMEWARP_TRUSTED_PROXIES` | empty | Proxy networks whose `X-Forwarded-For` is followed to find the client address for the break-glass rate limit and allowed networks. |
+| `LUMEWARP_SECRET_KEY` | unset | At least 32 characters; required with `LUMEWARP_OIDC_ISSUER`. Derives the AES-256-GCM key for the login-state cookie. Changing it invalidates pending logins only. |
+| `LUMEWARP_ENCRYPTION_KEY` | unset | At least 32 characters. Seals upstream API keys stored by the control plane; every gateway needs the same value. Changing it makes stored keys unreadable until they are entered again. |
+| `LUMEWARP_PUBLIC_URL` | unset | External base URL of the control plane, used for the OIDC redirect URI (`<url>/api/v1/session/oidc/callback`); unset derives it from the request. |
+| `LUMEWARP_SESSION_TTL_SECONDS` | `43200` (12 h) | Absolute session lifetime, at least 60 s. |
+| `LUMEWARP_SESSION_COOKIE_SECURE` | `true` | `Secure` flag on the session cookie; turn off only for plain-HTTP development on a non-localhost name. |
+| `LUMEWARP_SSO_DISPLAY_NAME` | unset | The IdP's name on the login button (`Sign in with <name>`); unset shows `Sign in with SSO`. With SSO the break-glass password is folded under "Emergency sign-in". |
+
+### SSO (OIDC)
+
+| Environment variable | Default | Meaning |
+| --- | --- | --- |
+| `LUMEWARP_OIDC_ISSUER` | unset | Issuer URL; unset disables SSO. |
+| `LUMEWARP_OIDC_CLIENT_ID` | unset | Client ID registered at the IdP. |
+| `LUMEWARP_OIDC_CLIENT_SECRET` | unset | Client secret; leave unset for a public PKCE client. |
+| `LUMEWARP_OIDC_SCOPES` | `openid email profile` | Scopes requested from the IdP. |
+| `LUMEWARP_OIDC_JIT_USERS` | `true` | Create a user with no grants on first login; `false` admits only users that already exist by email. |
+| `LUMEWARP_OIDC_REQUIRE_EMAIL_VERIFIED` | `true` | Require `email_verified: true` before an OIDC email links an existing account, creates a user or bootstraps the initial admin. `false` trusts the claim and startup logs a warning; see [Sign-in and authorization](./identity.md#sso-login-oidc). |
+
+### The user-facing MCP server
+
+| Environment variable | Default | Meaning |
+| --- | --- | --- |
+| `LUMEWARP_API_MCP_ENABLED` | `true` | Serve the user-facing MCP endpoint at `/mcp`, authenticated by personal access tokens. `false` makes `/mcp` and its protected-resource metadata 404. See [Use Lumewarp from an MCP client](../self-service/mcp-client.md). |
+| `LUMEWARP_API_MCP_ALLOWED_ORIGINS` | empty | Comma-separated browser origins allowed to call `/mcp`, for example `https://app.example`. Empty allows only the origin of `LUMEWARP_PUBLIC_URL`, or no browser origin when that is unset; a request without an `Origin` header is always accepted. |
+
+### Authorization (org and team relations)
+
+| Environment variable | Default | Meaning |
+| --- | --- | --- |
+| `LUMEWARP_AUTHZ_BACKEND` | `builtin` | Authorization backend for direct org/team relations: `builtin` (`org_admins` + `team_members`), `openfga`, `http` or a `lumewarp.authz` entry-point name. See [Authorization](../admin/index.md). |
+| `LUMEWARP_AUTHZ_TIMEOUT_SECONDS` | `2` | Bound on every authorization backend call; a timeout is an error (503), never a deny. |
+| `LUMEWARP_AUTHZ_HTTP_URL` | unset | `http` backend endpoint for a single check. |
+| `LUMEWARP_AUTHZ_HTTP_TOKEN` | unset | Optional bearer token for the three `http` endpoints. |
+| `LUMEWARP_AUTHZ_HTTP_LIST_URL` | unset | Optional list endpoint; without it Lumewarp checks candidates one by one. |
+| `LUMEWARP_AUTHZ_HTTP_CHANGES_URL` | unset | Optional changes feed for the key reconciler; without it the reconciler only rescans. |
+| `LUMEWARP_OPENFGA_URL` | unset | OpenFGA HTTP API. |
+| `LUMEWARP_OPENFGA_STORE` | unset | Store by name, looked up once; set exactly one of this and `LUMEWARP_OPENFGA_STORE_ID`. Two stores with the name are an error. |
+| `LUMEWARP_OPENFGA_STORE_ID` | unset | Store by id instead of name. |
+| `LUMEWARP_OPENFGA_MODEL_ID` | unset | Pin one model; unset, every request uses the store's latest model, so writing a new model needs no restart. |
+| `LUMEWARP_OPENFGA_API_TOKEN` | unset | Optional bearer token for OpenFGA's API. |
+| `LUMEWARP_OPENFGA_OBJECT_TYPES` | `{}` | JSON map renaming Lumewarp's types to an existing store's, for example `{"team": "llm_team", "org": "llm_org"}`. |
+| `LUMEWARP_OPENFGA_RELATIONS` | `{}` | JSON map renaming Lumewarp's relations, for example `{"team.admin": "owner"}`. |
+
+The `http` wire contract and the OpenFGA model are described in
+[Sign-in and authorization](./identity.md#authorization-backends).
+
+### Key reconciler
+
+| Environment variable | Default | Meaning |
+| --- | --- | --- |
+| `LUMEWARP_KEY_RECONCILE_ENABLED` | `true` | Run the loop that suspends a user's keys after their team membership is removed in an external backend. |
+| `LUMEWARP_KEY_RECONCILE_POLL_SECONDS` | `2` | Poll interval for a backend with a changes feed (OpenFGA). |
+| `LUMEWARP_KEY_RECONCILE_FULL_SECONDS` | `300` | Full rescan interval, also used when the backend has no changes feed. |
+
+### Alertmanager receiver
+
+| Environment variable | Default | Meaning |
+| --- | --- | --- |
+| `LUMEWARP_ALERTMANAGER_TOKEN` | unset | Bearer token of the Alertmanager webhook receiver, at least 32 characters. Unset, `POST /api/v1/alerts/alertmanager` answers 404; an empty or short value aborts startup. See [Alerts and incidents](./alerts-and-incidents.md). |
+
+### Config compilation and stream
+
+| Environment variable | Default | Meaning |
+| --- | --- | --- |
 | `LUMEWARP_MAX_SNAPSHOT_BYTES` | `67108864` (64 MiB) | Compilation fails above this serialized size. |
 | `LUMEWARP_MAX_SNAPSHOT_KEYS` | `200000` | Compilation fails above this key count. |
 | `LUMEWARP_GRPC_MAX_MESSAGE_BYTES` | `67108864` (64 MiB) | gRPC send/receive limit, additionally capped by grpcio's hard limit. |
 | `LUMEWARP_ACK_TIMEOUT_SECONDS` | `30` | Close a config session that has not ACKed/NACKed within this time. |
 | `LUMEWARP_CONFIG_VERSIONS_RETAINED` | `50` | Versions whose payloads compaction keeps (the latest is always kept; session-pinned bases are kept too). |
+
+### Usage
+
+| Environment variable | Default | Meaning |
+| --- | --- | --- |
 | `LUMEWARP_MAX_USAGE_BATCH_EVENTS` | `10000` | Maximum events per `UsageService.Report` (1–10000; keeps asyncpg's parameter count in range). |
 | `LUMEWARP_USAGE_RETENTION_DAYS` | `0` (keep everything) | Days of per-request usage events kept besides the current UTC day. Older daily partitions of `usage_events` are detached and dropped once a day at 00:00 UTC, each drop audited; the hourly rollup behind the Usage page is never dropped. Events for a day older than this are discarded on arrival. See [Usage retention](#usage-retention). |
-| `LUMEWARP_BACKGROUND_ENABLED` | `true` | Start gRPC and the loops in `serve`. Tests set `false`; keep it true in production. |
+| `LUMEWARP_USAGE_CATALOG_GRACE_SECONDS` | `300` | When an event's start matches no catalog-name interval, attribute it to a unique same-kind owner within this window; `0` disables the fallback. |
 
-To rotate a gateway token, set the same new value in the control plane's zone variable and
-the gateway's environment variable, then restart both processes so they load it. There is
-no grace period; gateways continue serving their last good snapshot while reconnecting.
+### Playground
 
-Sign-in, session, authorization backend and key reconciler settings are listed in
+| Environment variable | Default | Meaning |
+| --- | --- | --- |
+| `LUMEWARP_PLAYGROUND_GATEWAY_URL` | unset | Gateway client URL seeded into the default zone's Playground setting when that zone is first created; a zone that already exists keeps its value. Other zones set their URL on the Zones page. |
+
+Gateway token rotation is covered with the rest of the contract in
+[Zone tokens](./gateway.md#zone-tokens); sign-in behaviour is in
 [Sign-in and authorization](./identity.md).
 
 ## Usage retention
@@ -126,10 +204,10 @@ The UI is a Vite SPA compiled to static files, not a Node runtime:
 ```sh
 cd ../ui
 pnpm install
-pnpm build:cp    # builds ui/dist and copies it into control-plane/src/.../static
+pnpm build:cp    # builds the UI and copies it into the control plane's static directory
 ```
 
-`static.py` mounts the build at `/`: hashed `assets/*` are immutable, other files are
+The static mount serves the build at `/`: hashed `assets/*` are immutable, other files are
 revalidated, and unknown paths without a file extension fall back to `index.html` for
 client-side routing. `/api/*`, `/healthz`, `/readyz`, `/mcp`, `/.well-known/*` and `/docs` are
 never answered with the SPA; missing assets are JSON 404s. Without a build the control plane still serves the API

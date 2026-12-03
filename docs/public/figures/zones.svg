@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="688" height="360" viewBox="0 0 688 360">
+  <!-- One control plane, two zones; each zone has its own gateways and upstreams. -->
+
+  <!-- Clients -->
+  <rect x="16" y="32" width="160" height="56" rx="8" class="fig-client" />
+  <text x="96" y="56" text-anchor="middle" class="fig-label">Production apps</text>
+  <text x="96" y="74" text-anchor="middle" class="fig-muted">keys of zone prod</text>
+
+  <rect x="512" y="32" width="160" height="56" rx="8" class="fig-client" />
+  <text x="592" y="56" text-anchor="middle" class="fig-label">Apps in development</text>
+  <text x="592" y="74" text-anchor="middle" class="fig-muted">keys of zone dev</text>
+
+  <!-- Control plane -->
+  <rect x="200" y="16" width="288" height="80" rx="8" class="fig-cp" />
+  <text x="344" y="40" text-anchor="middle" class="fig-label">Control plane (one per installation)</text>
+  <text x="344" y="60" text-anchor="middle" class="fig-muted">Admin UI · orgs, teams, users, grants</text>
+  <text x="344" y="78" text-anchor="middle" class="fig-muted">model, alias and router definitions</text>
+
+  <!-- Zone prod -->
+  <rect x="16" y="144" width="320" height="200" rx="12" class="fig-zone" />
+  <text x="32" y="166" class="fig-muted">zone: prod</text>
+
+  <rect x="96" y="184" width="160" height="48" rx="8" class="fig-gw" />
+  <text x="176" y="206" text-anchor="middle" class="fig-label">Gateways</text>
+  <text x="176" y="223" text-anchor="middle" class="fig-muted">keys · limits · budgets</text>
+
+  <rect x="96" y="280" width="160" height="48" rx="8" class="fig-ext" />
+  <text x="176" y="302" text-anchor="middle" class="fig-label">Self-hosted vLLM</text>
+  <text x="176" y="319" text-anchor="middle" class="fig-muted">prod upstreams</text>
+
+  <!-- Zone dev -->
+  <rect x="352" y="144" width="320" height="200" rx="12" class="fig-zone" />
+  <text x="368" y="166" class="fig-muted">zone: dev</text>
+
+  <rect x="432" y="184" width="160" height="48" rx="8" class="fig-gw" />
+  <text x="512" y="206" text-anchor="middle" class="fig-label">Gateways</text>
+  <text x="512" y="223" text-anchor="middle" class="fig-muted">keys · limits · budgets</text>
+
+  <rect x="480" y="280" width="160" height="48" rx="8" class="fig-ext" />
+  <text x="560" y="302" text-anchor="middle" class="fig-label">Self-hosted vLLM</text>
+  <text x="560" y="319" text-anchor="middle" class="fig-muted">dev upstreams</text>
+
+  <!-- Config pushed per zone -->
+  <path d="M 288 96 L 288 128 L 216 128 L 216 180" class="fig-line" marker-end="url(#fig-arrow)" />
+  <path d="M 400 96 L 400 128 L 472 128 L 472 180" class="fig-line" marker-end="url(#fig-arrow)" />
+  <text x="344" y="124" text-anchor="middle" class="fig-muted">config per zone</text>
+
+  <!-- Client traffic -->
+  <path d="M 120 88 L 120 180" class="fig-line" marker-end="url(#fig-arrow)" />
+  <path d="M 568 88 L 568 180" class="fig-line" marker-end="url(#fig-arrow)" />
+
+  <!-- Gateway to upstream -->
+  <path d="M 176 232 L 176 276" class="fig-line" marker-end="url(#fig-arrow)" />
+  <path d="M 560 232 L 560 276" class="fig-line" marker-end="url(#fig-arrow)" />
+
+  <!-- Dev zone may also define an upstream pointing at the prod vLLM -->
+  <path d="M 432 220 C 384 220, 336 304, 260 304" class="fig-line" stroke-dasharray="4 3" marker-end="url(#fig-arrow)" />
+  <text x="368" y="276" class="fig-muted">may also call</text>
+</svg>

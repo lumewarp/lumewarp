@@ -16,12 +16,18 @@ It is two programs:
 
 A gateway can also run alone, from one YAML file, with no control plane and no database.
 
+<Figure name="architecture" caption="Clients call the gateway, which reads only an in-memory snapshot. The control plane compiles changes, pushes them over a gRPC stream and collects usage; the gateway persists the last good snapshot to disk." />
+
 ## What it does
 
 - **OpenAI-compatible proxying** for chat completions, completions, responses, embeddings,
   audio transcription and decision endpoints, plus vLLM's root rerank, score, pooling,
   classify, tokenize and detokenize endpoints for `passthrough` names. Unknown request fields pass through
   untouched, so vLLM extensions such as guided decoding keep working.
+- **Anthropic Messages** at `POST /v1/messages`, so Claude Code and other Anthropic clients
+  call Lumewarp without an adapter. A `vllm` upstream receives the request natively; an
+  `openai` or `openai_compatible` upstream gets it translated to chat completions,
+  streaming included.
 - **Names instead of upstreams.** Clients call a model, an alias or a router. A router adds
   a strategy (weighted, least in flight, lowest latency, vLLM load, or your own plugin),
   retries, fallbacks, circuit breaking and traffic splits.
@@ -32,10 +38,18 @@ A gateway can also run alone, from one YAML file, with no control plane and no d
 - **Limits and budgets** along org → team → owner → key are configured per zone: requests and
   tokens per minute, and a monthly budget.
 - **MCP servers and A2A agents** proxied on the same gateway, granted per key.
+- **Guardrails**: WASM components inspect or rewrite each LLM request before routing,
+  bound per org, team, key or called name. `enforce` refuses a denied request; `monitor`
+  records it and lets it through.
 - **Observability**: Prometheus metrics, OpenTelemetry traces, alert rules and dashboards.
-- **Extension points**: WASM plugins in the gateway, Python plugins in the control plane.
+- **Extension points**: router strategies, upstream auth, A2A middleware and LLM guardrails
+  as WASM plugins in the gateway; sign-in and authorization as Python plugins in the
+  control plane.
 
-Upstreams are OpenAI-compatible only: Lumewarp does not translate to other providers' APIs.
+Upstreams are OpenAI-compatible only: Lumewarp does not translate to another provider's
+API. The one translation is inward: Anthropic Messages requests are translated to chat
+completions for `openai` and `openai_compatible` upstreams, while a `vllm` upstream
+receives them natively ([details](../using/anthropic-messages.md)).
 
 ## Where to go next
 

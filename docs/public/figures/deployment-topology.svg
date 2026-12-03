@@ -1,0 +1,98 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="688" height="400" viewBox="0 0 688 400">
+  <!-- Left column: Clients and Admins -->
+  <rect x="8" y="40" width="108" height="72" rx="8" class="fig-client" />
+  <text x="62" y="60" text-anchor="middle" class="fig-label">Clients</text>
+  <text x="62" y="76" text-anchor="middle" class="fig-muted">OpenAI SDKs</text>
+  <text x="62" y="90" text-anchor="middle" class="fig-muted">Anthropic</text>
+  <text x="62" y="104" text-anchor="middle" class="fig-muted">MCP · A2A</text>
+
+  <rect x="8" y="256" width="108" height="72" rx="8" class="fig-client" />
+  <text x="62" y="280" text-anchor="middle" class="fig-label">Admins</text>
+  <text x="62" y="298" text-anchor="middle" class="fig-muted">Admin UI</text>
+  <text x="62" y="314" text-anchor="middle" class="fig-muted">REST · MCP</text>
+
+  <!-- Data plane zone -->
+  <rect x="160" y="16" width="336" height="176" rx="12" class="fig-zone" />
+  <text x="176" y="34" class="fig-muted">Data plane</text>
+
+  <!-- Gateway -->
+  <rect x="176" y="40" width="304" height="64" rx="8" class="fig-gw" />
+  <text x="328" y="62" text-anchor="middle" class="fig-label">Gateway (Rust)</text>
+  <text x="328" y="80" text-anchor="middle" class="fig-muted">:4000 API · :9464 admin (private, no auth)</text>
+  <text x="328" y="96" text-anchor="middle" class="fig-muted">in-memory snapshot · API / sealed / WASM auth</text>
+
+  <!-- Data plane stores & plugins -->
+  <rect x="200" y="128" width="92" height="52" rx="8" class="fig-store" />
+  <text x="246" y="148" text-anchor="middle" class="fig-label">State dir</text>
+  <text x="246" y="164" text-anchor="middle" class="fig-muted">snapshot</text>
+  <text x="246" y="176" text-anchor="middle" class="fig-muted">spool · ledger</text>
+
+  <rect x="300" y="128" width="84" height="52" rx="8" class="fig-plugin" />
+  <text x="342" y="148" text-anchor="middle" class="fig-label">Plugins</text>
+  <text x="342" y="164" text-anchor="middle" class="fig-muted">4 WASM dirs</text>
+  <text x="342" y="176" text-anchor="middle" class="fig-muted">at startup</text>
+
+  <rect x="392" y="128" width="88" height="52" rx="8" class="fig-store" />
+  <text x="436" y="148" text-anchor="middle" class="fig-label">Redis</text>
+  <text x="436" y="164" text-anchor="middle" class="fig-muted">shared limits</text>
+  <text x="436" y="176" text-anchor="middle" class="fig-muted">&amp; budget</text>
+
+  <!-- Control plane zone -->
+  <rect x="160" y="232" width="336" height="120" rx="12" class="fig-zone" />
+  <text x="200" y="250" class="fig-muted">Control plane (1 process)</text>
+
+  <rect x="176" y="256" width="180" height="80" rx="8" class="fig-cp" />
+  <text x="266" y="278" text-anchor="middle" class="fig-label">Control plane (Python)</text>
+  <text x="266" y="296" text-anchor="middle" class="fig-muted">:8091 UI/API · :50051 gRPC</text>
+  <text x="266" y="312" text-anchor="middle" class="fig-muted">:9465 metrics (private)</text>
+  <text x="266" y="328" text-anchor="middle" class="fig-muted">compiler · config stream</text>
+
+  <rect x="372" y="256" width="108" height="80" rx="8" class="fig-store" />
+  <text x="426" y="278" text-anchor="middle" class="fig-label">PostgreSQL</text>
+  <text x="426" y="298" text-anchor="middle" class="fig-muted">config · keys</text>
+  <text x="426" y="316" text-anchor="middle" class="fig-muted">usage · audit</text>
+
+  <!-- Right column: External -->
+  <rect x="540" y="40" width="136" height="72" rx="8" class="fig-ext" />
+  <text x="608" y="62" text-anchor="middle" class="fig-label">Upstreams</text>
+  <text x="608" y="80" text-anchor="middle" class="fig-muted">vLLM / OpenAI</text>
+  <text x="608" y="96" text-anchor="middle" class="fig-muted">MCP · A2A</text>
+
+  <rect x="540" y="144" width="136" height="72" rx="8" class="fig-ext" />
+  <text x="608" y="166" text-anchor="middle" class="fig-label">Prometheus +</text>
+  <text x="608" y="182" text-anchor="middle" class="fig-label">Alertmanager</text>
+  <text x="608" y="202" text-anchor="middle" class="fig-muted">scrape · webhook</text>
+
+  <rect x="540" y="256" width="136" height="72" rx="8" class="fig-ext" />
+  <text x="608" y="284" text-anchor="middle" class="fig-label">OIDC IdP</text>
+  <text x="608" y="304" text-anchor="middle" class="fig-muted">optional SSO</text>
+
+  <!-- Primary solid arrows -->
+  <path d="M 116 72 L 172 72" class="fig-line" marker-end="url(#fig-arrow)" />
+  <text x="142" y="64" text-anchor="middle" class="fig-muted">API</text>
+
+  <path d="M 480 72 L 536 72" class="fig-line" marker-end="url(#fig-arrow)" />
+  <text x="508" y="64" text-anchor="middle" class="fig-muted">proxy</text>
+
+  <path d="M 116 292 L 172 292" class="fig-line" marker-end="url(#fig-arrow)" />
+  <text x="142" y="284" text-anchor="middle" class="fig-muted">HTTPS</text>
+
+  <path d="M 356 296 L 368 296" class="fig-line" marker-end="url(#fig-arrow)" />
+
+  <!-- Gateway internal links -->
+  <path d="M 246 104 L 246 124" class="fig-line" marker-end="url(#fig-arrow)" />
+  <path d="M 342 104 L 342 124" class="fig-line" stroke-dasharray="4 3" marker-end="url(#fig-arrow)" />
+  <path d="M 436 104 L 436 124" class="fig-line" stroke-dasharray="4 3" marker-end="url(#fig-arrow)" />
+
+  <!-- gRPC bidirectional stream between Gateway and Control plane -->
+  <path d="M 188 108 L 188 252" class="fig-line" marker-start="url(#fig-arrow)" marker-end="url(#fig-arrow)" />
+  <text x="198" y="210" class="fig-muted">gRPC :50051 (zone token): config ↓  usage ↑</text>
+
+  <!-- Optional dashed arrows to Prometheus / Alertmanager & IdP -->
+  <path d="M 540 168 L 516 168 L 516 96 L 484 96" class="fig-line" stroke-dasharray="4 3" marker-end="url(#fig-arrow)" />
+  <path d="M 540 196 L 516 196 L 516 224 L 352 224 L 352 252" class="fig-line" stroke-dasharray="4 3" marker-end="url(#fig-arrow)" />
+  <path d="M 266 336 L 266 368 L 608 368 L 608 332" class="fig-line" stroke-dasharray="4 3" marker-end="url(#fig-arrow)" />
+
+  <!-- Legend / note -->
+  <text x="344" y="390" text-anchor="middle" class="fig-muted">Solid lines: request path &amp; config/usage stream. Dashed lines: optional components.</text>
+</svg>

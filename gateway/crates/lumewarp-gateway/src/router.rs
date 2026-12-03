@@ -637,7 +637,7 @@ pub struct RoutingTable {
     pub models_json: Bytes,
     pub auth_mode: AuthMode,
     pub runtime: Arc<Runtime>,
-    /// MCP servers and A2A agents of this snapshot (`docs/plugins.md`). Empty
+    /// MCP servers and A2A agents of this snapshot (`docs/reference/mcp-a2a-protocol.md`). Empty
     /// when none is configured; the LLM request path never reads it.
     pub targets: Arc<crate::targets::Targets>,
     /// Outbound-auth plugins configured for this version. Applied to the

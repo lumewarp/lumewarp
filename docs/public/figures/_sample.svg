@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="688" height="320" viewBox="0 0 688 320">
+  <!-- Sample figure exercising every figure-kit class and arrow marker -->
+
+  <!-- Zone container -->
+  <rect x="160" y="16" width="352" height="288" rx="12" class="fig-zone" />
+  <text x="176" y="40" class="fig-muted">Zone: prod (fig-zone)</text>
+
+  <!-- Client -->
+  <rect x="16" y="104" width="112" height="56" rx="8" class="fig-client" />
+  <text x="72" y="128" text-anchor="middle" class="fig-label">Client</text>
+  <text x="72" y="146" text-anchor="middle" class="fig-muted">fig-client</text>
+
+  <!-- Gateway -->
+  <rect x="184" y="104" width="128" height="56" rx="8" class="fig-gw" />
+  <text x="248" y="128" text-anchor="middle" class="fig-label">Gateway</text>
+  <text x="248" y="146" text-anchor="middle" class="fig-muted">fig-gw</text>
+
+  <!-- Plugin / Guardrail -->
+  <rect x="184" y="216" width="128" height="56" rx="8" class="fig-plugin" />
+  <text x="248" y="240" text-anchor="middle" class="fig-label">WASM Plugin</text>
+  <text x="248" y="258" text-anchor="middle" class="fig-muted">fig-plugin</text>
+
+  <!-- Control plane -->
+  <rect x="360" y="56" width="128" height="56" rx="8" class="fig-cp" />
+  <text x="424" y="80" text-anchor="middle" class="fig-label">Control plane</text>
+  <text x="424" y="98" text-anchor="middle" class="fig-muted">fig-cp</text>
+
+  <!-- Store -->
+  <rect x="360" y="152" width="128" height="56" rx="8" class="fig-store" />
+  <text x="424" y="176" text-anchor="middle" class="fig-label">Postgres / Redis</text>
+  <text x="424" y="194" text-anchor="middle" class="fig-muted">fig-store</text>
+
+  <!-- Status badges: ok and warn -->
+  <rect x="360" y="232" width="60" height="40" rx="8" class="fig-ok" />
+  <text x="390" y="256" text-anchor="middle" class="fig-label">OK</text>
+
+  <rect x="428" y="232" width="60" height="40" rx="8" class="fig-warn" />
+  <text x="458" y="256" text-anchor="middle" class="fig-label">Warn</text>
+
+  <!-- External upstream -->
+  <rect x="552" y="104" width="120" height="56" rx="8" class="fig-ext" />
+  <text x="612" y="128" text-anchor="middle" class="fig-label">Upstream</text>
+  <text x="612" y="146" text-anchor="middle" class="fig-muted">fig-ext</text>
+
+  <!-- Standard connectors (fig-arrow) -->
+  <path d="M 128 132 L 180 132" class="fig-line" marker-end="url(#fig-arrow)" />
+  <text x="154" y="122" text-anchor="middle" class="fig-muted">POST</text>
+
+  <path d="M 248 160 L 248 212" class="fig-line" marker-end="url(#fig-arrow)" />
+  <text x="256" y="190" class="fig-muted">hook</text>
+
+  <path d="M 360 84 L 248 84 L 248 100" class="fig-line" marker-end="url(#fig-arrow)" />
+  <text x="304" y="76" text-anchor="middle" class="fig-muted">snapshot</text>
+
+  <path d="M 424 112 L 424 148" class="fig-line" marker-end="url(#fig-arrow)" />
+
+  <path d="M 312 132 L 548 132" class="fig-line" marker-end="url(#fig-arrow)" />
+  <text x="528" y="122" text-anchor="middle" class="fig-muted">proxy</text>
+
+  <!-- Warning connector (fig-arrow-warn) -->
+  <path d="M 184 244 L 72 244 L 72 164" class="fig-line fig-warn" marker-end="url(#fig-arrow-warn)" />
+  <text x="128" y="236" text-anchor="middle" class="fig-muted fig-warn">400 deny</text>
+</svg>
