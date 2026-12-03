@@ -12,6 +12,8 @@ has to be made.
 | Decide who a signed-in identity is | [`lumewarp.auth`](./python-plugins.md) | Control plane | Python |
 | Answer "is this user an admin or member of this team?" from your own system | [`lumewarp.authz`](./python-plugins.md#writing-an-authorization-backend) | Control plane | Python |
 
+<Figure name="extension-points" caption="Where each of the six extension points runs: four WASM plugin kinds in the gateway data plane and two Python entry-point groups in the control plane." />
+
 ## Two rules behind the split
 
 **Python never runs on the request path.** A control plane plugin runs when someone signs

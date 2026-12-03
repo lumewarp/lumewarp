@@ -5,6 +5,8 @@ belong to. A new user starts with no team: a team admin has to add you first. Ke
 to one zone; use the header switcher to choose the zone before creating one. See
 [Zones](../admin/zones.md) for how zones relate to teams and gateway URLs.
 
+<Figure name="key-lifecycle" caption="A key is created once with its secret shown a single time, then rotates with an optional grace for the old secret. Suspending is reversible; revoking is permanent. Expiry refuses requests while the key's lifecycle stays active; a budget is enforced separately." />
+
 ## My keys
 
 ![My keys: a member's keys and what each team allows them](/screenshots/my-keys.png)
@@ -77,4 +79,13 @@ client](./mcp-client.md).
 ## Limits on these actions
 
 Creating, rotating and updating keys is limited to 30 attempts per minute each. Beyond
-that the API answers 429 with `Retry-After`.
+that the API answers 429 with `Retry-After`. [Keys, limits and
+budgets](../admin/keys-and-limits.md#limits-on-key-writes) has the exact rule and its
+exemptions.
+
+## Next
+
+- Call a model with one of your keys: [Authentication and keys](../using/index.md).
+- Read what your limits and remaining budget mean: [Errors, limits and
+  retries](../using/errors.md#limits).
+- Use the same token from an MCP client: [Control plane MCP](./mcp-client.md).

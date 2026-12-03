@@ -1,11 +1,11 @@
 """MCP definition hashes: RFC 8785 (JCS) canonical JSON, then sha256.
 
-`docs/plugins.md` ("Definition hash") fixes what is hashed: a fixed list of keys per
-definition kind, every other key the upstream sent (`_meta`, `icons`, vendor extensions)
-dropped, and a key the upstream omitted left out rather than filled in. The gateway hashes
-the same bytes in `gateway/crates/lumewarp-gateway/src/mcp_hash.rs`, so a definition the
-gateway withheld and reported must hash identically here: that is why this module
-implements JCS instead of using `json.dumps`.
+`docs/reference/mcp-a2a-protocol.md` ("Definition hash") fixes what is hashed: a fixed list
+of keys per definition kind, every other key the upstream sent (`_meta`, `icons`, vendor
+extensions) dropped, and a key the upstream omitted left out rather than filled in. The
+gateway hashes the same bytes in `gateway/crates/lumewarp-gateway/src/mcp_hash.rs`, so a
+definition the gateway withheld and reported must hash identically here: that is why this
+module implements JCS instead of using `json.dumps`.
 
 JCS in three rules:
 

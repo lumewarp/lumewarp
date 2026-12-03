@@ -68,7 +68,7 @@ curl -sS -H 'Content-Type: application/json' http://127.0.0.1:4000/v1/chat/compl
 The [standalone quick start](docs/guide/quickstart-standalone.md) continues from here, and
 the [control-plane quick start](docs/guide/quickstart-control-plane.md) adds Postgres, the
 Admin UI and a gateway that follows it. `make dev` starts the whole stack with an IdP and
-[demo accounts](docs/guide/quickstart-control-plane.md#the-full-development-stack).
+[demo accounts](docs/guide/quickstart-control-plane.md#development-accounts).
 
 ## Repository
 

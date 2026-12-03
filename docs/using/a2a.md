@@ -27,6 +27,29 @@ A2A-Version: 1.0
 
 A missing or different `A2A-Version` is the JSON-RPC error `-32009`.
 
+## Call it with curl
+
+List the agents your key is granted:
+
+```sh
+curl -sS https://gateway.example.com/a2a -H 'X-Lumewarp-Key: lw-...'
+```
+
+Fetch an agent's card and send it a blocking message:
+
+```sh
+curl -sS https://gateway.example.com/a2a/helper/.well-known/agent-card.json \
+  -H 'X-Lumewarp-Key: lw-...'
+
+curl -sS https://gateway.example.com/a2a/helper \
+  -H 'X-Lumewarp-Key: lw-...' \
+  -H 'A2A-Version: 1.0' \
+  -H 'Content-Type: application/json' \
+  --data-binary '{"jsonrpc":"2.0","id":1,"method":"SendMessage","params":{"message":{"messageId":"msg-1","role":"ROLE_USER","parts":[{"text":"Hello","mediaType":"text/plain"}]}}}'
+```
+
+`SendStreamingMessage` and `SubscribeToTask` use the same URL and return SSE.
+
 ## The card is the gateway's
 
 The card you fetch is rewritten so that a standard A2A client talks to the gateway, not to
@@ -52,3 +75,9 @@ received them: another key, even one of the same person, cannot use them.
 - `ListTasks` works only for agents the administrator set to forward your own
   `Authorization` header (`passthrough`); otherwise it is the JSON-RPC error `-32004`.
 - A2A requests are not rate limited and not billed.
+
+## Next
+
+- Proxy MCP servers the same way: [MCP](./mcp.md).
+- Understand the transport errors: [Errors, limits and retries](./errors.md).
+- Register agents and grant them: [MCP servers and A2A agents](../admin/mcp-a2a.md).

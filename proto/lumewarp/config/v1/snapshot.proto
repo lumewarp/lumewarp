@@ -554,7 +554,7 @@ message McpDefinition {
   McpDefinitionKind kind = 1;
   // Upstream name, without prefix.
   string name = 2;
-  // sha256 of the canonical definition, 32 bytes (docs/plugins.md, "Definition
+  // sha256 of the canonical definition, 32 bytes (docs/reference/mcp-a2a-protocol.md, "Definition
   // hash").
   bytes hash = 3;
   McpDefinitionState state = 4;

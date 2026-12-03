@@ -28,17 +28,22 @@ with `FAILED_PRECONDITION`.
 
 ## Session state machine
 
-```
-gateway                                   control plane
-  |-- Hello{have_version, zone, hostname,
-  |         supported_capabilities, plugins, plugin_abi, shared_limits,
-  |         warnings, visible_env} -->
-  |                                       authenticate token and zone; assign gateway id
-  |<-- Welcome{gateway_id} -----------------------------------------------
-  |<-- full(desired) or delta(have_version -> desired) ---------------
-  |   apply privately, persist, swap
-  |-- Ack{version, warnings} or Nack{version, code, have_version} --->
-  |<-- next update only after Ack/Nack of the previous one -----------
+```mermaid
+sequenceDiagram
+  participant GW as Gateway
+  participant CP as Control plane
+
+  GW->>CP: Hello {have_version, zone, hostname, supported_capabilities, plugins, plugin_abi, shared_limits, warnings, visible_env}
+  Note over CP: Authenticate zone token & x-lumewarp-zone;<br/>assign gateway_id
+  CP-->>GW: Welcome {gateway_id}
+  CP-->>GW: ConfigUpdate: full(desired) or delta(have_version -> desired)
+  Note over GW: Apply privately, validate, persist, ArcSwap
+  alt Accepted (active and durable)
+    GW->>CP: Ack {version, warnings, visible_env}
+  else Rejected or persist failed
+    GW->>CP: Nack {version, code, have_version, reason}
+  end
+  CP-->>GW: Next update (only after Ack/Nack of previous)
 ```
 
 - **At most one un-ACKed update per session.** If several versions are published while one is pending, the next update goes straight from the session's ACKed version to the current desired version (delta if the base is retained, otherwise full).
@@ -52,6 +57,7 @@ gateway                                   control plane
   - The status row and the stored descriptors change in one transaction, under that row's lock, and only for the session owning the row. Every accepted stream has its own assigned id and row, so reconnects do not replace the prior stream's row. A reader sees one Hello, never parts of two.
   - A Hello supplies the capabilities and plugin descriptors for its stream's row. A disconnected row remains for 24 hours and is then deleted with its plugin reports. A connected gateway has what its Hello lists; a disconnected row retains its last report.
 - `Ack.warnings` lists the `ConfigWarning { kind, name, reason }` the gateway accepted with that version (see [Credential warnings](#credential-warnings)); an empty list clears the previous version's warnings. A warning is not a NACK: the version is active.
+- `Ack.visible_env` carries the same environment-variable name list as `Hello.visible_env` for the snapshot this `Ack` just activated, replacing the list from `Hello` (a gateway that booted without a cached snapshot sends an empty `Hello.visible_env` and populates `Ack.visible_env` on its first full snapshot).
 - ACK/NACK must name the session's pending version; anything else is a protocol error and the control plane closes the stream.
 - NACK handling:
   - `BASE_MISMATCH` → send full(desired).
@@ -68,7 +74,7 @@ A snapshot whose upstream `api_key_ref`, sealed key, or MCP/A2A `secret_ref` can
 
 - `ConfigWarning.kind` is a fixed lower-snake-case class (`credential_missing` today). `name` is `<target>:<entity name>` with target `upstream`, `mcp` or `a2a`, using the entity's name, not its id. `reason` is short human text and never contains a secret value. The control plane drops an entry with a malformed `kind` and truncates `name` to 256 and `reason` to 500 characters; it keeps at most 200 warnings per message and never ends the stream over them.
 - `Hello.warnings` is the list for the snapshot the gateway already serves at handshake (from its on-disk cache after a restart), so a degraded entity is visible before the next update; every `Ack` replaces it with the warnings of the version just applied.
-- `Hello.visible_env` lists the names of the environment variables the gateway can see that the active snapshot references (`api_key_ref`, `UpstreamAuth.secret_ref`): names only, never values, at most 100 distinct names. It is display only: the Admin UI uses it to note that no connected gateway of the zone has the variable an upstream names.
+- `Hello.visible_env` and `Ack.visible_env` list the names of the environment variables the gateway can see that the active snapshot references (`api_key_ref`, `UpstreamAuth.secret_ref`): names only, never values, at most 100 distinct names. `Hello.visible_env` reflects the cached snapshot at handshake (empty if none), and every `Ack.visible_env` replaces it for the newly activated version. It is display only: the Admin UI uses it to note that no connected gateway of the zone has the variable an upstream names.
 - The control plane mirrors both on the gateway's session row (`gateway_sessions.config_warnings`, `visible_env`), shown on `GET /api/v1/gateways` and joined onto upstreams, MCP servers and A2A agents as `credential_missing_gateways` (connected gateways of the entity's zone that report `credential_missing` for it) and, for an upstream with an `api_key_ref`, `credential_env_visible` (null unless a connected gateway of the zone advertises the `config_warnings` capability, since an older gateway sends no `visible_env`).
 
 ### Gateway sessions
@@ -149,12 +155,17 @@ replacing it.
 
 ## Gateway: applying an update
 
-```
-receive → apply to a private copy → validate (capabilities, references, hash sizes, enums)
-        → compile indexes, resolve upstream secrets from the environment
-        → persist: write <state-dir>/snapshot.pb.tmp, fsync, rename to snapshot.pb, fsync dir
-        → ArcSwap the new router
-        → ACK
+```mermaid
+flowchart LR
+  recv["Receive update"]:::cp --> copy["Apply to private copy"]:::gw
+  copy --> val["Validate capabilities, refs, enums"]:::gw
+  val -->|invalid / configure err| nack_inv["NACK INVALID_CONFIG"]:::warn
+  val -->|missing capability| nack_unsup["NACK UNSUPPORTED_FEATURE"]:::warn
+  val --> compile["Compile indexes & resolve env secrets"]:::gw
+  compile --> persist["Write snapshot.pb.tmp, fsync, rename, fsync dir"]:::store
+  persist -->|I/O error| nack_per["NACK PERSIST_FAILED"]:::warn
+  persist --> swap["ArcSwap new router"]:::gw
+  swap --> ack["ACK {version, warnings, visible_env}"]:::ok
 ```
 
 - One background apply task; blocking file I/O never runs on the request path.
@@ -297,7 +308,7 @@ also carries the id so the control plane can reject stale data.
   state }`. `hash` is 32 bytes of sha256 over the canonical definition JSON;
   `state` is `APPROVED`, `PENDING` or `REJECTED`, and `UNSPECIFIED` counts as
   pending. `review_mode` is `TOFU` (also the meaning of `UNSPECIFIED`),
-  `MANUAL` or `OFF`. [Gateway plugins](plugins.md#mcp-definition-review) has
+  `MANUAL` or `OFF`. [MCP and A2A protocol](./reference/mcp-a2a-protocol.md#mcp-definition-review) has
   what each mode does with an observed definition.
 - `A2aAgent { id, name, url, card_url, auth, middleware, timeout_ms,
   card_json }`: `url` is the JSON-RPC endpoint; `card_url` empty means the
@@ -333,13 +344,13 @@ Standalone YAML has no previous-hash field.
 ### Routing capabilities
 
 The gateway advertises `retry`, `fallbacks`, `health_check`, `circuit_breaker`,
-`traffic_split`, `session_affinity`, `vllm_load`, `rotation_grace`, `model_chat_check`, `model_types`,
-`passthrough`, `audio_price`, `router_reasoning_default`, `guardrail`, `mcp`, `a2a`,
-`upstream_probe`, `strategy:<name>`, `auth:<name>`, `a2a_middleware:<name>` and
-`llm_middleware:<name>`: the last four name plugins the gateway has (built-ins
-included), `mcp`/`a2a` gate MCP servers and A2A agents, `guardrail` gates the
-guardrail fields, and `upstream_probe` says it can run a saved Test now.
-Compilers add a capability only when it is used:
+`traffic_split`, `session_affinity`, `vllm_load`, `rotation_grace`, `encrypted_api_key`,
+`model_limits`, `default_body`, `reasoning_effort`, `router_reasoning_default`,
+`model_chat_check`, `model_types`, `audio_price`, `passthrough`, `guardrail`, `mcp`, `a2a`,
+`upstream_probe`, `budget_guard`, `config_warnings`, plus `strategy:<name>`, `auth:<name>`,
+`a2a_middleware:<name>` and `llm_middleware:<name>` for every plugin it has (built-ins
+included). Compilers add a capability to `Snapshot.required_capabilities` only when the
+corresponding field is used (advertised-only capabilities are never added):
 
 | Capability | Fields |
 | --- | --- |
@@ -348,22 +359,28 @@ Compilers add a capability only when it is used:
 | `health_check` | Present `Upstream.health_check` |
 | `circuit_breaker` | Present `Upstream.circuit_breaker`, including an empty message |
 | `traffic_split` | Nonempty split, non-NONE sticky, or nonempty sticky header |
-| `session_affinity` | `Router.session_affinity` is true |
+| `session_affinity` | `Router.session_affinity = true` |
 | `vllm_load` | Nonempty `Upstream.metrics_url` |
 | `rotation_grace` | Nonempty `ApiKey.previous_key_hash` |
+| `encrypted_api_key` | Nonempty `Upstream.api_key_ciphertext` |
+| `model_limits` | Nonzero `Model.max_output_tokens` |
+| `default_body` | Nonempty `Model.default_body_json` |
+| `reasoning_effort` | Present `Model.reasoning_effort` |
+| `router_reasoning_default` | Nonempty `Router.reasoning_default_level` |
 | `model_chat_check` | Present `Model.chat_check` |
 | `model_types` | Any `Model.type` other than `MODEL_TYPE_LLM` |
-| `passthrough` | Any `Model.type = MODEL_TYPE_PASSTHROUGH` (also requires `model_types`) |
 | `audio_price` | Nonzero `Price.nano_usd_per_audio_second` |
-| `router_reasoning_default` | Nonempty `Router.reasoning_default_level` |
+| `passthrough` | Any `Model.type = MODEL_TYPE_PASSTHROUGH` (also requires `model_types`) |
 | `mcp` | Nonempty `Snapshot.mcp_servers` |
 | `a2a` | Nonempty `Snapshot.a2a_agents` |
 | `strategy:<name>` | Any router with `Router.strategy = <name>`, including `strategy:weighted` |
 | `auth:<name>` | Any MCP server, A2A agent or LLM upstream whose `auth.plugin = <name>` |
-| `upstream_probe` | No snapshot field; gateways advertise it when they can answer a `ProbeRequest` |
 | `a2a_middleware:<name>` | Any A2A agent whose `middleware.plugin = <name>` |
 | `guardrail` | Nonempty `Snapshot.guardrails` or any `guardrail_ids` |
 | `llm_middleware:<name>` | Any `GuardrailPolicy.plugin.name = <name>` |
+| `upstream_probe` | Advertised only (no snapshot field): gateway can answer a `ProbeRequest` |
+| `budget_guard` | Advertised only (never required): gateway enforces `EffectivePolicy.budget_scopes` and `Snapshot.budget_as_of_unix_ms` locally |
+| `config_warnings` | Advertised only (never required): gateway reports `Hello.warnings`, `Ack.warnings`, `Hello.visible_env` and `Ack.visible_env` |
 
 Using a field without its capability is `INVALID_CONFIG`; requiring an
 unsupported capability is `UNSUPPORTED_FEATURE`, and so is a `Router.strategy`

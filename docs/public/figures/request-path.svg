@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="688" height="328" viewBox="0 0 688 328">
+  <!-- Row 1: Steps 1 -> 4 -->
+  <rect x="16" y="16" width="144" height="52" rx="8" class="fig-gw" />
+  <text x="88" y="38" text-anchor="middle" class="fig-label">1. Authenticate</text>
+  <text x="88" y="56" text-anchor="middle" class="fig-muted">Bearer / x-api-key</text>
+
+  <rect x="184" y="16" width="144" height="52" rx="8" class="fig-gw" />
+  <text x="256" y="38" text-anchor="middle" class="fig-label">2. Parse body</text>
+  <text x="256" y="56" text-anchor="middle" class="fig-muted">JSON · max_tokens</text>
+
+  <rect x="352" y="16" width="144" height="52" rx="8" class="fig-gw" />
+  <text x="424" y="38" text-anchor="middle" class="fig-label">3. Grants &amp; type</text>
+  <text x="424" y="56" text-anchor="middle" class="fig-muted">name · model_type</text>
+
+  <rect x="520" y="16" width="144" height="52" rx="8" class="fig-gw" />
+  <text x="592" y="38" text-anchor="middle" class="fig-label">4. Budget guard</text>
+  <text x="592" y="56" text-anchor="middle" class="fig-muted">snapshot + local</text>
+
+  <!-- Row 1 forward arrows -->
+  <path d="M 160 42 L 180 42" class="fig-line" marker-end="url(#fig-arrow)" />
+  <path d="M 328 42 L 348 42" class="fig-line" marker-end="url(#fig-arrow)" />
+  <path d="M 496 42 L 516 42" class="fig-line" marker-end="url(#fig-arrow)" />
+
+  <!-- Row 1 error branches -->
+  <path d="M 88 68 L 88 88" class="fig-line fig-warn" marker-end="url(#fig-arrow-warn)" />
+  <text x="88" y="106" text-anchor="middle" class="fig-muted fig-warn">401 invalid_api_key</text>
+
+  <path d="M 256 68 L 256 88" class="fig-line fig-warn" marker-end="url(#fig-arrow-warn)" />
+  <text x="256" y="106" text-anchor="middle" class="fig-muted fig-warn">400 invalid_request</text>
+
+  <path d="M 424 68 L 424 88" class="fig-line fig-warn" marker-end="url(#fig-arrow-warn)" />
+  <text x="424" y="106" text-anchor="middle" class="fig-muted fig-warn">403 not_allowed</text>
+  <text x="424" y="120" text-anchor="middle" class="fig-muted fig-warn">404 / 400 mismatch</text>
+
+  <path d="M 592 68 L 592 88" class="fig-line fig-warn" marker-end="url(#fig-arrow-warn)" />
+  <text x="592" y="106" text-anchor="middle" class="fig-muted fig-warn">429 insufficient_quota</text>
+
+  <!-- Connector from Step 4 to Step 5 -->
+  <path d="M 664 42 L 676 42 L 676 136 L 88 136 L 88 152" class="fig-line" marker-end="url(#fig-arrow)" />
+
+  <!-- Row 2: Steps 5 -> 8 -->
+  <rect x="16" y="156" width="144" height="52" rx="8" class="fig-gw" />
+  <text x="88" y="178" text-anchor="middle" class="fig-label">5. Rate limiter</text>
+  <text x="88" y="196" text-anchor="middle" class="fig-muted">rpm / tpm scopes</text>
+
+  <rect x="184" y="156" width="144" height="52" rx="8" class="fig-plugin" />
+  <text x="256" y="178" text-anchor="middle" class="fig-label">6. Guardrails</text>
+  <text x="256" y="196" text-anchor="middle" class="fig-muted">up to 4 WASM hooks</text>
+
+  <rect x="352" y="156" width="144" height="52" rx="8" class="fig-gw" />
+  <text x="424" y="178" text-anchor="middle" class="fig-label">7. Router</text>
+  <text x="424" y="196" text-anchor="middle" class="fig-muted">strategy, retry, breaker</text>
+
+  <rect x="520" y="156" width="144" height="52" rx="8" class="fig-ext" />
+  <text x="592" y="178" text-anchor="middle" class="fig-label">8. Upstream</text>
+  <text x="592" y="196" text-anchor="middle" class="fig-muted">vLLM / OpenAI</text>
+
+  <!-- Row 2 forward arrows -->
+  <path d="M 160 182 L 180 182" class="fig-line" marker-end="url(#fig-arrow)" />
+  <path d="M 328 182 L 348 182" class="fig-line" marker-end="url(#fig-arrow)" />
+  <path d="M 496 182 L 516 182" class="fig-line" marker-end="url(#fig-arrow)" />
+
+  <!-- Row 2 error branches & notes -->
+  <path d="M 88 208 L 88 228" class="fig-line fig-warn" marker-end="url(#fig-arrow-warn)" />
+  <text x="88" y="244" text-anchor="middle" class="fig-muted fig-warn">429 rate_limit_exceeded</text>
+
+  <path d="M 256 208 L 256 228" class="fig-line fig-warn" marker-end="url(#fig-arrow-warn)" />
+  <text x="256" y="244" text-anchor="middle" class="fig-muted fig-warn">400 policy_violation</text>
+  <text x="256" y="258" text-anchor="middle" class="fig-muted fig-warn">503 unavailable</text>
+
+  <text x="424" y="232" text-anchor="middle" class="fig-muted">retries stop after</text>
+  <text x="424" y="246" text-anchor="middle" class="fig-muted">first response byte</text>
+
+  <path d="M 592 208 L 592 228" class="fig-line fig-warn" marker-end="url(#fig-arrow-warn)" />
+  <text x="592" y="244" text-anchor="middle" class="fig-muted fig-warn">502 upstream_error</text>
+  <text x="592" y="258" text-anchor="middle" class="fig-muted fig-warn">504 upstream_timeout</text>
+
+  <!-- Footer emphasis note -->
+  <rect x="16" y="272" width="656" height="44" rx="8" class="fig-zone" />
+  <text x="344" y="290" text-anchor="middle" class="fig-muted">Guardrails run after rpm — a denied request counts rpm, not budget.</text>
+  <text x="344" y="306" text-anchor="middle" class="fig-muted">MCP and A2A use separate paths; MCP tools/call counts rpm only.</text>
+</svg>

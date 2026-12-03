@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="688" height="392" viewBox="0 0 688 392">
+  <!-- Control plane column -->
+  <rect x="16" y="16" width="224" height="360" rx="12" class="fig-zone" />
+  <text x="32" y="38" class="fig-muted">Control plane</text>
+
+  <rect x="32" y="52" width="192" height="44" rx="8" class="fig-store" />
+  <text x="128" y="71" text-anchor="middle" class="fig-label">Source tables</text>
+  <text x="128" y="88" text-anchor="middle" class="fig-muted">catalog, keys, limits</text>
+
+  <path d="M 128 96 L 128 120" class="fig-line" marker-end="url(#fig-arrow)" />
+  <text x="118" y="112" text-anchor="end" class="fig-muted">queues recompile</text>
+
+  <rect x="32" y="124" width="192" height="44" rx="8" class="fig-cp" />
+  <text x="128" y="143" text-anchor="middle" class="fig-label">Per-zone outbox</text>
+  <text x="128" y="160" text-anchor="middle" class="fig-muted">own lock &amp; revision</text>
+
+  <path d="M 128 168 L 128 192" class="fig-line" marker-end="url(#fig-arrow)" />
+  <text x="118" y="184" text-anchor="end" class="fig-muted">compile per zone</text>
+
+  <rect x="32" y="196" width="192" height="44" rx="8" class="fig-cp" />
+  <text x="128" y="215" text-anchor="middle" class="fig-label">Compiler loop</text>
+  <text x="128" y="232" text-anchor="middle" class="fig-muted">iterates live zones</text>
+
+  <!-- Stream summary note -->
+  <rect x="32" y="264" width="192" height="96" rx="8" class="fig-client" />
+  <text x="44" y="286" class="fig-label">gRPC config stream</text>
+  <text x="44" y="306" class="fig-muted">Full snapshot, then deltas.</text>
+  <text x="44" y="324" class="fig-muted">Gateway validates, persists,</text>
+  <text x="44" y="342" class="fig-muted">swaps atomically, then ACKs.</text>
+
+  <!-- Zone prod lane -->
+  <rect x="268" y="16" width="404" height="256" rx="12" class="fig-zone" />
+  <text x="284" y="36" class="fig-muted">Zone: prod — snapshot vN</text>
+
+  <!-- Compiler -> prod gateways -->
+  <path d="M 224 212 L 252 212 L 252 72 L 280 72" class="fig-line" marker-end="url(#fig-arrow)" />
+  <path d="M 252 140 L 280 140" class="fig-line" marker-end="url(#fig-arrow)" />
+
+  <rect x="284" y="52" width="116" height="40" rx="8" class="fig-gw" />
+  <text x="342" y="76" text-anchor="middle" class="fig-label">Gateway 1</text>
+
+  <rect x="284" y="120" width="116" height="40" rx="8" class="fig-gw" />
+  <text x="342" y="144" text-anchor="middle" class="fig-label">Gateway 2</text>
+
+  <!-- Gateway -> Outcomes -->
+  <path d="M 400 66 L 444 66" class="fig-line fig-ok" marker-end="url(#fig-arrow)" />
+  <path d="M 400 80 L 420 80 L 420 112 L 444 112" class="fig-line" stroke-dasharray="4 3" marker-end="url(#fig-arrow)" />
+  <path d="M 400 136 L 420 136 L 420 166 L 444 166" class="fig-line" marker-end="url(#fig-arrow)" />
+  <path d="M 400 148 L 412 148 L 412 224 L 444 224" class="fig-line fig-warn" marker-end="url(#fig-arrow-warn)" />
+
+  <!-- Outcomes in prod -->
+  <rect x="448" y="48" width="208" height="36" rx="8" class="fig-ok" />
+  <text x="552" y="70" text-anchor="middle" class="fig-label">ACK — serving vN</text>
+
+  <rect x="448" y="92" width="208" height="40" rx="8" class="fig-client" stroke-dasharray="4 3" />
+  <text x="552" y="109" text-anchor="middle" class="fig-muted">NACK BASE_MISMATCH</text>
+  <text x="552" y="125" text-anchor="middle" class="fig-muted">resend full snapshot</text>
+
+  <rect x="448" y="140" width="208" height="48" rx="8" class="fig-plugin" />
+  <text x="552" y="160" text-anchor="middle" class="fig-label">UNSUPPORTED_FEATURE</text>
+  <text x="552" y="178" text-anchor="middle" class="fig-muted">skip vN on that gateway only</text>
+
+  <rect x="448" y="196" width="208" height="60" rx="8" class="fig-warn" />
+  <text x="552" y="216" text-anchor="middle" class="fig-label fig-warn">NACK INVALID_CONFIG</text>
+  <text x="552" y="233" text-anchor="middle" class="fig-muted">quarantine vN (whole zone)</text>
+  <text x="552" y="249" text-anchor="middle" class="fig-muted">superseded by newer vN+1</text>
+
+  <!-- Zone dev lane -->
+  <rect x="268" y="288" width="404" height="88" rx="12" class="fig-zone" />
+  <text x="284" y="308" class="fig-muted">Zone: dev — independent outbox, compile lock &amp; version</text>
+
+  <!-- Compiler -> dev gateway -->
+  <path d="M 224 224 L 252 224 L 252 340 L 280 340" class="fig-line" marker-end="url(#fig-arrow)" />
+
+  <rect x="284" y="320" width="116" height="40" rx="8" class="fig-gw" />
+  <text x="342" y="344" text-anchor="middle" class="fig-label">Gateway 3</text>
+
+  <path d="M 400 340 L 444 340" class="fig-line fig-ok" marker-end="url(#fig-arrow)" />
+
+  <rect x="448" y="320" width="208" height="40" rx="8" class="fig-ok" />
+  <text x="552" y="344" text-anchor="middle" class="fig-label">ACK — unaffected by prod</text>
+</svg>

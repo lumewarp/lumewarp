@@ -61,7 +61,7 @@ for (const item of Object.values(doc.paths)) {
     for (const [status, response] of Object.entries(operation.responses ?? {})) {
       if (!/^[45]/.test(status)) continue;
       for (const line of response.description.split("\n\n")) {
-        const match = /^`([a-z_]+)`: (.*)$/s.exec(line);
+        const match = /^`([a-z0-9_]+)`: (.*)$/s.exec(line);
         if (match) rows.set(`${match[1]} ${status}`, [status, match[1], match[2]]);
       }
     }

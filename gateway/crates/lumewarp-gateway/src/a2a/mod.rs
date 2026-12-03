@@ -1,5 +1,5 @@
 //! The A2A endpoints: `/a2a`, `/a2a/{agent}` and
-//! `/a2a/{agent}/.well-known/agent-card.json` (`docs/plugins.md`, A2A v1.0
+//! `/a2a/{agent}/.well-known/agent-card.json` (`docs/reference/mcp-a2a-protocol.md`, A2A v1.0
 //! JSON-RPC with SSE).
 //!
 //! `server.rs` owns everything before this module: the route match, the

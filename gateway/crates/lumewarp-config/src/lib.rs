@@ -550,7 +550,7 @@ pub enum McpDefinitionState {
 
 /// One reviewed tool or prompt of an MCP server. The gateway never serves the
 /// definition itself, only the tools/prompts whose hash matches it
-/// (`docs/plugins.md`, "Review modes").
+/// (`docs/reference/mcp-a2a-protocol.md`, "Review modes").
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct McpDefinition {

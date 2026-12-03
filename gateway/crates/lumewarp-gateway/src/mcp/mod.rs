@@ -1,4 +1,4 @@
-//! The MCP endpoints: `/mcp` and `/mcp/servers/{name}` (`docs/plugins.md`,
+//! The MCP endpoints: `/mcp` and `/mcp/servers/{name}` (`docs/reference/mcp-a2a-protocol.md`,
 //! MCP revision 2025-11-25, Streamable HTTP).
 //!
 //! `server.rs` owns everything before this module: the route match, the

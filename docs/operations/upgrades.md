@@ -1,5 +1,51 @@
 # Upgrades and limits
 
+## Upgrade runbook
+
+1. **Read the release notes and back up the database.** Take a restorable backup before
+   anything else; there is no schema downgrade. With PostgreSQL:
+
+   ```sh
+   # LUMEWARP_DATABASE_URL is a SQLAlchemy URL; use the same host, user and database
+   # with the libpq scheme here.
+   PGURL=postgresql://lumewarp:secret@postgres.example:5432/lumewarp
+   pg_dump --format=custom --no-owner --file=lumewarp-before-<version>.dump "$PGURL"
+   # verify on a scratch database:
+   createdb lumewarp-restore-check
+   pg_restore --no-owner --dbname=lumewarp-restore-check lumewarp-before-<version>.dump
+   ```
+
+2. **Prepare the artifacts.** From a checkout, run `git submodule update --init` so
+   `gateway/plugins` matches the release, and build the plugins image if you do not use the
+   published `ghcr.io/lumewarp/lumewarp-plugins:<version>`. The chart's init container copies
+   that image into each gateway pod on rollout; a plugin on a volume needs its files updated
+   and the gateway pods restarted.
+
+3. **Upgrade the database and the control plane.**
+   - Helm: `helm upgrade lumewarp "$CHART" --version "$VERSION" -n lumewarp --reuse-values`.
+     The `pre-upgrade` migration Job runs before the new control-plane pod.
+   - Docker Compose: set `LUMEWARP_VERSION` in `.env` and run `docker compose up -d`; the
+     `migrate` service completes before the control plane starts.
+   - Plain manifests: delete the old migration Jobs (`kubectl -n lumewarp delete job
+     lumewarp-migrate-1 lumewarp-openfga-migrate --ignore-not-found`) and apply the new
+     release file or directory.
+   - From source: `lumewarp-control-plane migrate`, then restart `serve`.
+
+4. **Roll out the gateways.** A rolling update replaces the pods; each new pod boots from
+   its state volume and reconnects. Finish the rollout before publishing config that uses a
+   new capability, because an old pod NACKs `UNSUPPORTED_FEATURE` on versions it cannot
+   apply.
+
+5. **Verify.** Check `/readyz` on both components, that `lumewarp_config_version` matches
+   `lumewarp_cp_config_version`, that the Gateways page shows no new NACK, and that a test
+   request produces a usage row. For a large migration, watch the migration Job and the
+   control-plane log before sending traffic.
+
+6. **Roll back by restoring the backup.** `helm rollback` restores Kubernetes objects, not
+   the schema. To go back to the previous release, restore the database backup, deploy the
+   previous images/chart, and let the gateways resync: a cached snapshot that is ahead of the
+   restored database is not used as a delta base and is replaced by the current full version.
+
 ## Database schema
 
 v0.3.0 rebuilt the database baseline for zones. A v0.2.x database is not upgraded to it:
@@ -51,7 +97,9 @@ backup to roll back.
   new version replaces it. A standalone gateway YAML with `session_affinity_header` still
   loads: the key is ignored with a startup warning.
 
-After upgrading: set `LUMEWARP_USAGE_RETENTION_DAYS` if usage history should be bounded
+## After upgrading
+
+Set `LUMEWARP_USAGE_RETENTION_DAYS` if usage history should be bounded
 (default keeps everything, as before); give the gateways a persistent state directory so the
 [usage spool](./gateway.md#usage-spool) survives pod replacement; and roll the gateways out before relying on
 the budget guard, the credential degradation and the stream idle timeout, which are
@@ -59,7 +107,7 @@ gateway behaviours (older gateways ignore the new snapshot fields and keep worki
 columns on the Usage page are approximate from this release on
 ([how usage is stored](../admin/usage-and-audit.md#how-usage-is-stored)).
 
-## Important limits
+## Operational limits
 
 - **Control plane replicas must stay at 1.** One process runs the compiler loop and rollover
   scheduler for the whole installation; it iterates the live zones.

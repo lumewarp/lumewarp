@@ -22,19 +22,8 @@ gateway:
     samplingRatio: 1
 ```
 
-What the lookup depends on:
-
-- With `gateway.otel.endpoint` empty there is no trace record at all; the request log still has the metadata row.
-- With `samplingRatio` below 1, or a full exporter queue, some requests cannot be found.
-  Use 1 if you need every request in OTel. A slow collector loses spans without any log line
-  or metric; the queue is tuned with `OTEL_BSP_MAX_QUEUE_SIZE`,
-  `OTEL_BSP_SCHEDULE_DELAY` and `OTEL_BSP_MAX_EXPORT_BATCH_SIZE` in `gateway.extraEnv`
-  (measurements in the [Gateway](./gateway.md)).
-- Retention is whatever the OTel backend keeps.
-- The gateway ignores the sampled flag of a client's `traceparent`, so a client cannot erase
-  its own record; it still joins the client's trace.
-
-The request log and usage events do not depend on any of this, but they have no per-attempt detail.
+The trace view needs a non-empty `gateway.otel.endpoint`; sampling, retention and exporter
+queue sizing are below, after the span attributes.
 
 ## Tracing and OTLP
 
@@ -86,7 +75,8 @@ known name, which the response does not reveal. Authentication rejections have n
 
 This only works under these conditions:
 
-- Without `OTEL_EXPORTER_OTLP_ENDPOINT` there is no trace record at all.
+- With `gateway.otel.endpoint` (or `OTEL_EXPORTER_OTLP_ENDPOINT`) empty there is no trace
+  record at all; the request log still has the metadata row.
 - Sampling below 100%, or a full export queue, loses records, and the gateway
   neither logs nor counts that loss. A request produces at least 2 spans, so at
   1000 RPS the default queue of 2048 spans holds about one second. Measured at
@@ -95,15 +85,17 @@ This only works under these conditions:
   (71% lost), while `OTEL_BSP_MAX_QUEUE_SIZE=65536`, `OTEL_BSP_SCHEDULE_DELAY=200`
   and `OTEL_BSP_MAX_EXPORT_BATCH_SIZE=2048` delivered all 60000. To keep a detailed
   record for every request, keep the 100% default and size the queue for your rate and
-  for how long the collector may stall.
+  for how long the collector may stall. Tune the queue with `OTEL_BSP_MAX_QUEUE_SIZE`,
+  `OTEL_BSP_SCHEDULE_DELAY` and `OTEL_BSP_MAX_EXPORT_BATCH_SIZE` in `gateway.extraEnv`.
 - How long records are kept is decided by the OTel backend.
 
-Usage events do not depend on any of this; they just have no per-attempt detail.
+Usage events do not depend on any of this; they just have no per-attempt detail. A full
+queue loses spans without a log line or metric, and the gateway ignores a client's
+`traceparent` sampled flag, so a client cannot erase its own record.
 
 Sampling is decided by the gateway, not by the client. The SDK's default sampler
 is `ParentBased(AlwaysOn)`, which obeys `traceparent` sampled=0 and would let a
-client erase its own record (`default_sdk_sampler_lets_a_client_suppress_its_record`
-pins this). The gateway therefore installs a parent-ignoring sampler: a span is
+client erase its own record. The gateway therefore installs a parent-ignoring sampler: a span is
 exported in the client's trace, as a child of its parent, whatever that flag says,
 and the flag sent upstream is the gateway's decision.
 `OTEL_TRACES_SAMPLER` keeps its standard names (`always_on`, `always_off`,
@@ -121,12 +113,12 @@ when the enable switch is unset.
 
 ## Shared-limits sync
 
-A gateway started with `--shared-limits-redis-url` adds five series, with no scope or
+A gateway started with `--shared-limits-redis-url` adds six series, with no scope or
 key labels: `lumewarp_shared_limits_fallback` (`1` while it counts per gateway),
 `lumewarp_shared_limits_sync_duration_seconds{result="success"|"error"}`,
 `lumewarp_shared_limits_sync_errors_total{reason="connect"|"timeout"|"script"}`,
-`lumewarp_shared_limits_last_sync_age_seconds` and `lumewarp_shared_limits_scopes`. They
-do not exist without a URL. A failed sync and a sync slower than the interval also open
+`lumewarp_shared_limits_last_sync_age_seconds`, `lumewarp_shared_limits_scopes` and
+`lumewarp_shared_limits_budget_scopes`. They do not exist without a URL. A failed sync and a sync slower than the interval also open
 a `shared_limits_sync` span with the result, reason, namespace, scope count and elapsed
 milliseconds, so a trace shows whether Redis or the gateway is slow.
 `LumewarpSharedLimitsFallback` warns after two minutes in fallback: check Redis
@@ -190,19 +182,62 @@ pointed at the control plane they become the users' status banner and the admin 
 history; see [Alerts and incidents](./alerts-and-incidents.md). Upgrade the gateways before
 the rules, because a gateway without `lumewarp_gateway_info` has no zone and so no alert.
 
-Operational defaults and response steps are documented beside each alert in
-`rules.yaml`. The defaults include 5% 5xx at >=1 request/s, overhead p99 >10 ms
-for 10 minutes, TTFT p99 >5 s for 10 minutes, and queue >80,000 of the fixed
-100,000-event capacity. The MCP and A2A alerts cover plugin trap/timeout share,
-upstream 502/504 share per server and agent, MCP definitions stored as pending
-(the review backlog) and discarded catalog reports. The shared-limits fallback alert
-covers gateways whose Redis sync has been down for two minutes. The usage pipeline has
-two more: `LumewarpUsageSpoolGrowing` (more than 128 MiB of undelivered events for ten
-minutes) and `LumewarpUsageSpoolDropped` (any event dropped from the spool). A missing
-credential is `LumewarpCredentialMissing` (two minutes), and failing partition maintenance on
-the control plane is `LumewarpCPUsagePartitionMaintenanceFailing`. Tune TTFT, vLLM queue
-depth and backlog limits against production baselines. Overhead's alert threshold is
-not the benchmark target.
+Every alert below ships in `rules.yaml`, with its description and response step beside it.
+`for` is the hold time; `0m` fires at the first evaluation that matches. Severity is for
+routing only; the banner column is the `lumewarp_status` shown to users when set. Tune
+TTFT, vLLM queue depth and backlog thresholds against production baselines; overhead's
+threshold is an operational page budget, not the benchmark target.
+
+Traffic and upstream health:
+
+| Alert | Fires when | For | Severity | Banner |
+| --- | --- | --- | --- | --- |
+| `LumewarpGatewayHigh5xxRatio` | A called name has >5% 5xx at >=1 request/s | 5m | critical | `degraded` |
+| `LumewarpGatewayOverheadHigh` | An endpoint's p99 gateway overhead is >10 ms | 10m | warning | admins |
+| `LumewarpTTFTHigh` | A called name's p99 TTFT is >5 s | 10m | warning | `congested` |
+| `LumewarpUpstreamCircuitOpen` | An upstream circuit has been open for 2m | 2m | warning | `down` |
+| `LumewarpUpstreamUnhealthy` | An upstream health check has failed for 2m | 2m | critical | `down` |
+| `LumewarpModelUnhealthy` | A model's chat check has failed for 2m | 2m | warning | `down` |
+| `LumewarpRetryBudgetExhausted` | A router exhausts its retry budget | 2m | warning | admins |
+| `LumewarpVLLMQueueHigh` | A vLLM upstream has >100 queued requests | 10m | warning | `congested` |
+| `LumewarpVLLMKVCacheSaturated` | A vLLM upstream's KV cache is >90% | 10m | warning | `congested` |
+| `LumewarpGatewayDown` | A gateway scrape target is down | 2m | critical | admins |
+
+Config, credentials and usage delivery:
+
+| Alert | Fires when | For | Severity | Banner |
+| --- | --- | --- | --- | --- |
+| `LumewarpConfigStreamDisconnected` | A gateway has no config stream (standalone YAML excluded) | 5m | warning | admins |
+| `LumewarpConfigVersionMismatch` | A gateway has not converged to the control-plane version (YAML excluded) | 5m | warning | admins |
+| `LumewarpConfigApplyFailures` | A gateway rejects config with any NACK code | 2m | warning | admins |
+| `LumewarpCredentialMissing` | An upstream, MCP server or A2A agent lacks its credential on a gateway | 2m | warning | `down` |
+| `LumewarpSharedLimitsFallback` | A gateway has counted limits per process for 2m | 2m | warning | admins |
+| `LumewarpUsageEventsDropped` | A gateway drops usage events | 0m | critical | admins |
+| `LumewarpUsageEventsFailed` | A gateway's usage reports keep failing | 5m | warning | admins |
+| `LumewarpUsageQueueNearCapacity` | The in-memory usage queue is >80,000 of 100,000 | 5m | warning | admins |
+| `LumewarpUsageSpoolGrowing` | The spool holds >128 MiB of undelivered events | 10m | warning | admins |
+| `LumewarpUsageSpoolDropped` | Any spool event is dropped (`full`, `corrupt` or `rejected`) | 0m | critical | admins |
+
+Control plane:
+
+| Alert | Fires when | For | Severity | Banner |
+| --- | --- | --- | --- | --- |
+| `LumewarpBreakGlassLogin` | A successful emergency login happened | 0m | critical | admins |
+| `LumewarpCPCompileFailures` | Config compilation fails | 2m | warning | admins |
+| `LumewarpCPOutboxBacklog` | The outbox has >100 pending entries | 10m | warning | admins |
+| `LumewarpCPUsagePartitionMaintenanceFailing` | Partition maintenance fails | 0m | warning | admins |
+| `LumewarpCPAuthzErrorRatioHigh` | An authorization backend has >5% errors at >=0.1 checks/s | 5m | critical | admins |
+| `LumewarpKeyReconcilerStale` | The key reconciler has had no success for >15m | 5m | warning | admins |
+
+MCP, A2A and plugins:
+
+| Alert | Fires when | For | Severity | Banner |
+| --- | --- | --- | --- | --- |
+| `LumewarpPluginFailureRatioHigh` | A plugin returns trap or timeout for >5% of calls at >=0.1 calls/s | 5m | warning | admins |
+| `LumewarpMCPUpstreamErrors` | An MCP server answers 502/504 for >10% at >=0.05 requests/s | 5m | warning | admins |
+| `LumewarpA2AUpstreamErrors` | An A2A agent answers 502/504 for >10% at >=0.05 requests/s | 5m | warning | admins |
+| `LumewarpMCPDefinitionPendingReview` | New MCP definitions are waiting for review | 0m | warning | admins |
+| `LumewarpMCPCatalogReportsDiscarded` | MCP catalog reports are discarded | 5m | warning | admins |
 
 Preserve the `namespace`, `job` and `instance` scrape labels. Version comparison
 assumes one control-plane installation per namespace (no cross-installation joins).

@@ -1,7 +1,7 @@
 //! MCP definition hashes: RFC 8785 (JCS) canonical JSON of a projection of a
 //! tool or prompt definition, then SHA-256.
 //!
-//! `docs/plugins.md` ("Definition hash") fixes what is hashed: a fixed list of
+//! `docs/reference/mcp-a2a-protocol.md` ("Definition hash") fixes what is hashed: a fixed list of
 //! keys per definition kind, with every other key the upstream sent (`_meta`,
 //! `icons`, vendor extensions) dropped, and a key the upstream omitted left out
 //! rather than filled in. The gateway never serves a definition from the

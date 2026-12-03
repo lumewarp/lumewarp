@@ -35,21 +35,31 @@ lumewarp \
   --local-config /etc/lumewarp/local.yaml
 ```
 
-The control plane reads one token per zone at startup from
-`LUMEWARP_GATEWAY_ZONE_<ID>_TOKEN`; `<ID>` is the uppercase zone id with `-` replaced by
-`_`. The token must be at least 32 characters, and the control plane keeps only its SHA-256
-hash in memory. The gateway reads the same secret from the variable named by
-`--gateway-token-env`, sends it as `authorization: Bearer <token>` and sends
-`x-lumewarp-zone` on both the config stream and usage reports. `Hello` always carries the
-configured zone and the process hostname. The control plane assigns the gateway id in the
-first `Welcome` on each stream (`<hostname>-<8 hex>`); reconnects get a new id and row.
-Usage reports use the current assigned id, or no gateway attribution before the first
-`Welcome`. Several gateways may share a zone token.
+The gateway reads the same secret from the variable named by `--gateway-token-env`, sends it
+as `authorization: Bearer <token>` and sends `x-lumewarp-zone` on both the config stream and
+usage reports. `Hello` always carries the configured zone and the process hostname. The
+control plane assigns the gateway id in the first `Welcome` on each stream
+(`<hostname>-<8 hex>`); reconnects get a new id and row. Usage reports use the current
+assigned id, or no gateway attribution before the first `Welcome`.
 
-To rotate a token, update the control-plane environment and the gateway secret, then restart
-the control plane and gateways. There is no grace period. Gateways keep serving their last
-good snapshots while reconnecting. The old row stays visible for 24 hours. See
-[Zones](../admin/zones.md#declare-and-configure-a-zone) for the zone-token setup.
+### Zone tokens
+
+A zone is declared by its control-plane environment token, never created through the API or
+UI. The control plane reads `LUMEWARP_GATEWAY_ZONE_<ID>_TOKEN` at startup, where `<ID>` is
+the uppercase zone ID with `-` replaced by `_`, and requires at least 32 characters. It
+keeps only the token's SHA-256 hash in memory. Any number of gateway processes may share one
+zone token; each gateway sends it with `x-lumewarp-zone`, and its `--zone` must match the
+token's zone and its cached snapshot. An archived zone keeps its token configured but
+refuses handshakes with `FAILED_PRECONDITION`.
+
+To rotate, set the same new value in the control-plane variable and in the gateway's
+environment, then restart both so they load it. There is no grace period: gateways keep
+serving their last good snapshots while they reconnect, and the old gateway row stays
+visible for 24 hours. The Helm chart creates `<release>-gateway-tokens` with a random
+48-character token per zone (`global.gatewayTokens.secretName` uses an existing Secret,
+`global.gatewayTokens.zones` adds zones); Docker Compose and the plain manifests pass the
+same value to both components. See [Zones](../admin/zones.md#declare-and-configure-a-zone)
+for the zone UI.
 
 Every process needs its own `--state-dir` (the directory holds that process's last good
 snapshot); the control plane keys each stream by its assigned id
@@ -74,10 +84,6 @@ upstreams, routers, teams and keys (including `server.api_keys`) are ignored in 
 | `--shared-limits-namespace NAME` | `LUMEWARP_SHARED_LIMITS_NAMESPACE` | `--zone` in control-plane mode | Redis key namespace. Required with a URL in standalone mode; gateways share counters only when both the Redis endpoint and the namespace match. |
 | `--usage-spool-dir DIR` | `LUMEWARP_USAGE_SPOOL_DIR` | `<state-dir>/usage-spool` | Directory of the [usage spool](#usage-spool), created `0700`. Control-plane mode only; standalone mode has no usage reporting and ignores it with a warning. |
 | `--usage-spool-max-bytes N` | `LUMEWARP_USAGE_SPOOL_MAX_BYTES` | `1073741824` (1 GiB) | Size at which the spool drops the newest events; `0` is unlimited. |
-| none | `LUMEWARP_STREAM_IDLE_TIMEOUT_MS` | `300000` | Longest gap between two frames of an upstream response body before it is aborted; `0` disables. Overrides `server.stream_idle_timeout_ms` ([Stream idle timeout](#stream-idle-timeout)). |
-| none | `LUMEWARP_SESSION_AFFINITY_MAX_ENTRIES` | `100000` | Upper bound on remembered session-affinity moves per process; the oldest entries are evicted first. A malformed value keeps the default. |
-| none | `LUMEWARP_SESSION_AFFINITY_TTL_SECONDS` | `3600` | Idle time after which a remembered session-affinity move is forgotten. A malformed value keeps the default. |
-| none | `LUMEWARP_ENCRYPTION_KEY` | unset | Opens upstream API keys the control plane stores sealed (`api_key_ciphertext`). Must equal the control plane's value; a sealed key that does not open is a `credential_missing` warning for that upstream: the version is ACKed and only the upstream is degraded; a standalone YAML gateway still refuses to start. Read when a snapshot is applied, never per request. |
 
 A minimal local config only needs the listeners:
 
@@ -87,7 +93,50 @@ server:
   admin_listen: 0.0.0.0:9464
 ```
 
-The admin listener stays unauthenticated; keep it private (see the auth section).
+The client listener binds `0.0.0.0:4000` by default; the admin listener binds only
+`127.0.0.1:9464` and stays unauthenticated, so keep it private (see the auth section).
+
+### Commands
+
+Without a subcommand the binary runs the server with the flags above.
+
+| Command | What it does |
+| --- | --- |
+| `lumewarp plugins [--json]` | List the built-in and startup-loaded plugins with their kind and name; `--json` adds titles, schemas, digests and built-in flags. |
+| `lumewarp openapi` | Print the gateway's OpenAPI document as JSON. |
+
+The binary also accepts `--help` and `--version`.
+
+### Environment settings
+
+These have no flag. All are read at startup; a malformed numeric value
+keeps the default.
+
+| Environment variable | Default | Meaning |
+| --- | --- | --- |
+| `LUMEWARP_STREAM_IDLE_TIMEOUT_MS` | `300000` | Longest gap between two frames of an upstream response body before it is aborted; `0` disables. Overrides `server.stream_idle_timeout_ms` ([Stream idle timeout](#stream-idle-timeout)). |
+| `LUMEWARP_SESSION_AFFINITY_MAX_ENTRIES` | `100000` | Upper bound on remembered session-affinity moves per process; the oldest entries are evicted first. |
+| `LUMEWARP_SESSION_AFFINITY_TTL_SECONDS` | `3600` | Idle time after which a remembered session-affinity move is forgotten. |
+| `LUMEWARP_ENCRYPTION_KEY` | unset | Opens upstream API keys the control plane stores sealed (`api_key_ciphertext`). Must equal the control plane's value; a sealed key that does not open is a `credential_missing` warning for that upstream: the version is ACKed and only the upstream is degraded, while a standalone YAML gateway refuses to start. Read when a snapshot is applied, never per request. |
+| `LUMEWARP_GATEWAY_ID_KEY` | unset | Base64, at least 32 bytes. MACs A2A task and context ids and seals MCP sessions; identical on every gateway of the installation. Unset makes both MCP and A2A answer 503. |
+| `LUMEWARP_GATEWAY_PUBLIC_URL` | unset | Absolute external base URL (http or https, no query) written into A2A agent cards. Unset makes A2A answer 503; MCP is unaffected. |
+| `LUMEWARP_ROUTER_PLUGIN_DIR` | unset | Directory of WASM router-strategy components. |
+| `LUMEWARP_AUTH_PLUGIN_DIR` | unset | Directory of WASM upstream-auth components. |
+| `LUMEWARP_A2A_MIDDLEWARE_DIR` | unset | Directory of WASM A2A middleware components. |
+| `LUMEWARP_LLM_MIDDLEWARE_DIR` | unset | Directory of WASM LLM-middleware (guardrail) components. |
+| `LUMEWARP_PLUGIN_MEMORY_LIMIT_BYTES` | `1073741824` (1 GiB) | Total linear memory all plugin instances may use; each instance is capped at 32 MiB on its own. |
+| `LUMEWARP_PLUGIN_SECRET_<NAME>` | unset | Any variable with this prefix is readable by an upstream-auth plugin through `secret()`; values without the prefix are not exposed. |
+
+`RUST_LOG` controls console tracing and the OTel exporter variables are listed in
+[Metrics, alerts and tracing](./observability.md#tracing-and-otlp).
+
+### Plugins
+
+The four directories are read once at startup; a replaced `.wasm` file needs a restart. A
+directory variable that is set must name an existing directory, or the gateway refuses to
+start; leave the variable of an unused kind unset. A plugin's settings are stored in the snapshot, never credentials; an
+upstream-auth plugin reads its secret from `LUMEWARP_PLUGIN_SECRET_<NAME>`. See
+[Gateway plugins](../plugins.md) for the component model, sandbox and timeout rules.
 
 ### Boot and readiness
 
@@ -345,7 +394,7 @@ gateway does not yet implement:
 - canary or percentage config rollout; publishing and rollback are whole-zone
   versions driven by the control plane;
 - TPOT metrics; JWT/mTLS client authentication;
-- a per-upstream stream idle timeout (the one below is gateway-wide);
+- a per-upstream stream idle timeout (the gateway-wide timeout is described above);
 - client TLS termination (terminate it in front of the gateway).
 
 In-flight streams are never cut by a budget. Usage events are lost only when the bounded

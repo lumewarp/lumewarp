@@ -136,9 +136,10 @@ async def mcp_grant_ids(
     """Server name -> id for a proposed MCP grant list; 422 for unknown or archived servers.
 
     Every named tool must be a known tool definition of its server (`mcp_definitions`), any
-    state: the control plane is the only place the tool list exists (`docs/plugins.md`,
-    "Catalog reports"), so a grant is always written against names it has seen. A tool
-    granted while pending becomes usable when it is approved, without rewriting the grant.
+    state: the control plane is the only place the tool list exists
+    (`docs/reference/mcp-a2a-protocol.md`, "Catalog reports"), so a grant is always written
+    against names it has seen. A tool granted while pending becomes usable when it is
+    approved, without rewriting the grant.
     """
     if not grants:
         return {}

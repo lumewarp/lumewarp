@@ -1,5 +1,51 @@
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { defineConfig } from "vitepress";
 import { withMermaid } from "vitepress-plugin-mermaid";
+
+// Exposes `docs/public/figures/*.svg` as raw strings via `virtual:lumewarp-figures`
+// so `<Figure>` can inline them in SSR, `vitepress build`, and `vitepress dev`
+// without triggering Vite's restriction on importing from `public/`.
+function figuresPlugin() {
+  const virtualId = "virtual:lumewarp-figures";
+  const resolvedId = "\0" + virtualId;
+  const figuresDir = resolve(dirname(fileURLToPath(import.meta.url)), "../public/figures");
+
+  return {
+    name: "lumewarp-figures",
+    resolveId(id: string) {
+      if (id === virtualId) return resolvedId;
+    },
+    load(id: string) {
+      if (id !== resolvedId) return;
+      const map: Record<string, string> = {};
+      if (existsSync(figuresDir)) {
+        for (const file of readdirSync(figuresDir)) {
+          if (!file.endsWith(".svg")) continue;
+          map[file.slice(0, -4)] = readFileSync(resolve(figuresDir, file), "utf8");
+        }
+      }
+      return `export default ${JSON.stringify(map)};`;
+    },
+    configureServer(server: {
+      watcher: { add: (p: string) => void; on: (e: string, cb: (p: string) => void) => void };
+      moduleGraph: { getModuleById: (id: string) => unknown; invalidateModule: (m: unknown) => void };
+      ws: { send: (payload: { type: string }) => void };
+    }) {
+      server.watcher.add(figuresDir);
+      const reload = (file: string) => {
+        if (!file.startsWith(figuresDir) || !file.endsWith(".svg")) return;
+        const mod = server.moduleGraph.getModuleById(resolvedId);
+        if (mod) server.moduleGraph.invalidateModule(mod);
+        server.ws.send({ type: "full-reload" });
+      };
+      server.watcher.on("add", reload);
+      server.watcher.on("change", reload);
+      server.watcher.on("unlink", reload);
+    },
+  };
+}
 
 // Sections follow the reader, not the component: someone holding an `lw-` key, a team
 // admin and an operator each have their own entry point.
@@ -18,9 +64,10 @@ const sidebar = [
     items: [
       { text: "Authentication and keys", link: "/using/" },
       { text: "Endpoints", link: "/using/endpoints" },
+      { text: "Anthropic Messages", link: "/using/anthropic-messages" },
       { text: "Claude Code", link: "/using/claude-code" },
       { text: "Errors, limits and retries", link: "/using/errors" },
-      { text: "MCP <span class=\"VPBadge warning\">Beta</span>", link: "/using/mcp" },
+      { text: "MCP proxy <span class=\"VPBadge warning\">Beta</span>", link: "/using/mcp" },
       { text: "A2A <span class=\"VPBadge warning\">Beta</span>", link: "/using/a2a" },
     ],
   },
@@ -29,7 +76,7 @@ const sidebar = [
     items: [
       { text: "Your keys", link: "/self-service/" },
       { text: "Playground", link: "/self-service/playground" },
-      { text: "MCP client", link: "/self-service/mcp-client" },
+      { text: "Control plane MCP", link: "/self-service/mcp-client" },
     ],
   },
   {
@@ -43,17 +90,21 @@ const sidebar = [
       { text: "Routers", link: "/admin/routers" },
       { text: "Guardrails", link: "/admin/guardrails" },
       { text: "MCP servers and A2A agents <span class=\"VPBadge warning\">Beta</span>", link: "/admin/mcp-a2a" },
-      { text: "Usage and audit", link: "/admin/usage-and-audit" },
+      { text: "Usage", link: "/admin/usage-and-audit" },
+      { text: "Audit", link: "/admin/audit" },
       { text: "Requests", link: "/admin/requests" },
       { text: "Incidents", link: "/admin/incidents" },
       { text: "Config versions and gateways", link: "/admin/config-and-gateways" },
+      { text: "Plugins", link: "/admin/plugins" },
     ],
   },
   {
     text: "Operations",
+    collapsed: true,
     items: [
       { text: "Deploy", link: "/operations/" },
       { text: "Deploy with Helm", link: "/operations/helm" },
+      { text: "Helm: full stack (lumewarp-stack)", link: "/operations/helm-stack" },
       { text: "Deploy with Docker", link: "/operations/docker" },
       { text: "Deploy with plain manifests", link: "/operations/kubernetes" },
       { text: "Control plane settings", link: "/operations/control-plane" },
@@ -69,6 +120,7 @@ const sidebar = [
   },
   {
     text: "Extending",
+    collapsed: true,
     items: [
       { text: "Extension points", link: "/extending/" },
       { text: "Gateway plugins (WASM)", link: "/plugins" },
@@ -79,9 +131,11 @@ const sidebar = [
   },
   {
     text: "Reference",
+    collapsed: true,
     items: [
       { text: "Control plane API", link: "/reference/control-plane-api" },
       { text: "Gateway API", link: "/reference/gateway-api" },
+      { text: "MCP and A2A protocol", link: "/reference/mcp-a2a-protocol" },
       { text: "Gateway YAML", link: "/reference/gateway-yaml" },
       { text: "Error codes", link: "/reference/errors" },
       { text: "Metrics", link: "/reference/metrics" },
@@ -90,6 +144,7 @@ const sidebar = [
   },
   {
     text: "Internals",
+    collapsed: true,
     items: [{ text: "Architecture (中文)", link: "/architecture" }],
   },
 ];
@@ -110,6 +165,7 @@ const config = defineConfig({
   // pnpm keeps them nested, hence the `a > b` paths (the plugin's own bare names do not
   // resolve under pnpm and only log "Failed to resolve dependency").
   vite: {
+    plugins: [figuresPlugin()],
     optimizeDeps: {
       include: [
         "vitepress-plugin-mermaid > mermaid",
@@ -128,10 +184,11 @@ const config = defineConfig({
     logo: "/logo.svg",
     nav: [
       { text: "Guide", link: "/guide/" },
+      { text: "Calling", link: "/using/" },
+      { text: "Self-service", link: "/self-service/" },
       { text: "Administration", link: "/admin/" },
-      { text: "Zones", link: "/admin/zones" },
       { text: "Operations", link: "/operations/" },
-      { text: "API", link: "/reference/control-plane-api" },
+      { text: "Reference", link: "/reference/control-plane-api" },
     ],
     sidebar,
     search: { provider: "local" },
@@ -145,4 +202,44 @@ const config = defineConfig({
 });
 
 // `withMermaid` renders ```mermaid blocks (architecture, alerts and incident flow) in the browser.
-export default withMermaid(config);
+// `theme: "base"` with brand-derived variables styles light mode; dark mode overrides live in
+// `theme/custom.css` because `vitepress-plugin-mermaid` forces `theme: "dark"` on `.dark`.
+export default withMermaid({
+  ...config,
+  mermaid: {
+    theme: "base",
+    themeVariables: {
+      fontFamily: "var(--vp-font-family-base)",
+      fontSize: "14px",
+      primaryColor: "#eef0ff",
+      primaryTextColor: "#161a33",
+      primaryBorderColor: "#4e5687",
+      secondaryColor: "#f4f2ff",
+      secondaryTextColor: "#161a33",
+      secondaryBorderColor: "#7e4cc9",
+      tertiaryColor: "#fff7e6",
+      tertiaryTextColor: "#161a33",
+      tertiaryBorderColor: "#b4690e",
+      lineColor: "#4e5687",
+      textColor: "#161a33",
+      mainBkg: "#eef0ff",
+      nodeBorder: "#4e5687",
+      clusterBkg: "#f6f6f7",
+      clusterBorder: "#c2c2c4",
+      edgeLabelBackground: "#ffffff",
+      actorBkg: "#eef0ff",
+      actorBorder: "#4e5687",
+      actorTextColor: "#161a33",
+      actorLineColor: "#c2c2c4",
+      signalColor: "#4e5687",
+      signalTextColor: "#161a33",
+      noteBkgColor: "#fff7e6",
+      noteBorderColor: "#ffb547",
+      noteTextColor: "#161a33",
+    },
+    flowchart: {
+      curve: "basis",
+      htmlLabels: true,
+    },
+  },
+});

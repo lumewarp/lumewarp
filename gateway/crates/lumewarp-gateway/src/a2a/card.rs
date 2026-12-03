@@ -412,7 +412,7 @@ async fn fetch(target: &A2aTarget, client: &UpstreamClient) -> Result<String, St
     headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
     // The agent's own outbound auth, exactly like a JSON-RPC call (P7), but only
     // when the card is on the agent's origin. A `card_url` on another origin
-    // gets no credential (R6 B1; docs/plugins.md, "Agent cards").
+    // gets no credential (R6 B1; docs/reference/mcp-a2a-protocol.md, "Agent cards").
     if same_origin(&target.url, &target.card_url) {
         upstream_auth::authorize_a2a(target, &target.card_url, &Method::GET, &[], &mut headers)
             .await

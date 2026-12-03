@@ -3,15 +3,17 @@
 A router is a global name that spreads requests over member models with a strategy, and adds
 retries, fallbacks and traffic splits. Each zone compiles that definition against its own
 model deployments: members without a deployment there are dropped with a warning, and a
-router with no remaining members is unavailable in that zone. The same model can therefore
-be routed differently in different zones. This page lists the settings and their rules; how
+router with no remaining members is unavailable in that zone. The same model can therefore be
+routed differently in different zones. This page lists the settings and their rules; how
 each behaves at request time is described under [Retry and health behavior](#retry-and-health-behavior).
+
+<Figure name="router-attempts" caption="A request picks a traffic split, then a member through the strategy; retries try the other members and splits, then fallbacks, and only failures before the first response byte can trigger another attempt." />
 
 ![Editing a router](/screenshots/router-edit.png)
 
 ## Settings
 
-Settings that compile 1:1 into the snapshot (`proto/lumewarp/config/v1/snapshot.proto`):
+Settings that compile 1:1 into the snapshot:
 
 | API field | Where | Snapshot / default |
 | --- | --- | --- |
@@ -40,25 +42,52 @@ update body is accepted and ignored.
 
 ## Strategies and plugins
 
-A router's `params` and member `params` are validated against the schema the
-strategy declares, as reported by gateways in the selected zone's `Hello.plugins`, and against the committed
-built-in manifest `compiler/builtin_plugins.json`, so built-ins work with no gateway connected.
-An unreported strategy or a schema failure is 422. A connected gateway lacking the strategy is
-422 unless the write has `force`, audited as `router.force_save`, because that gateway will NACK
-the version and skip every version that references it; the other gateways still receive them.
-Stored rows that no longer validate read `config_invalid: true` with
-`config_problems` and are not modified. The same rule lives in
-`compiler.plugins.validate_plugin_params(session, kind, name, params, *, force)` and is what an
-MCP server's, A2A agent's or LLM upstream's auth plugin (kinds `upstream-auth` and
-`a2a-middleware`) uses. Full rules: [gateway plugins](../plugins.md).
+A router is global, so its strategy is validated against the gateways of the default
+`LUMEWARP_ZONE` zone: a write has no zone to ask for. It is checked against the schema those
+gateways report in `Hello.plugins`, and against the committed built-in manifest, so built-ins
+work with no gateway connected. An unreported strategy or a schema failure is 422. A
+connected gateway of that default zone lacking the strategy is 422 unless the write has
+`force`, audited as `router.force_save`, because that gateway will NACK the version and skip
+every version that references it; the other gateways still receive them. Stored rows that
+fail the current schema read `config_invalid: true` with `config_problems` and are not
+modified. The same rule is what an MCP server's, A2A agent's or LLM upstream's auth plugin
+(kinds `upstream-auth` and `a2a-middleware`) is validated against. Full rules: [gateway
+plugins](../plugins.md).
+
+| Strategy | Picks | Needs | Use when |
+| --- | --- | --- | --- |
+| `weighted` | A member by weight. A split is chosen separately by its own weight, then the strategy picks inside it. | A positive total weight per split (or over the members when there is no split). | You want a fixed traffic share, canary or A/B ratio. |
+| `least_in_flight` | The member with the fewest requests in flight. | Nothing beyond the members. | Request durations vary and you want the gateway to spread concurrency. |
+| `lowest_latency` | Power-of-two-choices on EWMA time to response headers × (in-flight + 1); 5% of picks are random. | Nothing beyond the members. | You want latency-aware balancing without vLLM metrics. |
+| `vllm_load` | Power-of-two-choices on queue depth, KV-cache usage in 5% buckets and in-flight requests. | A vLLM scrape (`metrics_url`, or the derived `/metrics`). A failed or stale scrape falls back to in-flight only. | The upstreams are vLLM and expose `vllm:num_requests_waiting` / KV-cache metrics. |
+| a WASM router strategy | Whatever the plugin decides. | The plugin on the gateways and its `params` schema. | You need a custom policy. |
+
+`lowest_latency` and `vllm_load` still respect eligibility: unhealthy, open-circuit,
+cooling-down and already-tried members are skipped before the strategy picks. Every strategy
+picks inside the chosen split; the split itself is chosen once by weight (sticky when
+configured), as described under [Load-aware routing and traffic
+splits](#load-aware-routing-and-traffic-splits).
 
 The compiler lists a capability in `required_capabilities` exactly when a field needs it
-(the gateway's rule). Strategy support is checked against the gateways in the router's zone;
+(the gateway's rule). Strategy support is checked against the gateways of the default zone;
 upstream health and model probes are also aggregated within each zone. Capabilities include
-`health_check`, `circuit_breaker`, `vllm_load` (a metrics URL), `retry`,
-`fallbacks`, `traffic_split` (split or sticky), `session_affinity` and `strategy:<name>` for
-every strategy in use.
-`lowest_latency` is not a capability of its own any more: it is `strategy:lowest_latency`.
+`health_check`, `circuit_breaker`, `vllm_load` (a metrics URL), `retry`, `fallbacks`,
+`traffic_split` (split or sticky), `session_affinity` and `strategy:<name>` for every
+strategy in use. `lowest_latency` requires `strategy:lowest_latency`; it has no separate
+capability.
+
+## Reasoning default
+
+A router's `reasoning_default_level` is added to a request that sends no `reasoning_effort`
+(absent or null; `reasoning.effort` on `/v1/responses`), before the serving member's own rule
+runs; a client value still wins, and an alias of the router inherits the level. The level must
+be one every member, traffic-split member and fallback accepts: a `passthrough` or `strip`
+model accepts any level, and a `mapped` model exactly the levels it maps.
+`RouterOut.accepted_reasoning_levels` reports that intersection (`null` = any level). A router
+edit that changes its members, splits or fallbacks, or a model edit that changes its reasoning,
+is refused with 422 naming the router when it would remove the router's default level from
+the intersection. The Playground offers the intersection for a router and its aliases, and the
+standard OpenAI levels (`minimal`, `low`, `medium`, `high`) when the router accepts any level.
 
 ## Retry and health behavior
 
@@ -77,9 +106,9 @@ or an HTTP date and cools down that model across requests, for at most 60 s
 and never longer than its breaker's `open_ms` when one is configured. Retries skip
 cooling models rather than sleeping, including when the cooldown exceeds
 the remaining total timeout. A new client request may still make its first
-attempt there if necessary. If later transport attempts fail, the last received
+attempt there if necessary. If subsequent transport attempts fail, the last received
 upstream response is returned, and the request sample, usage capture and
-in-flight reservation belong to the attempt that produced it (the later failed
+in-flight reservation belong to the attempt that produced it (the following failed
 attempt's reservation is released).
 
 An attempt cut short by the router's `total_timeout_ms` (the deadline, not the
@@ -138,11 +167,10 @@ or changed ones started. Probes never increment request/attempt/usage metrics.
   If every model of the chosen split is unhealthy/open, the request moves
   to another split before any fallback.
 
-Hot-path cost: picks read relaxed atomics only (no locks, no allocation; the
-regression tests assert zero allocations for warm `lowest_latency`, `vllm_load`
-and sticky-split picks and retries). `lowest_latency` adds one clock read and one
-CAS per attempt, only for models behind such a router. The EWMA gauge is
-computed when `/metrics` is scraped, not per request.
+Hot-path cost: picks read relaxed atomics only (no locks, no allocation); warm
+`lowest_latency`, `vllm_load` and sticky-split picks and retries take no allocation.
+`lowest_latency` adds one clock read and one CAS per attempt, only for models behind such a
+router. The EWMA gauge is computed when `/metrics` is scraped, not per request.
 
 Each client request records one request sample and one usage capture, attributed
 to its final model. Abandoned attempts release their in-flight reservations.

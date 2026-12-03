@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="688" height="368" viewBox="0 0 688 368">
+  <!-- Client -->
+  <rect x="16" y="56" width="80" height="48" rx="8" class="fig-client" />
+  <text x="56" y="84" text-anchor="middle" class="fig-label">Client</text>
+
+  <!-- Client -> Router -->
+  <path d="M 96 80 L 140 80" class="fig-line" marker-end="url(#fig-arrow)" />
+
+  <!-- Router container -->
+  <rect x="128" y="16" width="424" height="260" rx="12" class="fig-zone" />
+  <text x="144" y="36" class="fig-muted">Router (split → strategy → retry → fallback)</text>
+
+  <!-- Traffic splits -->
+  <rect x="144" y="52" width="108" height="48" rx="8" class="fig-gw" />
+  <text x="198" y="72" text-anchor="middle" class="fig-label">Split A · 90%</text>
+  <text x="198" y="90" text-anchor="middle" class="fig-muted">weight / sticky</text>
+
+  <rect x="144" y="112" width="108" height="36" rx="8" class="fig-ext" />
+  <text x="198" y="134" text-anchor="middle" class="fig-muted">Split B · 10%</text>
+
+  <!-- Split -> Strategy -->
+  <path d="M 252 76 L 280 76" class="fig-line" marker-end="url(#fig-arrow)" />
+
+  <!-- Strategy -->
+  <rect x="284" y="48" width="128" height="68" rx="8" class="fig-plugin" />
+  <text x="348" y="68" text-anchor="middle" class="fig-label">Strategy</text>
+  <text x="348" y="86" text-anchor="middle" class="fig-muted">weighted · in-flight</text>
+  <text x="348" y="102" text-anchor="middle" class="fig-muted">latency · vllm_load</text>
+
+  <!-- Strategy -> Members -->
+  <path d="M 412 76 L 436 76" class="fig-line" marker-end="url(#fig-arrow)" />
+
+  <!-- Member models -->
+  <rect x="440" y="48" width="96" height="36" rx="8" class="fig-gw" />
+  <text x="488" y="70" text-anchor="middle" class="fig-label">Model A</text>
+
+  <rect x="440" y="92" width="96" height="36" rx="8" class="fig-gw" />
+  <text x="488" y="114" text-anchor="middle" class="fig-label">Model B</text>
+
+  <!-- Retry loop (dashed) -->
+  <path d="M 488 128 L 488 164 L 348 164 L 348 120" class="fig-line" stroke-dasharray="4 3" marker-end="url(#fig-arrow)" />
+  <text x="418" y="156" text-anchor="middle" class="fig-muted">retry untried member</text>
+  <text x="418" y="182" text-anchor="middle" class="fig-muted">connect / timeout / retry status</text>
+
+  <!-- Split exhausted -> other split (dashed) -->
+  <path d="M 284 104 L 268 104 L 268 130 L 256 130" class="fig-line" stroke-dasharray="4 3" marker-end="url(#fig-arrow)" />
+
+  <!-- All attempts exhausted -> Fallbacks (dashed) -->
+  <path d="M 348 164 L 244 164 L 244 212" class="fig-line" stroke-dasharray="4 3" marker-end="url(#fig-arrow)" />
+  <text x="236" y="196" text-anchor="end" class="fig-muted">split exhausted</text>
+
+  <!-- Fallbacks -->
+  <rect x="144" y="216" width="212" height="44" rx="8" class="fig-gw" />
+  <text x="250" y="235" text-anchor="middle" class="fig-label">Ordered fallbacks</text>
+  <text x="250" y="252" text-anchor="middle" class="fig-muted">after split members exhausted</text>
+
+  <!-- Fail open note -->
+  <rect x="376" y="216" width="160" height="44" rx="8" class="fig-client" />
+  <text x="456" y="235" text-anchor="middle" class="fig-label">All unhealthy?</text>
+  <text x="456" y="252" text-anchor="middle" class="fig-muted">fail open (still attempt)</text>
+
+  <!-- Members -> Upstream -->
+  <path d="M 536 76 L 572 76" class="fig-line" marker-end="url(#fig-arrow)" />
+
+  <!-- Upstream -->
+  <rect x="576" y="52" width="96" height="56" rx="8" class="fig-ext" />
+  <text x="624" y="76" text-anchor="middle" class="fig-label">Upstream</text>
+  <text x="624" y="94" text-anchor="middle" class="fig-muted">LLM target</text>
+
+  <!-- Warning stop banner -->
+  <rect x="128" y="296" width="544" height="52" rx="8" class="fig-warn" />
+  <text x="400" y="318" text-anchor="middle" class="fig-label fig-warn">After upstream response headers — no retry</text>
+  <text x="400" y="337" text-anchor="middle" class="fig-muted">Only failures before the first response byte trigger another attempt; streams never retry.</text>
+</svg>

@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="688" height="376" viewBox="0 0 688 376">
+  <!-- Global identity and tenancy band -->
+  <rect x="16" y="16" width="512" height="344" rx="12" class="fig-zone" />
+  <text x="32" y="38" class="fig-muted">Global identity and tenancy (inherited in control plane)</text>
+
+  <!-- Installation admin -->
+  <rect x="32" y="52" width="480" height="48" rx="8" class="fig-cp" />
+  <text x="272" y="72" text-anchor="middle" class="fig-label">Installation admin</text>
+  <text x="272" y="90" text-anchor="middle" class="fig-muted">proxy_admin / admin (or break-glass)</text>
+
+  <!-- Installation -> Orgs -->
+  <path d="M 168 100 L 168 128" class="fig-line" marker-end="url(#fig-arrow)" />
+  <path d="M 416 100 L 416 128" class="fig-line" marker-end="url(#fig-arrow)" />
+  <text x="292" y="118" text-anchor="middle" class="fig-muted">administers every org</text>
+
+  <!-- Org A -->
+  <rect x="32" y="132" width="272" height="44" rx="8" class="fig-gw" />
+  <text x="168" y="150" text-anchor="middle" class="fig-label">Org admin (org A)</text>
+  <text x="168" y="168" text-anchor="middle" class="fig-muted">admin on org:&lt;id&gt;</text>
+
+  <!-- Org B -->
+  <rect x="328" y="132" width="184" height="44" rx="8" class="fig-gw" />
+  <text x="420" y="150" text-anchor="middle" class="fig-label">Org admin (org B)</text>
+  <text x="420" y="168" text-anchor="middle" class="fig-muted">isolated scope</text>
+
+  <!-- Org A -> Team -->
+  <path d="M 168 176 L 168 204" class="fig-line" marker-end="url(#fig-arrow)" />
+  <text x="158" y="195" text-anchor="end" class="fig-muted">inherits every team</text>
+
+  <!-- Org A -> May own keys (dashed) -->
+  <path d="M 288 176 L 288 192 L 420 192 L 420 228" class="fig-line" stroke-dasharray="4 3" marker-end="url(#fig-arrow)" />
+  <text x="420" y="186" text-anchor="middle" class="fig-muted">may own keys</text>
+
+  <!-- Team container -->
+  <rect x="32" y="208" width="272" height="136" rx="12" class="fig-zone" />
+  <text x="44" y="226" class="fig-muted">Team (in org A)</text>
+
+  <!-- Team admin -->
+  <rect x="44" y="236" width="116" height="48" rx="8" class="fig-gw" />
+  <text x="102" y="256" text-anchor="middle" class="fig-label">Team admin</text>
+  <text x="102" y="274" text-anchor="middle" class="fig-muted">admin on team</text>
+
+  <!-- Member -->
+  <rect x="176" y="236" width="116" height="48" rx="8" class="fig-client" />
+  <text x="234" y="256" text-anchor="middle" class="fig-label">Member</text>
+  <text x="234" y="274" text-anchor="middle" class="fig-muted">not an admin</text>
+
+  <!-- Member -> Own keys -->
+  <path d="M 234 284 L 234 302" class="fig-line" marker-end="url(#fig-arrow)" />
+  <rect x="176" y="306" width="116" height="28" rx="8" class="fig-ok" />
+  <text x="234" y="324" text-anchor="middle" class="fig-muted">own keys</text>
+
+  <!-- Team admin note -->
+  <text x="102" y="314" text-anchor="middle" class="fig-muted">manages team</text>
+  <text x="102" y="330" text-anchor="middle" class="fig-muted">&amp; all its keys</text>
+
+  <!-- Org admin key ownership box -->
+  <rect x="328" y="232" width="184" height="56" rx="8" class="fig-ext" />
+  <text x="420" y="254" text-anchor="middle" class="fig-label">Team key owner</text>
+  <text x="420" y="272" text-anchor="middle" class="fig-muted">no membership row</text>
+
+  <!-- Orthogonal Zones band (no arrow into hierarchy) -->
+  <rect x="544" y="16" width="128" height="344" rx="12" class="fig-zone" />
+  <text x="608" y="42" text-anchor="middle" class="fig-label">Zones</text>
+  <text x="608" y="60" text-anchor="middle" class="fig-muted">orthogonal</text>
+
+  <rect x="560" y="84" width="96" height="36" rx="8" class="fig-client" />
+  <text x="608" y="106" text-anchor="middle" class="fig-muted">zone: prod</text>
+
+  <rect x="560" y="132" width="96" height="36" rx="8" class="fig-client" />
+  <text x="608" y="154" text-anchor="middle" class="fig-muted">zone: dev</text>
+
+  <text x="608" y="216" text-anchor="middle" class="fig-muted">Separate config,</text>
+  <text x="608" y="234" text-anchor="middle" class="fig-muted">gateways &amp; traffic.</text>
+  <text x="608" y="264" text-anchor="middle" class="fig-muted">No extra role tier.</text>
+</svg>

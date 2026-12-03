@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="688" height="360" viewBox="0 0 688 360">
+  <!-- Left column: Installation-wide -->
+  <rect x="16" y="16" width="280" height="328" rx="12" class="fig-zone" />
+  <text x="32" y="38" class="fig-label">Installation-wide</text>
+  <text x="32" y="54" class="fig-muted">Shared across all zones</text>
+
+  <rect x="32" y="68" width="248" height="44" rx="8" class="fig-cp" />
+  <text x="156" y="88" text-anchor="middle" class="fig-label">Org</text>
+  <text x="156" y="104" text-anchor="middle" class="fig-muted">outer model-grant policy</text>
+
+  <path d="M 156 112 L 156 128" class="fig-line" marker-end="url(#fig-arrow)" />
+
+  <rect x="32" y="132" width="248" height="48" rx="8" class="fig-cp" />
+  <text x="156" y="152" text-anchor="middle" class="fig-label">Team</text>
+  <text x="156" y="170" text-anchor="middle" class="fig-muted">members · service accounts</text>
+
+  <rect x="32" y="196" width="248" height="52" rx="8" class="fig-client" />
+  <text x="156" y="218" text-anchor="middle" class="fig-label">Users, roles &amp; grants</text>
+  <text x="156" y="236" text-anchor="middle" class="fig-muted">memberships · model / MCP / A2A grants</text>
+
+  <rect x="32" y="264" width="248" height="64" rx="8" class="fig-cp" />
+  <text x="156" y="286" text-anchor="middle" class="fig-label">Catalog definitions</text>
+  <text x="156" y="304" text-anchor="middle" class="fig-muted">models · aliases · routers</text>
+  <text x="156" y="318" text-anchor="middle" class="fig-muted">(one global namespace)</text>
+
+  <!-- Right column: Per zone -->
+  <rect x="392" y="16" width="280" height="328" rx="12" class="fig-zone" />
+  <text x="408" y="38" class="fig-label">Per zone</text>
+  <text x="408" y="54" class="fig-muted">Orthogonal to orgs &amp; teams</text>
+
+  <rect x="408" y="68" width="248" height="48" rx="8" class="fig-gw" />
+  <text x="532" y="88" text-anchor="middle" class="fig-label">Gateways &amp; config versions</text>
+  <text x="532" y="106" text-anchor="middle" class="fig-muted">zone token · snapshots</text>
+
+  <rect x="408" y="132" width="248" height="48" rx="8" class="fig-store" />
+  <text x="532" y="152" text-anchor="middle" class="fig-label">Limits, budgets &amp; usage</text>
+  <text x="532" y="170" text-anchor="middle" class="fig-muted">rpm / tpm · monthly budget · requests</text>
+
+  <rect x="408" y="196" width="248" height="52" rx="8" class="fig-client" />
+  <text x="532" y="218" text-anchor="middle" class="fig-label">API keys (lw-…)</text>
+  <text x="532" y="236" text-anchor="middle" class="fig-muted">owned in 1 team · bound to 1 zone</text>
+
+  <rect x="408" y="264" width="248" height="64" rx="8" class="fig-ext" />
+  <text x="532" y="286" text-anchor="middle" class="fig-label">Upstreams &amp; deployments</text>
+  <text x="532" y="304" text-anchor="middle" class="fig-muted">MCP servers · A2A agents</text>
+  <text x="532" y="318" text-anchor="middle" class="fig-muted">deployed in 0, 1, or more zones</text>
+
+  <!-- Cross-column connectors (aligned rows, zero crossings) -->
+  <path d="M 280 156 L 404 156" class="fig-line" marker-end="url(#fig-arrow)" />
+  <text x="344" y="138" text-anchor="middle" class="fig-muted">same team,</text>
+  <text x="344" y="150" text-anchor="middle" class="fig-muted">per-zone limits</text>
+
+  <path d="M 280 168 L 328 168 L 328 222 L 404 222" class="fig-line" marker-end="url(#fig-arrow)" />
+  <text x="364" y="214" text-anchor="middle" class="fig-muted">1 zone</text>
+
+  <path d="M 280 296 L 404 296" class="fig-line" marker-end="url(#fig-arrow)" />
+  <text x="344" y="288" text-anchor="middle" class="fig-muted">deployed in</text>
+  <text x="344" y="312" text-anchor="middle" class="fig-muted">0..N zones</text>
+</svg>

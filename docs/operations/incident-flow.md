@@ -144,11 +144,7 @@ four alerts, and their start times differ when the gateways noticed at different
 evaluations. The control plane groups them into one incident that is "reported by 4
 gateways".
 
-An alert joins an incident when, at its first delivery, it has the same `alertname`, the
-same zone (no zone matches only no zone), the same resolved targets (kind and id; without a
-target, the same labels apart from `instance`, `gateway_id`, `pod`, `job`, `endpoint` and
-`service`), and an interval that overlaps the incident's: it starts before the incident
-ended, or the incident is still firing.
+The joining rules are canonical in [Alerts and incidents](./alerts-and-incidents.md#how-alerts-become-incidents): same `alertname`, same zone, the same resolved targets (or the same labels apart from `instance`, `gateway_id`, `pod`, `job`, `endpoint` and `service`) and an overlapping interval, decided once at first delivery.
 
 ```text
 gw1        |====================|
@@ -220,15 +216,6 @@ The receiver can also be called by hand, without Prometheus; see
 
 ## When nothing shows up
 
-Walk the chain from the start; the first stage that is missing is the one to fix.
-
-| Check | If it fails |
-| --- | --- |
-| The gateway's `/metrics` shows the failing metric (`lumewarp_upstream_healthy 0`, circuit state `2`) | The upstream has no health check, chat check or circuit breaker configured, so nothing measures it. |
-| `lumewarp_gateway_info{zone}` exists on every gateway | The gateway predates it; the zone-joined rules produce nothing. Upgrade the gateways. |
-| Prometheus' Alerts page shows the rule `firing` | The rule's `for` has not elapsed, the rules file is not loaded, or the scrape job does not match. |
-| Alertmanager's UI lists the alert | Prometheus' `alerting` section does not point at Alertmanager. |
-| Alertmanager's log shows no webhook error | `404`: `LUMEWARP_ALERTMANAGER_TOKEN` is not set on the control plane. `401`: the tokens differ. `422`: not a version 4 payload. |
-| **Incidents** lists the alert | The route does not send this alert to the Lumewarp receiver. |
-| The incident has targets | The `model`, `requested` or `upstream` label names nothing in the catalog (in that zone); only admins see such an alert. |
-| The banner shows it | The alert has no `lumewarp_status`, it is resolved, or this user cannot call any affected name in a zone where it is deployed. |
+Walk the chain from the metric to the banner, starting with the gateway's `/metrics` and
+ending with the user's grants. The step-by-step checks and commands are in
+[Troubleshooting](./troubleshooting.md#alerts-or-incidents-do-not-show-up).

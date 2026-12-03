@@ -13,8 +13,9 @@ translated chat body: `system` is a top-level string or text blocks, and prompt 
 also in `messages[].content`. The endpoint in the request record is `messages`; a plugin
 that serves both shapes must handle both.
 
-The page is under **Guardrails** in the Admin UI and is read-only for everyone
-but an installation admin; bindings live on the pages of the thing they protect.
+Guardrails is an installation-admin page in the Admin UI (under **Routing**). It defines,
+edits and deletes guardrails; the definitions are readable by every signed-in caller so a
+team admin can pick one for a key binding.
 
 ![The Guardrails page](/screenshots/guardrails.png)
 
@@ -43,6 +44,8 @@ that order (each level ordered by name). The called name — a model, an alias o
 a router — carries its own list; an alias does not inherit its target's. The
 request runs the key's list and then the name's list, deduplicated by guardrail
 id (the first occurrence wins), so one guardrail bound twice runs once.
+
+<Figure name="guardrail-pipeline" caption="The request runs the key's org, team and key guardrails, then the called name's, deduplicated by id and capped at four; enforce or monitor decides what a deny does, and fail_closed or fail_open what a failed call does." />
 
 At most four run for one request. The control plane refuses a binding that would
 take the longest key list plus the longest name list over four, with `409
@@ -79,7 +82,7 @@ Each guardrail answers with one of these. The gateway applies the mode and
 | The plugin says | Enforce | Monitor |
 | --- | --- | --- |
 | `allow` | The request continues. | The request continues. |
-| `rewrite` with a new body | The gateway re-parses the body and sends the new one (later guardrails and the upstream see it). | The rewrite is ignored and not recorded. |
+| `rewrite` with a new body | The gateway re-parses the body and sends the new one (subsequent guardrails and the upstream see it). | The rewrite is ignored and not recorded. |
 | `deny` with a category and message | The request stops: `400 content_policy_violation`, and the message is the client-visible `error.message`. | The request continues unchanged; the decision is recorded as `monitor_denied`. |
 | Nothing — the call failed | `fail_closed`: the request stops with `503 guardrail_unavailable`. `fail_open`: that guardrail is skipped and the request continues, recorded as `error_open`. | Same as `fail_closed`/`fail_open`. |
 
@@ -164,12 +167,11 @@ a per-request summary on the request span. The plugin call metrics
 (`lumewarp_plugin_calls_total{kind="llm-middleware"}`) come from the plugin host.
 The body is never logged.
 
-## Limits of this release
+## Limits
 
 - No I/O: a guardrail can match keywords, patterns and lengths on the text, but
-  it cannot call a classifier service. Tools such as Presidio or Llama Guard
-  need the deferred external gRPC hook.
-- Request only: there is no response or stream hook yet, so a guardrail cannot
+  it cannot call a classifier service.
+- Request only: there is no response or stream hook, so a guardrail cannot
   inspect or change what the model returns.
 - A rewrite re-parses the body; the gateway does not enforce other fields beyond
   `model`, `stream` and the `include_usage` request.
@@ -183,5 +185,5 @@ The body is never logged.
   example component and the sandbox.
 - [Config stream protocol](../config-protocol.md#guardrails) for
   `Snapshot.guardrails`, `guardrail_ids`, the delta fields and the capabilities.
-- [Requests](./requests.md) and [Usage and audit](./usage-and-audit.md) for the
+- [Requests](./requests.md), [Usage](./usage-and-audit.md) and [Audit](./audit.md) for the
   recorded fields.
