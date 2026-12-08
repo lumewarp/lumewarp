@@ -58,8 +58,8 @@ service-account key also needs `SERVICE_ACCOUNT_MANAGE`. A zone that forbids use
 refuses creating a user-owned key there (422 on `zone`) for every role, including team
 admins, org admins and installation admins, and rotating or resuming one is refused with
 409. Existing user keys keep working and are reported with the `user_keys_allowed` rule
-violation; service-account keys are unaffected. My keys and a team's Keys tab explain that
-the zone does not allow user keys instead of offering to create one, and
+violation; service-account keys are unaffected. **My keys** on Home and a team's Keys tab
+explain that the zone does not allow user keys instead of offering to create one, and
 `GET /api/v1/users/me` reports the rule per team and zone. Creation, rotation, updates and
 resume enforce the applicable current zone rules. Tightening a rule does not silently
 revoke an existing key; its `rule_violations` are returned for administrators to review.

@@ -65,7 +65,7 @@ test("audit: the Team filter is a combobox that sends team_id, and the log narro
 
 test("account menu roles, the old settings URL, and users: buttons and pager render and work", async ({ page }) => {
   await signIn(page, "/settings");
-  await expect(page).toHaveURL(/\/my-keys$/);
+  await expect(page).toHaveURL(/\/$/);
   await page.getByTestId("principal").click();
   await expect(page.getByTestId("session-roles")).toBeVisible();
   await page.keyboard.press("Escape");

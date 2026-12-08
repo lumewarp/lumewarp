@@ -14,8 +14,7 @@ import { signIn, VIEWER } from "./selfService";
 
 const BREAK_GLASS = "e2e-break-glass-password";
 /**
- * The JS a visitor downloads on arrival must stay at or under this many gzip-9 bytes. Arrival is the Usage page, so
- * its charts (recharts through shadcn `chart`, about 122 kB gzip-9 in the lazy chart chunk) are part of it.
+ * The JS a visitor downloads on arrival must stay at or under this many gzip-9 bytes. Arrival is the Home page.
  */
 const BUDGET = 500_000;
 
@@ -45,7 +44,7 @@ test("landing: an installation admin downloads the shell only, and a page chunk 
   const requested = jsRequests(page);
 
   await page.goto("/");
-  await expect(page.getByRole("heading", { name: "Usage", level: 1 })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Home", level: 1 })).toBeVisible();
   await page.waitForLoadState("networkidle");
   expect(requested.filter(pageChunk), "no admin page is fetched on arrival").toEqual([]);
   expect(requested.some((name) => name.startsWith("index-")), "the entry chunk is fetched").toBe(true);

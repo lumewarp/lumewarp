@@ -166,8 +166,9 @@ pickers use.
    body; see [Keys, limits and budgets](./keys-and-limits.md).
 6. **Add members.** Team admin: **Team** → **Members**; add admins and members and give a
    member an exception policy where the team defaults are not enough.
-7. **Hand out the zone URL and keys.** A member opens **My keys** and creates a key for the
-   zone whose gateway URL they should call. A key is bound to that zone and cannot be moved.
+7. **Hand out the zone URL and keys.** Set each zone's **Public gateway URL** on the Zones
+   page so Home's **Connect** snippets show it. A member opens **Home** and creates a key in
+   **My keys** for that zone. A key is bound to that zone and cannot be moved.
 
 ### Launch a model in several zones
 

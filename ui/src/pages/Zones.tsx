@@ -37,6 +37,7 @@ interface Values {
   name: string;
   color: Color;
   playground_gateway_url: string;
+  gateway_public_url: string;
   key_min_creator_role: Role;
   key_max_lifetime_days: number | null;
   key_expiry_required: boolean;
@@ -52,6 +53,7 @@ const from = (z: Zone): Values => ({
   name: z.name,
   color: (z.color in ZONE_COLORS ? z.color : "gray") as Color,
   playground_gateway_url: z.playground_gateway_url ?? "",
+  gateway_public_url: z.gateway_public_url ?? "",
   key_min_creator_role: z.key_min_creator_role,
   key_max_lifetime_days: z.key_max_lifetime_seconds === null ? null : z.key_max_lifetime_seconds / DAY,
   key_expiry_required: z.key_expiry_required,
@@ -66,6 +68,7 @@ function rules(v: Values) {
     name: v.name.trim() || v.id,
     color: v.color,
     playground_gateway_url: v.playground_gateway_url.trim() || null,
+    gateway_public_url: v.gateway_public_url.trim() || null,
     key_min_creator_role: v.key_min_creator_role,
     key_max_lifetime_seconds: v.key_max_lifetime_days === null ? null : Math.round(v.key_max_lifetime_days * DAY),
     key_expiry_required: v.key_expiry_required,
@@ -98,6 +101,13 @@ function ZoneEditor({ zone, onClose }: { zone: Zone; onClose: () => void }) {
         onChange={(value) => form.set("playground_gateway_url", value)}
         error={form.errors.playground_gateway_url}
         hint="Empty makes the Playground unavailable for keys of this zone."
+      />
+      <TextField
+        label="Public gateway URL"
+        value={form.values.gateway_public_url}
+        onChange={(value) => form.set("gateway_public_url", value)}
+        error={form.errors.gateway_public_url}
+        hint="The gateway URL users call in this zone, shown in Home's connect snippets; empty shows a placeholder."
       />
       <SelectField
         label="Lowest role that may create a key"

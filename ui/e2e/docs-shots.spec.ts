@@ -128,7 +128,7 @@ test("manual screenshots", async ({ page, request, browser }) => {
 
   // A member: their own keys, then the Playground.
   const member = await browser.newPage({ viewport: { width: 1280, height: 800 }, colorScheme: "light" });
-  await signIn(member, MEMBER, "/my-keys");
+  await signIn(member, MEMBER, "/");
   await expect(member.getByTestId("team-search")).toBeVisible();
   await member.getByTestId("team-search").getByRole("button", { name: "New key" }).click();
   const form = member.getByRole("dialog", { name: "New key in search" });
@@ -140,7 +140,11 @@ test("manual screenshots", async ({ page, request, browser }) => {
   await shot(member, "my-keys-secret");
   await secret.getByRole("button", { name: /saved it/ }).click();
   await expect(secret).toHaveCount(0);
-  await shot(member, "my-keys");
+  // The New key button sits in the Teams table: back to the top so Home shows My keys and Connect.
+  // With a key, Connect starts collapsed: open it so the picture shows how to connect.
+  await member.getByTestId("connect-guide").getByRole("button", { name: "Connect" }).click();
+  await member.evaluate(() => window.scrollTo(0, 0));
+  await shot(member, "home", 900);
   await member.goto("/playground");
   await expect(member.getByRole("heading", { name: "Playground" })).toBeVisible();
   await shot(member, "playground");

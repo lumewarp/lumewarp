@@ -183,6 +183,12 @@ test("usage asks for the header zone, and All zones drops the filter and groups 
 
 test("the Playground says that zone B does not allow it", async ({ page }) => {
   await inZone(page, ZONE);
+  // Another zone offers the Playground: only then does the page name this zone's reason (with it off
+  // everywhere, the "isn't set up yet" notice replaces it).
+  await page.route(
+    (url) => url.pathname === "/api/v1/playground",
+    (route) => route.fulfill({ json: { enabled: true, keys: [] } }),
+  );
   await signIn(page, VIEWER, "/playground");
-  await expect(page.getByTestId("playground-zone-unavailable")).toContainText(`${LABEL} does not allow the Playground.`);
+  await expect(page.getByTestId("playground-zone-unavailable")).toContainText(`The Playground isn't available in ${LABEL}: the zone does not allow it.`);
 });

@@ -10,7 +10,7 @@ name: lumewarp
 
 services:
   plugins:
-    image: ghcr.io/lumewarp/lumewarp-plugins:${LUMEWARP_VERSION:-0.1.0}
+    image: ghcr.io/lumewarp/lumewarp-plugins:${LUMEWARP_VERSION:-0.6.0}
     restart: "no"
     read_only: true
     cap_drop:

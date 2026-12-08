@@ -15,7 +15,7 @@ import { expiryFromDay, fmtLifetime, lastExpiryDay, localDayOf, refusalText, rot
 type EditValues = KeyLimitValues & { name: string; expires: string; models: KeyModelState };
 
 /**
- * Editing an existing key, shared by the team Keys tab and the service-account table on My keys.
+ * Editing an existing key, shared by the team Keys tab and the service-account table on Home.
  * `lifetime` is the team's member-key cap, or null/undefined for a service-account key.
  */
 export function KeyEditDialog({

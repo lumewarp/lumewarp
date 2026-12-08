@@ -17,6 +17,8 @@ RUN corepack enable && corepack prepare pnpm@11.2.2 --activate
 RUN pnpm install --frozen-lockfile
 
 COPY ui/ ./
+# The manual the Admin UI links to; override with --build-arg LUMEWARP_DOCS_URL=...
+ARG LUMEWARP_DOCS_URL
 RUN pnpm build
 
 # Install the locked runtime dependencies and the package (non-editable) into a

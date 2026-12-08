@@ -26,13 +26,15 @@ behalf with a token that is valid for a few minutes and only for that key.
 A Playground call is a model request, not an administrative change, so it is not an audit
 entry; it appears in the request log.
 
-If the page says the Playground is not configured, the selected key's zone either disallows
+If the page says the Playground isn't set up yet, no zone both allows the Playground and has
+a gateway URL, or the control plane has no `LUMEWARP_ENCRYPTION_KEY`. If it says the Playground
+isn't available in the selected zone, that zone either disallows
 the Playground or has no gateway URL configured. Each zone's URL is managed by an
 installation admin on **Manage zones**; see [Zones](../admin/zones.md#switch-zones).
 
 ## Next
 
-- Manage the keys the Playground offers: [Your keys](./index.md).
+- Manage the keys the Playground offers: [Home](./index.md).
 - See the requests the Playground made: [Requests](../admin/requests.md).
 - Check a failure the same way a client would: [Errors, limits and
   retries](../using/errors.md).

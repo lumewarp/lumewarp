@@ -33,8 +33,8 @@ cp env.example .env
 
 In `.env`, set at least:
 
-- `LUMEWARP_VERSION`: the release to run. The example file's default is older than the
-  current release (v0.5.0), so set it explicitly.
+- `LUMEWARP_VERSION`: the release to run. The example file and the Compose files default to
+  the release of the checkout they come from.
 - `POSTGRES_PASSWORD`.
 - `LUMEWARP_GATEWAY_ZONE_DEFAULT_TOKEN`: at least 32 characters. This fixed token declares
   the default zone to the control plane and is also supplied to the gateway.

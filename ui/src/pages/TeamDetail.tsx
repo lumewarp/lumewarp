@@ -68,7 +68,7 @@ export function TeamDetail() {
         title={data.name}
         actions={
           <Button variant="outline" asChild>
-            {canListTeams ? <Link to="/teams">All teams</Link> : <Link to="/my-keys">My keys</Link>}
+            {canListTeams ? <Link to="/teams">All teams</Link> : <Link to="/">Home</Link>}
           </Button>
         }
       />

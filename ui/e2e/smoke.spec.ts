@@ -300,7 +300,7 @@ test("team, member, service-account, and key flows", async ({ page, browser, req
   await expect(page.getByRole("alert")).toBeVisible();
 
   await login(page, BREAK_GLASS);
-  await expect(page.getByRole("heading", { name: "Usage", level: 1 })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Home", level: 1 })).toBeVisible();
   await expect(page.getByTestId("principal")).toContainText("break-glass");
   await expect(page.getByRole("link", { name: "Organizations" })).toHaveCount(0);
   await expect(page.getByRole("link", { name: "Projects" })).toHaveCount(0);
@@ -442,8 +442,8 @@ test("team, member, service-account, and key flows", async ({ page, browser, req
   const viewerContext = await browser.newContext({ baseURL: page.url().split("/").slice(0, 3).join("/") });
   const viewerPage = await viewerContext.newPage();
   await login(viewerPage, VIEWER);
-  await expect(viewerPage.getByRole("heading", { name: "My keys" })).toBeVisible();
-  await expect(viewerPage).toHaveURL(/\/my-keys$/);
+  await expect(viewerPage.getByRole("heading", { name: "Home", level: 1 })).toBeVisible();
+  await expect(viewerPage).toHaveURL(/\/$/);
   await expect(viewerPage.getByRole("link", { name: "Users", exact: true })).toHaveCount(0);
   await expect(viewerPage.getByRole("link", { name: "Settings", exact: true })).toHaveCount(0);
   await viewerPage.goto("/users");
@@ -473,8 +473,8 @@ test("team, member, service-account, and key flows", async ({ page, browser, req
   await expect(personalRow).toContainText("Active");
   const oldPrefix = await keyPrefix(viewerPage, personalRow);
 
-  await viewerPage.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "My keys" }).click();
-  await expect(viewerPage.getByRole("heading", { name: "My keys" })).toBeVisible();
+  await viewerPage.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Home" }).click();
+  await expect(viewerPage.getByRole("heading", { name: "Home", level: 1 })).toBeVisible();
   const research = viewerPage.getByTestId("my-keys");
   await expect(await myKeyRow(viewerPage, "Research", "personal-key")).toBeVisible();
   await viewerPage.route("**/api/v1/keys/*/rotate", async (route) => {
@@ -522,10 +522,10 @@ test("team, member, service-account, and key flows", async ({ page, browser, req
   await expect(viewerPage.getByRole("tab", { name: "Members", exact: true })).toHaveCount(0);
   await viewerPage.getByRole("button", { name: "Toggle navigation" }).click();
   const viewerNav = viewerPage.getByRole("navigation", { name: "Main" });
-  await expect(viewerNav.getByRole("link", { name: "My keys", exact: true })).toBeVisible();
+  await expect(viewerNav.getByRole("link", { name: "Home", exact: true })).toBeVisible();
   // The open navigation is a modal sheet over the toggle, so it closes with Escape.
   await viewerPage.keyboard.press("Escape");
-  await expect(viewerNav.getByRole("link", { name: "My keys", exact: true })).toHaveCount(0);
+  await expect(viewerNav.getByRole("link", { name: "Home", exact: true })).toHaveCount(0);
   await chooseTheme(viewerPage, "Light");
   await expect(viewerPage.locator("html")).toHaveAttribute("data-theme", "light");
   await shot(viewerPage, "smoke-team-detail-phone-light");
@@ -671,7 +671,7 @@ test("router edit: retry, ordered fallback and a traffic split shown as percenta
 
 test("an expired session lands on a usable login page even when 401s arrive late", async ({ page }) => {
   await login(page, VIEWER);
-  await expect(page.getByRole("link", { name: /My keys/i }).first()).toBeVisible();
+  await expect(page.getByRole("link", { name: /^Home$/i }).first()).toBeVisible();
 
   // The session expires; one request answers 401 at once, another one second later, while the login
   // page is still discovering its sign-in options.
@@ -701,7 +701,7 @@ test("an expired session lands on a usable login page even when 401s arrive late
 
 test("a late 401 during another navigation keeps the login page's session check", async ({ page }) => {
   await login(page, VIEWER);
-  await expect(page.getByRole("link", { name: /My keys/i }).first()).toBeVisible();
+  await expect(page.getByRole("link", { name: /^Home$/i }).first()).toBeVisible();
   let first = true;
   await page.route(/\/api\/v1\/(?!session)/, async (route) => {
     const late = !first;

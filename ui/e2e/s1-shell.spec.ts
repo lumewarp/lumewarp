@@ -10,7 +10,7 @@ test.beforeEach(async ({ page, request }) => {
   expect(response.status()).toBe(204);
   await page.context().addCookies((await request.storageState()).cookies);
   await page.goto("/");
-  await expect(page.getByRole("heading", { name: "Usage", level: 1 })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Home", level: 1 })).toBeVisible();
 });
 
 const toggle = (page: Page) => page.getByRole("button", { name: "Toggle navigation" });
@@ -29,7 +29,7 @@ test("phone: the navigation opens, closes on Esc and returns focus", async ({ pa
   expect(top).toBe("sheet-overlay");
   // Background is locked: no scrolling and the page behind is inert for assistive tech.
   expect(await page.evaluate(() => getComputedStyle(document.body).overflow)).toBe("hidden");
-  await expect(page.getByRole("heading", { name: "Usage", level: 1 })).toBeHidden();
+  await expect(page.getByRole("heading", { name: "Home", level: 1 })).toBeHidden();
   await page.keyboard.press("Escape");
   await expect(nav).toHaveCount(0);
   await expect(toggle(page)).toBeFocused();
@@ -43,7 +43,7 @@ test("phone: the Close button shuts the navigation in place and returns focus", 
   await expect(nav).toBeVisible();
   await page.getByRole("button", { name: "Close" }).click();
   await expect(nav).toHaveCount(0);
-  await expect(page).toHaveURL(/\/usage$/);
+  await expect(page).toHaveURL(/\/$/);
   await expect(toggle(page)).toBeFocused();
   await expect(toggle(page)).toHaveAttribute("aria-expanded", "false");
 });
@@ -70,7 +70,7 @@ test("the navigation is reachable on both sides of the breakpoint, and with a la
   await cdp.send("Page.setFontSizes", { fontSizes: { standard: 20, fixed: 16 } });
   await page.setViewportSize({ width: 800, height: 800 });
   await page.reload();
-  await expect(page.getByRole("heading", { name: "Usage", level: 1 })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Home", level: 1 })).toBeVisible();
   expect(await page.evaluate(() => window.matchMedia("(min-width: 48rem)").matches)).toBe(false);
   await assertPhone();
 });
@@ -100,7 +100,7 @@ test("desktop: the navigation is 15rem wide and collapses to icons, remembered a
   const width = async () => (await container.boundingBox())?.width ?? 0;
   await expect(nav).toBeVisible();
   expect(await width()).toBeCloseTo(240, 0);
-  await expect(page.getByRole("link", { name: "Usage", exact: true })).toHaveAttribute("aria-current", "page");
+  await expect(page.getByRole("link", { name: "Home", exact: true })).toHaveAttribute("aria-current", "page");
   await page.keyboard.press("Control+b");
   await expect(nav).toBeVisible();
   expect(await page.evaluate(() => document.cookie)).not.toContain("sidebar_state");

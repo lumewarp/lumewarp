@@ -94,9 +94,9 @@ Both Dockerfiles use the repository root as build context so the gateway can rea
 target builds the example WASM plugins from the `gateway/plugins` submodule:
 
 ```sh
-docker build -f gateway/Dockerfile -t ghcr.io/lumewarp/lumewarp-gateway:0.1.0 .
-docker build -f gateway/Dockerfile --target plugins -t ghcr.io/lumewarp/lumewarp-plugins:0.1.0 .
-docker build -f control-plane/Dockerfile -t ghcr.io/lumewarp/lumewarp-control-plane:0.1.0 .
+docker build -f gateway/Dockerfile -t ghcr.io/lumewarp/lumewarp-gateway:0.6.0 .
+docker build -f gateway/Dockerfile --target plugins -t ghcr.io/lumewarp/lumewarp-plugins:0.6.0 .
+docker build -f control-plane/Dockerfile -t ghcr.io/lumewarp/lumewarp-control-plane:0.6.0 .
 ```
 
 ## Releases and CI

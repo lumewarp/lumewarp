@@ -2,7 +2,7 @@
 
 This section is for people and programs that call models through Lumewarp. You need the
 base URL of a gateway in the zone you will use, and an API key (`lw-…`) created in that same
-zone. You can usually create the key yourself ([Your keys](../self-service/index.md)). A key
+zone. You can usually create the key yourself ([Home](../self-service/index.md)). A key
 works only with its own zone; zone selection is not part of the request URL or headers.
 
 <Figure name="request-path" caption="One call: authenticate the key, check its grants and the model type, then the budget and rate limits, then guardrails, then the router picks an upstream. Each step answers with its own error." />
@@ -42,7 +42,7 @@ curl -sS https://gateway.example.com/v1/models -H "Authorization: Bearer lw-..."
 ```
 
 The list contains exactly the names your key may call in its gateway's zone, each with its `type` (`llm`,
-`embedding`, `transcription`, `decision` or `passthrough`). The Admin UI shows the same list on **My keys**,
+`embedding`, `transcription`, `decision` or `passthrough`). The Admin UI shows the same list on **Home**,
 with your limits and remaining budget.
 
 ## Key states
@@ -50,7 +50,7 @@ with your limits and remaining budget.
 | State | The gateway answers | What to do |
 | --- | --- | --- |
 | Active | Serves the request | |
-| Expired, suspended or revoked | 401 `invalid_api_key` | Resume it or create a new one under **My keys**; a revoked key cannot come back. |
+| Expired, suspended or revoked | 401 `invalid_api_key` | Resume it or create a new one in **My keys** on Home; a revoked key cannot come back. |
 | Budget exhausted | 429 `insufficient_quota` | Wait for the next month or ask a team admin to raise the budget. |
 
 A change to a key reaches the gateways within a few seconds.

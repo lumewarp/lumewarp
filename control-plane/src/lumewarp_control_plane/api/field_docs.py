@@ -71,6 +71,10 @@ BY_NAME: dict[str, str] = {
         "Gateway base URL the Playground forwards to for keys of this zone; null = Playground"
         " unavailable there."
     ),
+    "gateway_public_url": (
+        "The gateway base URL users call for this zone, shown in the Admin UI's connect snippets;"
+        " null = unknown."
+    ),
     "key_min_creator_role": (
         "The lowest team role that may create a key in this zone: member, team_admin or"
         " org_admin (installation admins always may)."

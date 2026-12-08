@@ -15,8 +15,8 @@ stays in the Admin UI or the REST API.
 
 ## Connect
 
-Create a personal access token under **Personal access tokens** on **My keys**
-([Your keys](./index.md#personal-access-tokens)). It acts as you with your roles, so treat it
+Create a personal access token on **Personal access tokens** (account menu, `/tokens`)
+([Home](./index.md#personal-access-tokens)). It acts as you with your roles, so treat it
 like a password. The endpoint is your control plane's public URL followed by `/mcp`, for
 example `https://lumewarp.example.com/mcp`.
 
@@ -134,8 +134,8 @@ the list: a role-hidden tool called anyway reaches REST and is refused there.
 ## Your own keys
 
 `create_my_key` creates a user-owned key in a team where you may create one, under the
-zone's key rules, the same as **Create** on My keys. It has no service-account owner: the
-argument is rejected.
+zone's key rules, the same as **Create** in **My keys** on Home. It has no service-account
+owner: the argument is rejected.
 
 `update_my_key`, `revoke_my_key` and `rotate_my_key` first read the key and answer
 `not_your_key` unless it is user-owned and the owner is you. A team admin cannot rename,
@@ -157,7 +157,7 @@ The same rate limits apply as on the API: creating, updating and rotating keys i
 `create_my_key` and `rotate_my_key` mask the new secret in the result as
 `<prefix>… (masked)` and add a note. Lumewarp shows a secret once; a masked result means the
 key is usable only after you rotate it again with `reveal_secret: true`, or after you create
-the key on **My keys** and copy the secret there.
+the key on **Home** and copy the secret there.
 
 Pass `reveal_secret: true` (a JSON boolean) to get the plaintext. The result then starts with
 a warning: the secret is in the conversation and possibly in the client's logs. Store it in a
@@ -202,6 +202,6 @@ describes the audit scope.
 
 ## Next
 
-- Create and rotate the token this page uses: [Your keys](./index.md#personal-access-tokens).
+- Create and rotate the token this page uses: [Home](./index.md#personal-access-tokens).
 - Connect the gateway's MCP proxy instead, for upstream tools: [MCP](../using/mcp.md).
 - Read the REST API behind each tool: [Control plane API](../reference/control-plane-api.md).

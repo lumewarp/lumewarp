@@ -64,6 +64,14 @@ A zone's Playground gateway URL is configured separately for each zone. The Play
 uses the URL belonging to the selected key's zone; the zone must also allow Playground use.
 An empty URL makes Playground unavailable for that zone.
 
+A zone's **Public gateway URL** is the gateway base URL users call for that zone. Home's
+**Connect** snippets use it for the OpenAI, Anthropic, gateway MCP and A2A endpoints; the
+control-plane MCP tab uses the control plane's own origin. It is not sent to the gateways.
+Set it on the Zones page. Like the Playground gateway URL it must be `http` or `https`, with
+no user information and no query; empty clears it and Home shows a placeholder and a note.
+The API field is `gateway_public_url`, on a zone and in each `by_zone` entry of
+`GET /api/v1/users/me`.
+
 ![The Zones page](/screenshots/zones.png)
 
 ## Archive a zone

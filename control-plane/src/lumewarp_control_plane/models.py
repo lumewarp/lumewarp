@@ -446,6 +446,9 @@ class Zone(Base):
     source_revision: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default="0")
     # The gateway URL the Playground forwards to for keys of this zone.
     playground_gateway_url: Mapped[str | None] = mapped_column(Text)
+    # The gateway base URL users call for this zone, shown in the Admin UI's connect snippets;
+    # NULL = unknown.
+    gateway_public_url: Mapped[str | None] = mapped_column(Text)
     key_min_creator_role: Mapped[KeyMinCreatorRole] = mapped_column(
         _enum(KeyMinCreatorRole, "key_min_creator_role"),
         nullable=False,

@@ -10,7 +10,7 @@ events, the request log and traces are stored under it
 | --- | --- | --- |
 | 401 `invalid_api_key` on every request | The key is expired, suspended or revoked, or the gateway has not received the config that contains it. | The key's state in the Admin UI; the gateway's acknowledged version on the Gateways page. |
 | 401 right after creating a key | The new config version has not reached the gateway yet. | Normally under a second. If it persists, see "A gateway does not pick up changes". |
-| 403 `model_not_allowed` | The key's effective policy does not include the name. Grants follow the called name: a key granted a router may not call its members by name. | The owner's effective models (**My keys**), and the team and org policy above it. |
+| 403 `model_not_allowed` | The key's effective policy does not include the name. Grants follow the called name: a key granted a router may not call its members by name. | The owner's effective models in **Teams** on **Home**, and the team and org policy above it. |
 | 400 `model_type_mismatch` | The name's model type does not match the endpoint. | The name's type in `GET /v1/models`. |
 | 429 `rate_limit_exceeded` | A limit at org, team, owner or key level. | `lumewarp_requests_total` with status 429 for the team; the limits along the chain in the Admin UI. |
 | 429 `insufficient_quota` | A monthly budget is spent. | Usage against the org, team and owner budgets; `lumewarp_budget_guard_rejections_total`. |

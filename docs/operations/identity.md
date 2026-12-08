@@ -18,7 +18,7 @@ the control plane keeps only its SHA-256 hash in memory.
 
 | Credential | Prefix | Used by |
 | --- | --- | --- |
-| Personal access token (PAT) | `lwp-` | A user over the admin API/UI; created under My keys in the UI or `POST /api/v1/users/me/tokens`. |
+| Personal access token (PAT) | `lwp-` | A user over the admin API/UI; created on **Personal access tokens** (account menu) in the UI or `POST /api/v1/users/me/tokens`. |
 | Gateway zone token | No prefix | Authenticates gateways for one zone's config stream and usage reports. Configure it with `LUMEWARP_GATEWAY_ZONE_<ID>_TOKEN` and supply the same secret to the gateway through `--gateway-token-env`; any number of gateways may share it. |
 | Virtual API key | `lw-` | Clients calling one zone's gateway; owned by a team member or a service account of a team; the key is bound to one zone and the gateway only receives its hash in the snapshot. |
 | OIDC session | cookie | A user logged in through [SSO](#sso-login-oidc). |
@@ -72,7 +72,12 @@ Helm](./helm.md#sso-and-authorization-backend).
   `email_verified` check (on by default), the identity links to an existing account with that
   email that has no identity from this issuer yet; otherwise a new user is created (JIT, same
   check). An account holding an installation role is never linked by email: a login
-  with a new IdP identity for such an account is refused.
+  with a new IdP identity for such an account is refused. Emails match without regard to
+  letter case.
+- On every login an empty display name is filled from the IdP (`name`, then
+  `preferred_username`, or the auth plugin's mapping); a name an administrator set is kept.
+  When the email claim passes the same check and differs from the stored email only in
+  letter case, the stored email takes the IdP's spelling.
 - With `LUMEWARP_OIDC_REQUIRE_EMAIL_VERIFIED=false` the `email_verified` claim is not checked
   at all: the email alone links an existing account, creates a JIT user and bootstraps the
   initial admin, and startup logs a warning. **Anyone who controls an email address at the IdP

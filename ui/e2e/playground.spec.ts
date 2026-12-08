@@ -170,17 +170,18 @@ test("shows a gateway error inline in the transcript", async ({ page }) => {
 test("says so when the playground is not configured", async ({ page }) => {
   await mockInfo(page, { enabled: false, keys: [] });
   await signIn(page, VIEWER, "/playground");
-  await expect(page.getByTestId("playground-disabled")).toContainText("isn't configured");
+  await expect(page.getByTestId("playground-disabled")).toContainText("isn't set up yet");
+  await expect(page.getByTestId("playground-zone-unavailable")).toHaveCount(0);
   await expect(page.getByLabel("Message")).toHaveCount(0);
 });
 
-test("links to My keys when there is no usable key", async ({ page }) => {
+test("links to Home when there is no usable key", async ({ page }) => {
   await mockInfo(page, { enabled: true, keys: [] });
   await signIn(page, VIEWER, "/playground");
   const empty = page.getByTestId("playground-no-keys");
   await expect(empty).toBeVisible();
-  await empty.getByRole("link", { name: "My keys" }).click();
-  await expect(page).toHaveURL(/\/my-keys$/);
+  await empty.getByRole("link", { name: "Home" }).click();
+  await expect(page).toHaveURL(/\/$/);
 });
 
 test("does not send a failed turn again", async ({ page }) => {

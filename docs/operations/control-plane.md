@@ -207,6 +207,11 @@ pnpm install
 pnpm build:cp    # builds the UI and copies it into the control plane's static directory
 ```
 
+Set `LUMEWARP_DOCS_URL` before `pnpm build:cp` to point Home's manual links at another site;
+the default is `https://lumewarp.github.io/lumewarp/`; the control-plane image takes the same
+value as `--build-arg LUMEWARP_DOCS_URL=…`. The sidebar footer, the Login page and
+the account menu show the running control-plane version, linked to its GitHub release.
+
 The static mount serves the build at `/`: hashed `assets/*` are immutable, other files are
 revalidated, and unknown paths without a file extension fall back to `index.html` for
 client-side routing. `/api/*`, `/healthz`, `/readyz`, `/mcp`, `/.well-known/*` and `/docs` are

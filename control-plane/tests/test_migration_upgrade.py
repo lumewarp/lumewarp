@@ -279,7 +279,7 @@ async def test_drop_max_parallel_keeps_other_limits_and_removes_empty_rows() -> 
         # The default carrying only max_parallel is gone; the tpm one remains.
         assert defaults == [(empty_team, None, 100)]
         assert key_row == (7, "legacy")
-        assert revision == "0010"
+        assert revision == "0011"
     finally:
         await engine.dispose()
         await drop_database(url)
@@ -335,6 +335,31 @@ async def test_guardrail_action_check_is_validated_without_rejecting_existing_ro
                     text(insert.format(extra=", guardrail_action", values=", 'bogus'")),
                     {"request_id": uuid.uuid4(), "id": uuid.uuid4()},
                 )
+    finally:
+        await engine.dispose()
+        await drop_database(url)
+
+
+async def test_zone_gateway_public_url_upgrade_keeps_existing_zones() -> None:
+    """0011 adds nullable `zones.gateway_public_url`; existing rows stay with NULL."""
+    url = await create_database()
+    engine = create_async_engine(url)
+    try:
+        await migrate.upgrade(engine, "0010")
+        async with engine.begin() as conn:
+            await conn.execute(
+                text("INSERT INTO zones (id, name, color) VALUES ('mig-pub', 'Mig Pub', 'blue')")
+            )
+        await migrate.upgrade(engine, "head")
+        async with engine.connect() as conn:
+            row = (
+                await conn.execute(
+                    text("SELECT name, color, gateway_public_url FROM zones WHERE id = 'mig-pub'")
+                )
+            ).one()
+            revision = await conn.scalar(text("SELECT version_num FROM alembic_version"))
+        assert row == ("Mig Pub", "blue", None)
+        assert revision == "0011"
     finally:
         await engine.dispose()
         await drop_database(url)

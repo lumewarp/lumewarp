@@ -41,7 +41,7 @@ test.beforeEach(async ({ request }) => {
   admin = await Admin.login(request);
 });
 
-test("a regular member lands on My keys and sees only their teams and own keys", async ({ page, browser }) => {
+test("a regular member lands on Home and sees only their teams and own keys", async ({ page, browser }) => {
   const mine = await admin.ensureTeam("s8-mine");
   const elsewhere = await admin.ensureTeam("s8-elsewhere");
   await admin.putMember(mine.id, VIEWER_EMAIL);
@@ -52,25 +52,23 @@ test("a regular member lands on My keys and sees only their teams and own keys",
   await memberKey(browser, MEMBER, elsewhere.id, "s8-hidden-key");
 
   await signIn(page, VIEWER, "/");
-  await expect(page).toHaveURL(/\/my-keys$/);
-  await expect(page.getByRole("heading", { name: "My keys", level: 1 })).toBeVisible();
+  await expect(page).toHaveURL(/\/$/);
+  await expect(page.getByRole("heading", { name: "Home", level: 1 })).toBeVisible();
   await expect((await myKeyRow(page, "s8-mine", "s8-viewer-key"))).toBeVisible();
   await expectKeyPill(page, page.getByTestId("my-keys"), "s8-viewer-key", ["s8-mine", "lw", /[0-9a-f]{8}-[0-9a-f]{4}-/]);
   await expect(page.getByTestId("my-keys")).not.toContainText("s8-other-key");
   await expect(page.getByTestId("team-s8-elsewhere")).toHaveCount(0);
   await expect(page.getByText("s8-hidden-key")).toHaveCount(0);
-  // The navigation shows the self-service page first and no admin page for a plain member.
+  // The navigation shows Home first and no admin page for a plain member.
   const nav = page.getByRole("navigation", { name: "Main" });
-  await expect(nav.getByRole("link").first()).toHaveText("My keys");
+  await expect(nav.getByRole("link").first()).toHaveText("Home");
   await expect(nav.getByRole("link", { name: "Teams", exact: true })).toHaveCount(0);
   await expect(nav.getByRole("link", { name: "Keys", exact: true })).toHaveCount(0);
   await expect(nav.getByRole("link", { name: "Users", exact: true })).toHaveCount(0);
 
-  // The home entry was replaced: Back does not land on / (and bounce forward again).
-  await page.goBack();
-  await expect(page).not.toHaveURL(/\/my-keys$/);
-  await page.goForward();
-  await expect(page).toHaveURL(/\/my-keys$/);
+  // Legacy /my-keys redirects to / with replace.
+  await page.goto("/my-keys");
+  await expect(page).toHaveURL(/\/$/);
 });
 
 test("create with expiry: the secret is shown once and gone after closing", async ({ page }) => {
@@ -438,8 +436,8 @@ test("a hidden page opened by URL explains instead of failing", async ({ page })
   await expect(page.getByTestId("no-access")).toBeVisible();
   await expect(page.getByTestId("state-error")).toHaveCount(0);
   await expect(page.getByRole("table")).toHaveCount(0);
-  await page.getByRole("link", { name: "Go to My keys" }).click();
-  await expect(page).toHaveURL(/\/my-keys$/);
+  await page.getByRole("link", { name: "Go to Home" }).click();
+  await expect(page).toHaveURL(/\/$/);
 });
 
 test("an authorization outage shows a temporary state with retry, not 'no team'", async ({ page, browser }) => {
@@ -460,7 +458,7 @@ test("an authorization outage shows a temporary state with retry, not 'no team'"
       body: JSON.stringify({ ...real, authz_unavailable: true, teams: [] }),
     });
   });
-  await page.goto("/my-keys");
+  await page.goto("/");
   await expect(page.getByTestId("authz-temporary")).toBeVisible();
   await expect(page.getByTestId("authz-unavailable")).toBeVisible();
   await expect(page.getByText(/cannot be verified right now/i)).toBeVisible();
@@ -478,15 +476,20 @@ test("an authorization outage shows a temporary state with retry, not 'no team'"
 
 test("a user on no team sees an empty state, not an empty table", async ({ page }) => {
   await signIn(page, OUTSIDER, "/");
-  await expect(page).toHaveURL(/\/my-keys$/);
+  await expect(page).toHaveURL(/\/$/);
   await expect(page.getByTestId("no-teams")).toContainText("Ask an administrator to add you to a team");
   await expect(page.getByRole("table")).toHaveCount(0);
-  await expect(page.getByText("No tokens.")).toBeVisible();
+  // With no key yet, Connect starts open.
+  await expect(page.getByTestId("connect-guide").getByRole("tab", { name: "OpenAI API" })).toBeVisible();
 });
 
-test("personal access tokens are created and revoked from My keys", async ({ page }) => {
-  await signIn(page, OUTSIDER, "/my-keys");
-  await expect(page.getByRole("heading", { name: "Personal access tokens" })).toBeVisible();
+test("personal access tokens are created and revoked on their own page", async ({ page }) => {
+  await signIn(page, OUTSIDER, "/");
+  await page.getByTestId("principal").click();
+  await page.getByTestId("account-tokens-link").click();
+  await expect(page).toHaveURL(/\/tokens$/);
+  await expect(page.getByRole("heading", { name: "Personal access tokens", level: 1 })).toBeVisible();
+  await expect(page.getByText("No tokens.")).toBeVisible();
   await page.getByRole("button", { name: "New token" }).click();
   await page.getByRole("dialog").getByLabel("Name").fill("s8-pat");
   await page.getByRole("dialog").getByRole("button", { name: "Create token" }).click();
@@ -515,10 +518,9 @@ test("a team admin's own keys rotate and revoke; the team page lists every key",
   await memberKey(browser, VIEWER, team.id, "s8-admin-other");
 
   await signIn(page, TEAM_ADMIN, "/");
-  await expect(page.getByRole("heading", { name: "Usage", level: 1 })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Home", level: 1 })).toBeVisible();
   const nav = page.getByRole("navigation", { name: "Main" });
   await expect(nav.getByRole("link", { name: "Keys", exact: true })).toHaveCount(0);
-  await page.goto("/my-keys");
   const row = (await myKeyRow(page, "s8-admin", "s8-admin-key"));
   await expect(row).toBeVisible();
   await expect(page.getByTestId("my-keys")).not.toContainText("s8-admin-other");
@@ -551,7 +553,8 @@ test("a team admin sees service-account keys in My keys and a member does not", 
     service_account_id: account.id,
   });
 
-  await signIn(page, TEAM_ADMIN, "/my-keys");
+  await signIn(page, TEAM_ADMIN, "/");
+  await page.getByTestId("keys").getByRole("tab", { name: "Service accounts" }).click();
   const section = page.getByTestId("service-account-keys");
   await expect(section).toBeVisible();
   await expect(section.getByRole("cell", { name: "s8-sa-keys", exact: true })).toBeVisible();
@@ -703,7 +706,7 @@ test("a background 401 keeps the one-time secret above the login page", async ({
   await expect(page).toHaveURL(/\/login/);
   await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
   // The open modal hides the page from the accessibility tree, so these must count hidden elements too.
-  await expect(page.getByRole("heading", { name: "My keys", includeHidden: true })).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Home", includeHidden: true })).toHaveCount(0);
   await expect(page.getByRole("navigation", { name: "Main", includeHidden: true })).toHaveCount(0);
   await expect(page.getByTestId("team-s8-401")).toHaveCount(0);
   await expect(secret.getByTestId("secret-value")).toHaveText(value!);
@@ -787,8 +790,8 @@ test("a failed sign-out keeps the page and a later secret still shows", async ({
   );
   await signOut(page);
   await expect(page.getByText("logout failed")).toBeVisible();
-  await expect(page).toHaveURL(/\/my-keys$/);
-  await expect(page.getByRole("heading", { name: "My keys" })).toBeVisible();
+  await expect(page).toHaveURL(/\/$/);
+  await expect(page.getByRole("heading", { name: "Home", level: 1 })).toBeVisible();
 
   await page.getByTestId("team-s8-failed-logout").getByRole("button", { name: "New key" }).click();
   const form = page.getByRole("dialog", { name: "New key in s8-failed-logout" });
@@ -865,8 +868,8 @@ test("two secrets arriving in a row are both shown, the second after the first i
 
   // The My keys create is not held: it shows the first secret while the team one is pending.
   const myKeysMe = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/v1/users/me");
-  await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "My keys" }).click();
-  await expect(page.getByRole("heading", { name: "My keys" })).toBeVisible();
+  await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Home" }).click();
+  await expect(page.getByRole("heading", { name: "Home", level: 1 })).toBeVisible();
   await page.getByTestId("team-s8-two-secrets").getByRole("button", { name: "New key" }).click();
   form = page.getByRole("dialog", { name: "New key in s8-two-secrets" });
   await form.getByLabel("Name").fill("s8-my-secret");
@@ -1182,10 +1185,10 @@ test("screenshots: My keys, no team, the secret and the rotate dialog", async ({
     ["phone-dark", 390, 844, "dark"],
   ] as const) {
     await page.setViewportSize({ width, height });
-    await signIn(page, SHOTS_TOKEN, "/my-keys");
+    await signIn(page, SHOTS_TOKEN, "/");
     await page.evaluate((t) => localStorage.setItem("lumewarp.theme", t), theme);
     await page.reload();
-    await expect(page.getByRole("heading", { name: "My keys", level: 1 })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Home", level: 1 })).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     await shot(page, `s8-my-keys-${label}`, { settle: 300 });
 

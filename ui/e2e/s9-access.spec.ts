@@ -92,7 +92,7 @@ test("a 403 from a permission-dependent read revalidates /users/me", async ({ pa
   await expect.poll(() => meRequests, { timeout: 15_000 }).toBeGreaterThan(1);
 });
 
-test("team detail: an own team is readable and its back link is My keys for a plain member", async ({ page }) => {
+test("team detail: an own team is readable and its back link is Home for a plain member", async ({ page }) => {
   const own = await admin.ensureTeam("s9-own");
   await admin.putMember(own.id, OUTSIDER_EMAIL);
   const forbidden: string[] = [];
@@ -113,8 +113,8 @@ test("team detail: an own team is readable and its back link is My keys for a pl
   await expect(page.getByRole("button", { name: "Edit team" })).toHaveCount(0);
   await expect(page.getByRole("tabpanel").getByText("Policy", { exact: true })).toHaveCount(0);
   await expect(page.getByRole("tabpanel").getByText("Keys per member", { exact: true })).toBeVisible();
-  await page.getByRole("main").getByRole("link", { name: "My keys", exact: true }).click();
-  await expect(page).toHaveURL(/\/my-keys$/);
+  await page.getByRole("main").getByRole("link", { name: "Home", exact: true }).click();
+  await expect(page).toHaveURL(/\/$/);
   expect(forbidden).toEqual([]);
 });
 

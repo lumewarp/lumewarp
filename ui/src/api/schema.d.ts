@@ -4051,6 +4051,11 @@ export interface components {
         };
         /** MeOut */
         MeOut: {
+            /**
+             * Version
+             * @description The control-plane build; the GitHub release tag is `v<version>`.
+             */
+            version: string;
             /** Kind */
             kind: string;
             /** User Id */
@@ -4130,6 +4135,8 @@ export interface components {
             budget: components["schemas"]["MeBudgetOut"];
             /** Playground Gateway Url */
             playground_gateway_url?: string | null;
+            /** Gateway Public Url */
+            gateway_public_url?: string | null;
         };
         /** MemberCreate */
         MemberCreate: {
@@ -5937,6 +5944,11 @@ export interface components {
         };
         /** SessionInfo */
         SessionInfo: {
+            /**
+             * Version
+             * @description The control-plane build; the GitHub release tag is `v<version>`.
+             */
+            version: string;
             /** Oidc Enabled */
             oidc_enabled: boolean;
             /**
@@ -7189,6 +7201,8 @@ export interface components {
             created_at: string;
             /** Playground Gateway Url */
             playground_gateway_url: string | null;
+            /** Gateway Public Url */
+            gateway_public_url: string | null;
             key_min_creator_role: components["schemas"]["KeyMinCreatorRole"];
             /** Key Max Lifetime Seconds */
             key_max_lifetime_seconds: number | null;
@@ -7228,6 +7242,11 @@ export interface components {
              * @description Gateway base URL the Playground forwards to for keys of this zone; null = Playground unavailable there.
              */
             playground_gateway_url?: string | null;
+            /**
+             * Gateway Public Url
+             * @description The gateway base URL users call for this zone, shown in the Admin UI's connect snippets; null = unknown.
+             */
+            gateway_public_url?: string | null;
             /** @description The lowest team role that may create a key in this zone: member, team_admin or org_admin (installation admins always may). */
             key_min_creator_role?: components["schemas"]["KeyMinCreatorRole"] | null;
             /**

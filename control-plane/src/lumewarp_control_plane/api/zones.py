@@ -51,6 +51,7 @@ def _out(row: Zone, settings: Settings) -> ZoneOut:
         archived_at=row.archived_at,
         created_at=row.created_at,
         playground_gateway_url=row.playground_gateway_url,
+        gateway_public_url=row.gateway_public_url,
         key_min_creator_role=row.key_min_creator_role,
         key_max_lifetime_seconds=row.key_max_lifetime_seconds,
         key_expiry_required=row.key_expiry_required,
@@ -62,14 +63,14 @@ def _out(row: Zone, settings: Settings) -> ZoneOut:
     )
 
 
-def _playground_url(value: str | None) -> str | None:
+def _zone_url(field: str, value: str | None) -> str | None:
     if value is None:
         return None
     value = value.strip()
     if not value:
         return None
     if problem := metrics_url_problem(value):
-        raise validation_error("playground_gateway_url", problem)
+        raise validation_error(field, problem)
     return value
 
 
@@ -145,8 +146,8 @@ async def update_zone(
         changes: dict[str, object] = {}
         for field in body.model_fields_set:
             value = getattr(body, field)
-            if field == "playground_gateway_url":
-                value = _playground_url(value)
+            if field in ("playground_gateway_url", "gateway_public_url"):
+                value = _zone_url(field, value)
             setattr(row, field, value)
             changes[field] = value
         await session.flush()

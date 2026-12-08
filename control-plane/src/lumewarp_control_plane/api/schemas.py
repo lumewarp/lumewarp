@@ -1788,6 +1788,7 @@ class MeZoneOut(ApiModel):
     key_count: int
     budget: MeBudgetOut
     playground_gateway_url: str | None = None
+    gateway_public_url: str | None = None
 
 
 class MeTeamOut(ApiModel):
@@ -1832,6 +1833,9 @@ class MeOrgOut(ApiModel):
 
 
 class MeOut(ApiModel):
+    version: str = Field(
+        description="The control-plane build; the GitHub release tag is `v<version>`."
+    )
     kind: str
     user_id: uuid.UUID | None
     email: str | None
@@ -2214,6 +2218,7 @@ class ZoneUpdate(ApiModel):
     name: str | None = Field(default=None, min_length=1, max_length=200)
     color: ZoneColor | None = None
     playground_gateway_url: str | None = None
+    gateway_public_url: str | None = None
     key_min_creator_role: KeyMinCreatorRole | None = None
     key_max_lifetime_seconds: int | None = Field(default=None, gt=0)
     key_expiry_required: bool | None = None
@@ -2231,6 +2236,7 @@ class ZoneOut(ReadModel):
     archived_at: datetime | None
     created_at: datetime
     playground_gateway_url: str | None
+    gateway_public_url: str | None
     key_min_creator_role: KeyMinCreatorRole
     key_max_lifetime_seconds: int | None
     key_expiry_required: bool
