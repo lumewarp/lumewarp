@@ -11,8 +11,8 @@ Keys belong to one zone; use the header switcher to choose the zone before creat
 In the selected zone, Home holds, from top to bottom: **Keys**, **Connect** and **Teams**.
 Your own usage is on the [Usage](../admin/usage-and-audit.md) page, and personal access tokens
 have their own page in the account menu. The
-sidebar footer shows the running control-plane version and links to its GitHub release; the
-same link is under the Login card and in the account menu.
+account menu shows the running control-plane version and links to its GitHub release; the
+same link is under the Login card.
 
 ## My keys
 

@@ -79,12 +79,9 @@ test("version links on Login, sidebar footer and account menu point to the GitHu
   await expect(loginVersion).toHaveText(`v${version}`);
   await expect(loginVersion).toHaveAttribute("href", expectedHref);
 
-  // Signed-in sidebar footer + account menu
+  // Signed-in account menu (the sidebar shows no version)
   await signIn(page, VIEWER, "/");
-  const sidebarVersion = page.getByTestId("sidebar-version-link");
-  await expect(sidebarVersion).toBeVisible();
-  await expect(sidebarVersion).toContainText(`v${version}`);
-  await expect(sidebarVersion).toHaveAttribute("href", expectedHref);
+  await expect(page.getByTestId("sidebar-version-link")).toHaveCount(0);
 
   await page.getByTestId("principal").click();
   const accountVersion = page.getByTestId("account-version-link");

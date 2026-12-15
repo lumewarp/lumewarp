@@ -155,37 +155,6 @@ function NavToggle() {
   );
 }
 
-/** Sidebar footer version link: small muted `vX.Y.Z` when expanded, tag icon when collapsed. */
-function SidebarVersionLink({ version }: { version: string | undefined }) {
-  const { isMobile, state } = useSidebar();
-  if (!version) return null;
-  const collapsed = state === "collapsed" && !isMobile;
-  const releaseLabel = `Lumewarp v${version} release notes`;
-  return (
-    <SidebarMenu>
-      <SidebarMenuItem>
-        <SidebarMenuButton
-          asChild
-          className="text-xs text-muted-foreground hover:text-sidebar-foreground"
-        >
-          <a
-            href={releaseUrl(version)}
-            target="_blank"
-            rel="noopener noreferrer"
-            title={collapsed ? releaseLabel : undefined}
-            aria-label={collapsed ? releaseLabel : undefined}
-            data-testid="sidebar-version-link"
-          >
-            <Tag aria-hidden="true" />
-            <span>v{version}</span>
-            <ExternalLink className="ml-auto size-3 shrink-0 group-data-[collapsible=icon]:hidden" aria-hidden="true" />
-          </a>
-        </SidebarMenuButton>
-      </SidebarMenuItem>
-    </SidebarMenu>
-  );
-}
-
 /** Desktop: collapses the sidebar to its icons and back, at the bottom of the sidebar. */
 function CollapseButton() {
   const { isMobile, open, toggleSidebar } = useSidebar();
@@ -225,13 +194,11 @@ function NavSidebar({
   orgAdmin,
   teamAdmin,
   breakGlass,
-  version,
 }: {
   installationAdmin: boolean;
   orgAdmin: boolean;
   teamAdmin: boolean;
   breakGlass: boolean;
-  version: string | undefined;
 }) {
   const { isMobile, setOpenMobile, state } = useSidebar();
   // Collapsed to icons, a link names itself on hover.
@@ -286,7 +253,6 @@ function NavSidebar({
         </nav>
       </SidebarContent>
       <SidebarFooter className="p-2">
-        <SidebarVersionLink version={version} />
         <CollapseButton />
       </SidebarFooter>
       <SidebarRail />
@@ -483,7 +449,6 @@ export function Layout() {
         orgAdmin={perms.isOrgAdmin}
         teamAdmin={perms.isTeamAdmin}
         breakGlass={me.data?.kind === "break_glass"}
-        version={me.data?.version}
       />
       <div className="flex min-w-0 flex-1 flex-col">
         {/* The header and the status banner stay on screen together while the page scrolls. */}

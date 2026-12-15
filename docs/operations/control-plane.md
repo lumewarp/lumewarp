@@ -209,7 +209,7 @@ pnpm build:cp    # builds the UI and copies it into the control plane's static d
 
 Set `LUMEWARP_DOCS_URL` before `pnpm build:cp` to point Home's manual links at another site;
 the default is `https://lumewarp.github.io/lumewarp/`; the control-plane image takes the same
-value as `--build-arg LUMEWARP_DOCS_URL=…`. The sidebar footer, the Login page and
+value as `--build-arg LUMEWARP_DOCS_URL=…`. The Login page and
 the account menu show the running control-plane version, linked to its GitHub release.
 
 The static mount serves the build at `/`: hashed `assets/*` are immutable, other files are
