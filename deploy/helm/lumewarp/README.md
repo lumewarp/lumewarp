@@ -32,7 +32,7 @@ kubectl -n lumewarp get secret lumewarp-gateway-tokens \
 
 ```sh
 CHART=oci://ghcr.io/lumewarp/charts/lumewarp
-VERSION=0.6.0   # a release; from a checkout use deploy/helm/lumewarp and drop --version
+VERSION=0.6.1   # a release; from a checkout use deploy/helm/lumewarp and drop --version
 
 helm install lumewarp "$CHART" --version "$VERSION" -n lumewarp \
   --set global.encryptionKey.secretName=lumewarp-encryption

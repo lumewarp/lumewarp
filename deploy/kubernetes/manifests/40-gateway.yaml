@@ -6,7 +6,7 @@ metadata:
   labels:
     app.kubernetes.io/name: lumewarp
     app.kubernetes.io/instance: lumewarp
-    app.kubernetes.io/version: "0.6.0"
+    app.kubernetes.io/version: "0.6.1"
     app.kubernetes.io/component: gateway
 data:
   # Control-plane mode only reads the `server:` block from --local-config; upstreams,
@@ -28,7 +28,7 @@ metadata:
   labels:
     app.kubernetes.io/name: lumewarp
     app.kubernetes.io/instance: lumewarp
-    app.kubernetes.io/version: "0.6.0"
+    app.kubernetes.io/version: "0.6.1"
     app.kubernetes.io/component: gateway
 spec:
   type: ClusterIP
@@ -56,7 +56,7 @@ metadata:
   labels:
     app.kubernetes.io/name: lumewarp
     app.kubernetes.io/instance: lumewarp
-    app.kubernetes.io/version: "0.6.0"
+    app.kubernetes.io/version: "0.6.1"
     app.kubernetes.io/component: gateway
 spec:
   replicas: 1
@@ -72,7 +72,7 @@ spec:
         app.kubernetes.io/instance: lumewarp
         app.kubernetes.io/component: gateway
       annotations:
-        checksum/config: 458dc0f833918751588989d08914fde4c18021205d44e50d5a3782dc3c377bd5
+        checksum/config: be40e3a9ab6346ad1cfd24473467a86f2b5d1bc13095d63cca70394cd77837e8
     spec:
       automountServiceAccountToken: false
       securityContext:
@@ -84,7 +84,7 @@ spec:
       terminationGracePeriodSeconds: 35
       containers:
         - name: gateway
-          image: "ghcr.io/lumewarp/lumewarp-gateway:0.6.0"
+          image: "ghcr.io/lumewarp/lumewarp-gateway:0.6.1"
           imagePullPolicy: IfNotPresent
           # The image must put the gateway binary on PATH.
           command:

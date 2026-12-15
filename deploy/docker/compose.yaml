@@ -4,7 +4,7 @@
 name: lumewarp
 
 x-control-plane: &control-plane
-  image: ghcr.io/lumewarp/lumewarp-control-plane:${LUMEWARP_VERSION:-0.6.0}
+  image: ghcr.io/lumewarp/lumewarp-control-plane:${LUMEWARP_VERSION:-0.6.1}
   env_file: .env
   environment:
     LUMEWARP_DATABASE_URL: postgresql+asyncpg://lumewarp:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/lumewarp
@@ -53,7 +53,7 @@ services:
     # gRPC (50051) stays on the compose network: only the gateway uses it.
 
   gateway:
-    image: ghcr.io/lumewarp/lumewarp-gateway:${LUMEWARP_VERSION:-0.6.0}
+    image: ghcr.io/lumewarp/lumewarp-gateway:${LUMEWARP_VERSION:-0.6.1}
     restart: unless-stopped
     command:
       - --control-plane=http://control-plane:50051

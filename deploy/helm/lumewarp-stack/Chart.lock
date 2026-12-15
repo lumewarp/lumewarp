@@ -1,9 +1,9 @@
 dependencies:
 - name: lumewarp
   repository: file://../lumewarp
-  version: 0.6.0
+  version: 0.6.1
 - name: openfga
   repository: https://openfga.github.io/helm-charts
   version: 0.4.1
-digest: sha256:62811e38cfea0eb41f1e6162f5195bae3aaaa39335b2f75a9fcee3d018dc498e
-generated: "2026-12-04T00:10:09.060467156Z"
+digest: sha256:2593a6885b0af333915abbee7376c377d90dbbfd67cecea597c138b1ab418268
+generated: "2026-12-15T16:22:59.786880688Z"
