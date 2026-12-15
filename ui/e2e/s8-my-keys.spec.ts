@@ -370,21 +370,28 @@ test("revoke a key after a confirmation", async ({ page, browser }) => {
   await expect(row.getByRole("button", { name: "Rotate" })).toHaveCount(0);
 });
 
-test("a 409 from the per-member cap is shown as text", async ({ page, browser }) => {
+test("the per-member cap blocks creation up front, and a 409 past it is shown as text", async ({ page, browser }) => {
   const team = await admin.ensureTeam("s8-cap", { max_keys_per_member: 1 });
   await admin.putMember(team.id, VIEWER_EMAIL);
-  await memberKey(browser, VIEWER, team.id, "s8-cap-first");
   await signIn(page, VIEWER);
 
-  const section = await teamDetails(page, "s8-cap");
-  await expect(section).toContainText("1 of 1 non-revoked keys");
-  await section.getByRole("button", { name: "New key" }).click();
+  // The cap is reached elsewhere while the form is open: the server's refusal is the text shown.
+  await (await teamDetails(page, "s8-cap")).getByRole("button", { name: "New key" }).click();
   const form = page.getByRole("dialog", { name: "New key in s8-cap" });
   await form.getByLabel("Name").fill("s8-cap-second");
+  await memberKey(browser, VIEWER, team.id, "s8-cap-first");
   await form.getByRole("button", { name: "Create key" }).click();
   await expect(form.getByRole("alert")).toContainText("member key limit reached (1 per member in zone 'default')");
   await expect(form).toBeVisible();
   await form.getByRole("button", { name: "Cancel" }).click();
+
+  // A page that knows the count says so before the form is filled.
+  await page.reload();
+  const section = await teamDetails(page, "s8-cap");
+  await expect(section).toContainText("1 of 1 non-revoked keys");
+  await section.getByRole("button", { name: "New key" }).click();
+  await expect(form.getByTestId("key-blocked")).toContainText("You are at the limit of 1 non-revoked key per member");
+  await expect(form.getByRole("button", { name: "Create key" })).toBeDisabled();
 });
 
 test("phone: two same-name keys stay identifiable, including the rotate and revoke dialogs", async ({ page, browser }) => {
@@ -576,6 +583,18 @@ test("a team admin sees service-account keys in My keys and a member does not", 
   const secret = page.getByRole("dialog", { name: "API key rotated" });
   await expect(secret.getByTestId("secret-value")).toHaveText(/^lw-/);
   await secret.getByRole("button", { name: /saved it/ }).click();
+
+  // A deactivated account: its key cannot authenticate, so the row says so and nothing offers Resume.
+  await admin.patch(`/service-accounts/${account.id}`, { is_active: false });
+  await page.reload();
+  await page.getByTestId("keys").getByRole("tab", { name: "Service accounts" }).click();
+  await expect(row.getByText("Deactivated", { exact: true })).toBeVisible();
+  await expect(row.getByTestId("sa-deactivated")).toBeVisible();
+  await row.getByRole("button", { name: "Rotate" }).click();
+  await expect(rotate.getByTestId("rotate-notice")).toContainText("The service account is deactivated");
+  await rotate.getByRole("button", { name: "Cancel" }).click();
+  await row.getByRole("button", { name: "Suspend" }).click();
+  await expect(row.getByRole("button", { name: "Resume" })).toHaveAttribute("aria-disabled", "true");
 
   // A plain member is not an administrator: the section and the key never appear.
   await signIn(page, VIEWER, "/my-keys");

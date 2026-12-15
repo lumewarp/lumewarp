@@ -111,7 +111,8 @@ test("team detail: an own team is readable and its back link is Home for a plain
   }
   // Settings are read-only and the team's own policy is not sent to a plain member.
   await expect(page.getByRole("button", { name: "Edit team" })).toHaveCount(0);
-  await expect(page.getByRole("tabpanel").getByText("Policy", { exact: true })).toHaveCount(0);
+  await expect(page.getByRole("tabpanel").getByText("Access", { exact: true })).toHaveCount(0);
+  await expect(page.getByRole("tabpanel").getByText(/^Limits in /)).toHaveCount(0);
   await expect(page.getByRole("tabpanel").getByText("Keys per member", { exact: true })).toBeVisible();
   await page.getByRole("main").getByRole("link", { name: "Home", exact: true }).click();
   await expect(page).toHaveURL(/\/$/);
@@ -129,7 +130,6 @@ test("members: a team admin cannot hand out or take away the admin role", async 
   // The Add member dialog offers no role at all; the server would refuse an admin anyway.
   await page.getByRole("button", { name: "Add member" }).click();
   await expect(dialog(page).getByRole("combobox", { name: "Role", exact: true })).toHaveCount(0);
-  await expect(dialog(page).getByText(/only an org admin can assign a team admin/i)).toBeVisible();
   await dialog(page).getByRole("button", { name: "Cancel" }).click();
 
   // An admin row cannot be removed by a team admin; a plain member row can.
@@ -226,6 +226,7 @@ test("the team key panel still rotates and revokes another member's key", async 
   await expect(row).toBeVisible();
   await expectKeyPill(page, row, "s9-other-key", ["s9-panel", `${created.key.display_prefix}…`, created.key.id]);
   await row.getByRole("button", { name: "Rotate" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Rotate key" }).click();
   const secret = page.getByRole("dialog", { name: "API key rotated" });
   await expect(secret.getByTestId("secret-value")).toHaveText(/^lw-/);
   await secret.getByRole("button", { name: /saved it/ }).click();

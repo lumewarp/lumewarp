@@ -88,22 +88,45 @@ const MIN_ROLE_TEXT = { member: "a member", team_admin: "a team admin", org_admi
 export function keyCreationBlock(
   rules: ZoneKeyRules | undefined,
   zoneLabel: string,
-  { role, inherited, serviceAccount }: { role: "admin" | "member"; inherited?: string | null; serviceAccount: boolean },
+  {
+    role,
+    inherited,
+    serviceAccount,
+    keyCount,
+    perMemberCap,
+  }: {
+    role: "admin" | "member";
+    inherited?: string | null;
+    serviceAccount: boolean;
+    /** The caller's non-revoked user keys in this team and zone, when known. */
+    keyCount?: number | null;
+    /** Effective max non-revoked user keys per member, min(zone, team). Defaults to the zone cap. */
+    perMemberCap?: number | null;
+  },
 ): string | null {
-  if (!rules) return null;
-  const rank = inherited ? 2 : role === "admin" ? 1 : 0;
-  if (!serviceAccount && !rules.user_keys_allowed) return `${zoneLabel} does not allow user keys.`;
-  if (serviceAccount && !rules.service_account_keys_allowed) return `${zoneLabel} does not allow service-account keys.`;
-  if (rank < ROLE_RANK[rules.key_min_creator_role]) return `Keys in ${zoneLabel} can only be created by ${MIN_ROLE_TEXT[rules.key_min_creator_role]} or above.`;
+  if (rules) {
+    const rank = inherited ? 2 : role === "admin" ? 1 : 0;
+    if (!serviceAccount && !rules.user_keys_allowed) return `${zoneLabel} does not allow user keys.`;
+    if (serviceAccount && !rules.service_account_keys_allowed) return `${zoneLabel} does not allow service-account keys.`;
+    if (rank < ROLE_RANK[rules.key_min_creator_role]) return `Keys in ${zoneLabel} can only be created by ${MIN_ROLE_TEXT[rules.key_min_creator_role]} or above.`;
+  }
+  const cap = perMemberCap !== undefined ? perMemberCap : (rules?.key_max_per_member ?? null);
+  if (!serviceAccount && cap != null && keyCount != null && keyCount >= cap) {
+    return `You are at the limit of ${cap} non-revoked ${cap === 1 ? "key" : "keys"} per member in this team in ${zoneLabel}; revoke a key to make room.`;
+  }
   return null;
 }
 
-/** The zone's key rules worth telling the creator, one short sentence each. */
-export function keyRuleNotes(rules: ZoneKeyRules | undefined, zoneLabel: string, perMemberCap: number | null | undefined = rules?.key_max_per_member): string[] {
-  if (!rules) return [];
+/** The effective key rules worth telling the creator, one short sentence each. */
+export function keyRuleNotes(
+  rules: ZoneKeyRules | undefined,
+  zoneLabel: string,
+  perMemberCap: number | null | undefined = rules?.key_max_per_member,
+  maxLifetime: number | null | undefined = rules?.key_max_lifetime_seconds,
+): string[] {
   return [
-    rules.key_max_lifetime_seconds != null ? `Keys in ${zoneLabel} live at most ${fmtLifetime(rules.key_max_lifetime_seconds)}.` : null,
-    rules.key_expiry_required ? `An expiry is required in ${zoneLabel}.` : null,
-    perMemberCap != null ? `At most ${perMemberCap} non-revoked keys per member in ${zoneLabel}.` : null,
+    maxLifetime != null ? `Keys in this team in ${zoneLabel} live at most ${fmtLifetime(maxLifetime)}.` : null,
+    rules?.key_expiry_required && maxLifetime == null ? `An expiry is required in ${zoneLabel}.` : null,
+    perMemberCap != null ? `At most ${perMemberCap} non-revoked keys per member in this team in ${zoneLabel}.` : null,
   ].filter((note): note is string => !!note);
 }

@@ -1,7 +1,7 @@
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
 import { api, type ModelGroup } from "../api";
-import { PageHeader } from "../components/Bits";
+import { NameLabel, PageHeader } from "../components/Bits";
 import { ConfirmDialog } from "../components/Confirm";
 import { CreateButton, RowActions } from "../components/RowActions";
 import { SearchBox } from "../components/Search";
@@ -47,7 +47,7 @@ export function ModelGroups() {
             sort: (a, b) => a.name.localeCompare(b.name),
             cell: (g) => (
               <Link to="/model-groups/$groupId" params={{ groupId: g.id }} className="font-semibold hover:underline">
-                {g.name}
+                <NameLabel kind="group" name={g.name} />
               </Link>
             ),
           },

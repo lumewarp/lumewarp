@@ -279,7 +279,8 @@ test("cookie session: CSRF on writes, inline member errors, key owner state, log
   const keyRow = page.locator("tr", { hasText: "orphaned-key" });
   await expect(keyRow).toContainText("owner removed from team");
   await expect(keyRow.getByRole("button", { name: "Resume" })).toBeDisabled();
-  await expect(keyRow.getByRole("button", { name: "Resume" })).toHaveAttribute("title", /owner is inactive/i);
+  await keyRow.getByRole("button", { name: "Resume" }).hover();
+  await expect(page.getByRole("tooltip")).toContainText(/owner is inactive/i);
 
   let logoutCsrf: string | undefined;
   await page.route("**/api/v1/session/logout", async (route) => {
@@ -456,12 +457,11 @@ test("team, member, service-account, and key flows", async ({ page, browser, req
   await expect(viewerPage.getByRole("tab", { name: "Service accounts", exact: true })).toHaveCount(0);
   await viewerPage.getByRole("tab", { name: "Settings" }).click();
   await expect(viewerPage.getByRole("button", { name: "Edit team" })).toHaveCount(0);
-  await expect(viewerPage.getByText("Team settings are read-only for members.")).toBeVisible();
 
   // The team key list is forced to the member's own keys: the service account's key is absent.
   await viewerPage.getByRole("tab", { name: "Keys" }).click();
   await expect(viewerPage.locator("tr", { hasText: "service-key" })).toHaveCount(0);
-  await expect(viewerPage.getByText("No keys in this team.")).toBeVisible();
+  await expect(viewerPage.getByText(/^No keys in this team in /)).toBeVisible();
   await viewerPage.getByRole("button", { name: "New key" }).click();
   await dialog(viewerPage).getByLabel("Name").fill("personal-key");
   await dialog(viewerPage).getByRole("button", { name: "Create key" }).click();

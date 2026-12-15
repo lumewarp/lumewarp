@@ -86,13 +86,14 @@ export type Recovery = { self: boolean; adminSuspended: boolean; reactivate: boo
  * `canSelfResume` is `canResumeKey` from hooks.ts (which already includes the owner-active check).
  * The reactivation sentence comes from the key's current `owner_active`, never from the historical
  * suspension reason: a reactivated owner with `owner_deactivated` still needs an administrator.
+ * A key does not carry its service account's state, so callers that know it pass `accountDeactivated`.
  */
-export function recoveryCondition(key: Key, canSelfResume: boolean): Recovery | null {
+export function recoveryCondition(key: Key, canSelfResume: boolean, accountDeactivated = false): Recovery | null {
   if (!suspended(key)) return null;
   return {
     self: canSelfResume,
     adminSuspended: key.suspended_reason === "admin",
-    reactivate: !canSelfResume && key.owner_active === false,
+    reactivate: !canSelfResume && (key.owner_active === false || accountDeactivated),
   };
 }
 
@@ -122,28 +123,35 @@ function graceEnd(key: Key, graceSeconds: number, now: Date) {
  * neither. The older-grace warning uses the server's retained previous secret, so a suspended key is
  * told its retention ends at once without claiming the older secret works now.
  */
-export function rotationConfirmation(key: Key, graceSeconds: number, canSelfResume: boolean, now = new Date()) {
+export function rotationConfirmation(key: Key, graceSeconds: number, canSelfResume: boolean, accountDeactivated = false, now = new Date()) {
   const parts: string[] = [];
-  const recovery = recoveryCondition(key, canSelfResume);
+  const recovery = recoveryCondition(key, canSelfResume, accountDeactivated);
+  const usable = keyUsable(key) && !accountDeactivated;
   if (recovery) parts.push(recoverySentence(recovery));
+  else if (accountDeactivated) parts.push("The service account is deactivated: no secret of this key works until it is reactivated.");
   const expiry = expiryText(key);
   if (expiry) parts.push(expiry);
   if (hasPreviousSecret(key)) {
     const until = fmtDateTime(key.previous_key_expires_at!);
     parts.push(
-      keyUsable(key)
+      usable
         ? `This key already has a previous secret in grace until ${until}. Rotating now ends that grace immediately: the older secret stops working right away.`
-        : `This key still has a previous secret kept until ${until}. Rotating now ends that retention immediately: the older secret will not be available if the key is resumed.`,
+        : `This key still has a previous secret kept until ${until}. Rotating now ends that retention immediately: the older secret will not come back with the key.`,
     );
   }
   if (graceSeconds === 0) {
     parts.push("The old secret stops working right away.");
-  } else if (keyUsable(key)) {
+  } else if (usable) {
     parts.push(`The old secret keeps working until ${fmtDateTime(graceEnd(key, graceSeconds, now).toISOString())}, or the key's expiry if sooner.`);
   } else if (suspended(key)) {
     parts.push(
       `The old secret is kept until ${fmtDateTime(graceEnd(key, graceSeconds, now).toISOString())}, ` +
         "but neither secret can be used while the key is suspended.",
+    );
+  } else if (!isExpired(key)) {
+    parts.push(
+      `The old secret is kept until ${fmtDateTime(graceEnd(key, graceSeconds, now).toISOString())}, ` +
+        "but neither secret can be used while the service account is deactivated.",
     );
   } else {
     parts.push("The old secret has already expired with the key.");
@@ -152,15 +160,17 @@ export function rotationConfirmation(key: Key, graceSeconds: number, canSelfResu
 }
 
 /** The success dialog: every condition that keeps the new secret unusable, not just the grace window. */
-export function rotationNote(key: Key, canSelfResume: boolean) {
+export function rotationNote(key: Key, canSelfResume: boolean, accountDeactivated = false) {
   const parts: string[] = [];
-  const recovery = recoveryCondition(key, canSelfResume);
+  const recovery = recoveryCondition(key, canSelfResume, accountDeactivated);
   if (recovery) {
     parts.push(
       recovery.self
         ? "The new secret will not work until this key is resumed. Rotating does not resume it; use Resume."
         : `The new secret will not work until an administrator resumes this key.${recovery.reactivate ? " The account must be reactivated first." : ""}`,
     );
+  } else if (accountDeactivated) {
+    parts.push("The new secret will not work until the service account is reactivated.");
   }
   if (isExpired(key)) {
     parts.push("The new secret is still expired. Rotating does not extend the expiry; edit it to make the new secret usable.");
@@ -175,10 +185,13 @@ export function rotationNote(key: Key, canSelfResume: boolean) {
 }
 
 /** The row note. Never claims a secret works for a suspended or expired key. */
-export function rotationRowNote(key: Key, canSelfResume: boolean) {
-  if (inGrace(key)) return graceText(key);
+export function rotationRowNote(key: Key, canSelfResume: boolean, accountDeactivated = false) {
+  if (inGrace(key)) {
+    if (!accountDeactivated) return graceText(key);
+    return `Previous secret kept until ${fmtDateTime(key.previous_key_expires_at!)}; neither secret works until the service account is reactivated.`;
+  }
   if (suspended(key) && hasPreviousSecret(key)) {
-    const recovery = recoveryCondition(key, canSelfResume);
+    const recovery = recoveryCondition(key, canSelfResume, accountDeactivated);
     const how = recovery?.self
       ? "use Resume to make the new secret usable"
       : `an administrator must resume the key${recovery?.reactivate ? " after the account is reactivated" : ""}`;

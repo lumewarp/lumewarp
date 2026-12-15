@@ -192,6 +192,44 @@ test("adding a member: the User Combobox sends the picked user id", async ({ pag
   await expect(page.getByRole("cell", { name: picked.email, exact: true })).toBeVisible();
 });
 
+test("rotating a key from the team Keys tab shows the new secret and keeps the old one in grace", async ({ page, request }) => {
+  const team = await post<{ id: string; name: string }>(request, "/teams", { name: "s6-rotate", org_id: await ensureOrg(request, admin) });
+  const account = await post<{ id: string }>(request, `/teams/${team.id}/service-accounts`, { name: "s6-rotate-agent", description: "Rotation" });
+  await post(request, `/teams/${team.id}/keys`, { name: "s6-rotate-key", service_account_id: account.id });
+
+  await signIn(page);
+  await page.goto(`/teams/${team.id}`);
+  await page.getByRole("tab", { name: "Keys", exact: true }).click();
+  const row = page.getByRole("row").filter({ hasText: "s6-rotate-key" });
+  await expect(row).toHaveCount(1);
+  await row.getByRole("button", { name: "Rotate", exact: true }).click();
+
+  // The dialog starts with no grace, and choosing one changes the confirmation before the request.
+  const rotate = page.getByRole("dialog", { name: /^Rotate/ });
+  await expect(rotate.getByTestId("rotate-notice")).toHaveText("The old secret stops working right away.");
+  await pick(rotate, "Old secret", "1 hour");
+  await expect(rotate.getByTestId("rotate-notice")).toContainText(/keeps working until/i);
+  await rotate.getByRole("button", { name: "Rotate key" }).click();
+
+  const secret = page.getByRole("dialog", { name: "API key rotated" });
+  await expect(secret.getByTestId("secret-value")).toHaveText(/^lw-/);
+  await expect(secret.getByTestId("secret-note")).toContainText(/previous secret works until/i);
+  await secret.getByRole("button", { name: /saved it/ }).click();
+  // The row behind the dialog now reports the remaining grace for the old secret.
+  await expect(row.getByTestId("grace")).toContainText(/Old secret works until/i);
+});
+
+test("the team Usage tab covers the current UTC month and groups by owner, key or day × requested name", async ({ page, request }) => {
+  const team = await post<{ id: string; name: string }>(request, "/teams", { name: "s6-usage", org_id: await ensureOrg(request, admin) });
+  await signIn(page);
+  await page.goto(`/teams/${team.id}`);
+  await page.getByRole("tab", { name: "Usage", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Usage this month", level: 2 })).toBeVisible();
+  await expect(page.getByRole("combobox", { name: "Group by", exact: true })).toContainText("Owner");
+  const groups = await optionNames(page, "Group by");
+  for (const name of ["Owner", "Key", "Day × requested name"]) expect(groups).toContain(name);
+});
+
 test("key actions at 390 px: the table scrolls inside its card and the last action can be reached, without the page scrolling sideways", async ({ page, request }) => {
   const team = await post<{ id: string; name: string }>(request, "/teams", { name: "s6-phone-keys", org_id: await ensureOrg(request, admin) });
   const account = await post<{ id: string }>(request, `/teams/${team.id}/service-accounts`, { name: "s6-phone-agent", description: "Phone" });

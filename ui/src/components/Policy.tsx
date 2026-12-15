@@ -1,10 +1,18 @@
 import { api, type McpGrant, type ModelAccess, type PolicyOut, type Team, type ZoneLimitsOut } from "../api";
+import { GaugeIcon, LetterTextIcon, WalletIcon, type LucideIcon } from "lucide-react";
+
+import { NAME_ICON, type NameKind } from "../lib/nameKind";
 import { useZone } from "../zone";
-import { nanoToUsd, usdToNano, fmtUsd } from "./Bits";
+import { fmtNumber, fmtUsd, nanoToUsd, usdToNano } from "./Bits";
 import { NumberField } from "./Form";
+import { Badge } from "./ui/badge";
 import { HelpTip } from "./ui/help-tip";
+import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
 import { PermissionPicker } from "./PermissionPicker";
 import { AgentGrants, McpGrants, type TargetScope } from "./TargetGrants";
+
+/** A level's policy as the API returns it, with its limits per zone. */
+export type PolicyWithLimits = PolicyOut & { limits_by_zone?: Record<string, ZoneLimitsOut> };
 
 /** Policy form state shared by teams and key owners; budgets are edited in USD. */
 export interface PolicyValues {
@@ -44,7 +52,7 @@ const accessFrom = (access: ModelAccess | undefined, isTeam: boolean): ModelAcce
 export const zoneLimits = (p: { limits_by_zone?: Record<string, ZoneLimitsOut> } | undefined, zone: string): ZoneLimitsOut =>
   p?.limits_by_zone?.[zone] ?? {};
 
-export const policyFrom = (p: PolicyOut & { limits_by_zone?: Record<string, ZoneLimitsOut> }, isTeam = false, zone = ""): PolicyValues => ({
+export const policyFrom = (p: PolicyWithLimits, isTeam: boolean, zone: string): PolicyValues => ({
   model_access: accessFrom(p.model_access, isTeam),
   allowed_models: p.allowed_models,
   allowed_groups: [...(p.allowed_groups ?? [])],
@@ -90,13 +98,15 @@ export const policyBody = (v: PolicyValues) => ({
 /** Server field names -> form field names, for `useForm().run`. */
 export const POLICY_ALIAS = { budget_nano_usd: "budget_usd" } as const;
 
+const LIMIT_SYNC_HINT = "Counted per gateway unless gateways share a Redis namespace.";
+
 interface Props {
   values: PolicyValues;
   errors: Partial<Record<keyof PolicyValues, string>>;
   set<K extends keyof PolicyValues>(k: K, v: PolicyValues[K]): void;
-  /** A team or an org: its first choice is `all` rather than `inherit`. */
+  /** A team: its first choice is `all` rather than `inherit`. An org counts as one too. */
   isTeam?: boolean;
-  /** The org's own policy, the root: only there does `all` mean every name. */
+  /** The org's own policy, the root: only there does `all` mean every name. Implies `isTeam`. */
   isOrg?: boolean;
   /** The team a member or service account belongs to: its names bound what can be picked. */
   team?: Team;
@@ -113,7 +123,8 @@ function targetScope(p: PolicyOut | undefined) {
   };
 }
 
-export function PolicyFields({ values, errors, set, isTeam, isOrg, team, parent }: Props) {
+export function PolicyFields({ values, errors, set, isTeam: teamLevel, isOrg, team, parent }: Props) {
+  const isTeam = teamLevel || isOrg;
   // Names a level may hand down: a team's list is bounded by its org's effective models, a member's by the team's.
   const scope = (isTeam ? parent?.effective_models : team?.effective_models) ?? null;
   // A member or service account narrows its team; a team narrows its org.
@@ -128,17 +139,11 @@ export function PolicyFields({ values, errors, set, isTeam, isOrg, team, parent 
         Limits in {zone.zone?.name || zone.id}
         <HelpTip text="Limits and budget apply to this zone only; switch zones in the header to set another." label="Limits" />
       </div>
-      <NumberField label="Requests per minute" value={values.rpm_limit} onChange={(v) => set("rpm_limit", v)} error={errors.rpm_limit} hint="Shared across gateways that use the same Redis namespace; otherwise counted per gateway." />
-      <NumberField label="Tokens per minute" value={values.tpm_limit} onChange={(v) => set("tpm_limit", v)} error={errors.tpm_limit} hint="Shared across gateways that use the same Redis namespace; otherwise counted per gateway." />
+      <NumberField label="Requests per minute" value={values.rpm_limit} onChange={(v) => set("rpm_limit", v)} error={errors.rpm_limit} hint={LIMIT_SYNC_HINT} />
+      <NumberField label="Tokens per minute" value={values.tpm_limit} onChange={(v) => set("tpm_limit", v)} error={errors.tpm_limit} hint={LIMIT_SYNC_HINT} />
       <NumberField label="Monthly budget (USD)" value={values.budget_usd} onChange={(v) => set("budget_usd", v)} error={errors.budget_usd} step="any" hint="Requests are blocked once spend reaches the budget." />
     </>
   );
-}
-
-/** How one level's target grants read in a table: every name (only an org), inherited, or how many. */
-function targets(access: ModelAccess, count: number, what: string, isOrg: boolean) {
-  if (access === "list") return `${count} ${what}${count === 1 ? "" : "s"}`;
-  return access === "all" && isOrg ? `all ${what}s` : `inherits ${what}s`;
 }
 
 /** "2 models", "1 model + 1 group": what a level's own list holds. */
@@ -150,25 +155,63 @@ function models(p: PolicyOut) {
 }
 
 /**
- * One-line summary of a level's policy for tables; limits are the header zone's. Below the org, `all` keeps
- * whatever the level above allows, so it reads as inherited.
+ * What a level may call, in every zone, as one colored pill per kind like Home: `All` (only an org's `all`),
+ * `Inherit` (below the org `all` keeps what the level above allows) or how many it lists.
  */
-export function PolicySummary({ p, isOrg = false }: { p: PolicyOut & { limits_by_zone?: Record<string, ZoneLimitsOut> }; isOrg?: boolean }) {
-  const zone = useZone().id;
-  const limits = zoneLimits(p, zone);
-  const parts = [
-    p.model_access === "list" ? models(p) : p.model_access === "all" && isOrg ? "all models" : "inherits models",
-    targets(p.mcp_access ?? "inherit", p.mcp_servers?.length ?? 0, "MCP server", isOrg),
-    targets(p.a2a_access ?? "inherit", p.a2a_agents?.length ?? 0, "agent", isOrg),
-    limits.rpm_limit != null && `${limits.rpm_limit} rpm`,
-    limits.tpm_limit != null && `${limits.tpm_limit} tpm`,
-  ].filter(Boolean);
-  return <span className="text-muted-foreground">{parts.join(" · ")}</span>;
+export function AccessSummary({ p, isOrg = false }: { p: PolicyOut; isOrg?: boolean }) {
+  const one = (access: ModelAccess, count: number) => (access === "list" ? String(count) : access === "all" && isOrg ? "All" : "Inherit");
+  const modelCount = p.allowed_models.length + (p.allowed_groups?.length ?? 0);
+  const pills: [string, NameKind, ModelAccess, number, "info" | "ok" | "warn", string][] = [
+    ["Models", "model", p.model_access, modelCount, "info", models(p)],
+    ["MCP servers", "mcp", p.mcp_access ?? "inherit", p.mcp_servers?.length ?? 0, "ok", `${p.mcp_servers?.length ?? 0} MCP servers`],
+    ["A2A agents", "agent", p.a2a_access ?? "inherit", p.a2a_agents?.length ?? 0, "warn", `${p.a2a_agents?.length ?? 0} agents`],
+  ];
+  return (
+    <span className="flex flex-wrap gap-1.5">
+      {pills.map(([label, kind, access, count, tone, listText]) => {
+        const Icon = NAME_ICON[kind];
+        const text = one(access, count);
+        const detail = access === "list" ? listText : text === "All" ? "all, including ones added later" : "whatever the level above allows";
+        return (
+          <Tooltip key={kind}>
+            <TooltipTrigger asChild>
+              <Badge variant={access === "list" && count === 0 ? "muted" : tone} aria-label={`${label}: ${detail}`} tabIndex={0}>
+                <Icon aria-hidden="true" />
+                {text}
+              </Badge>
+            </TooltipTrigger>
+            <TooltipContent>{`${label}: ${detail}`}</TooltipContent>
+          </Tooltip>
+        );
+      })}
+    </span>
+  );
 }
 
-export function Budget({ p }: { p: { limits_by_zone?: Record<string, ZoneLimitsOut> } }) {
-  const zone = useZone().id;
-  return <span className="tabular-nums">{fmtUsd(zoneLimits(p, zone).budget_nano_usd, "no limit")}</span>;
+/** A level's rpm, tpm and budget in the header zone, one icon pill per limit that is set. */
+export function LimitsSummary({ p }: { p: { limits_by_zone?: Record<string, ZoneLimitsOut> } }) {
+  const limits = zoneLimits(p, useZone().id);
+  const pills: [string, LucideIcon, string, string][] = [];
+  if (limits.rpm_limit != null) pills.push(["Requests per minute", GaugeIcon, fmtNumber(limits.rpm_limit), " rpm"]);
+  if (limits.tpm_limit != null) pills.push(["Tokens per minute", LetterTextIcon, fmtNumber(limits.tpm_limit), " tpm"]);
+  if (limits.budget_nano_usd != null) pills.push(["Monthly budget", WalletIcon, fmtUsd(limits.budget_nano_usd), " budget"]);
+  if (!pills.length) return <span className="text-muted-foreground">no limits</span>;
+  return (
+    <span className="flex flex-wrap gap-1.5 tabular-nums">
+      {pills.map(([label, Icon, value, unit]) => (
+        <Tooltip key={label}>
+          <TooltipTrigger asChild>
+            <Badge variant="muted" tabIndex={0}>
+              <Icon aria-hidden="true" />
+              {value}
+              <span className="sr-only">{unit}</span>
+            </Badge>
+          </TooltipTrigger>
+          <TooltipContent>{`${label}: ${value}`}</TooltipContent>
+        </Tooltip>
+      ))}
+    </span>
+  );
 }
 
 /** Whether the limit and budget fields differ, so a save writes them only when they were edited. */

@@ -1,8 +1,9 @@
+import { useQueries } from "@tanstack/react-query";
 import { BanIcon, BotIcon, BoxesIcon, CableIcon, ChevronDownIcon, ChevronRightIcon, PauseIcon, PencilIcon, PlayIcon, PlusIcon, RefreshCwIcon } from "lucide-react";
 import { lazy, Suspense, useState, type ComponentProps, type ReactNode } from "react";
 
 import { api, type Key, type Me } from "../api";
-import { Badge, fmtDate, fmtUsd, InheritedBadge, KeyBadge, ModelPill, PageHeader, SuspendedReason } from "../components/Bits";
+import { Badge, fmtDate, fmtUsd, InheritedBadge, KeyBadge, ModelPill, NameLabel, PageHeader, SuspendedReason } from "../components/Bits";
 import { ConfirmDialog } from "../components/Confirm";
 import { ConnectGuide } from "../components/ConnectGuide";
 import { IconAction } from "../components/RowActions";
@@ -236,7 +237,7 @@ function McpAccess({ team }: { team: Team }) {
     <div className="flex max-h-28 flex-col gap-1 overflow-y-auto pr-1" data-testid="mcp-servers" role="list" aria-label="MCP servers">
       {team.mcp_servers.map((grant) => (
         <span key={grant.server} role="listitem" className="[overflow-wrap:anywhere]">
-          <UiBadge variant="muted">{grant.server}</UiBadge>{" "}
+          <UiBadge variant="muted"><NameLabel kind="mcp" name={grant.server} /></UiBadge>{" "}
           <span className="text-xs text-muted-foreground">
             {grant.all_tools ? "all tools" : grant.tools.length ? grant.tools.join(", ") : "no tools"}
           </span>
@@ -260,7 +261,7 @@ function AgentAccess({ team }: { team: Team }) {
     <div className="flex max-h-28 flex-wrap gap-1 overflow-y-auto pr-1" data-testid="callable-agents" role="list" aria-label="A2A agents">
       {team.agents.map((name) => (
         <UiBadge key={name} variant="muted" role="listitem">
-          {name}
+          <NameLabel kind="agent" name={name} />
         </UiBadge>
       ))}
     </div>
@@ -466,6 +467,7 @@ function KeysTable({
           key={editing.id}
           target={editing}
           lifetime={editingTeam.key_limits.max_member_key_lifetime_seconds}
+          requiredExpiry={editingTeam.key_limits.max_member_key_lifetime_seconds !== null || !!editingTeam.by_zone?.[editing.zone]?.key_rules.key_expiry_required}
           cap={editingTeam.limits}
           onClose={() => setEditing(null)}
         />
@@ -690,7 +692,7 @@ function CreateKeyDialog({
     (secret) => onCreated(secret),
   );
   const rules = team?.by_zone?.[zone.id]?.key_rules;
-  const blocked = team ? keyCreationBlock(rules, zoneLabel, { role: team.role === "admin" ? "admin" : "member", inherited: team.inherited_from, serviceAccount: false }) : null;
+  const blocked = team ? keyCreationBlock(rules, zoneLabel, { role: team.role === "admin" ? "admin" : "member", inherited: team.inherited_from, serviceAccount: false, keyCount: team.key_limits.key_count, perMemberCap: team.key_limits.max_keys_per_member }) : null;
   const notes = keyRuleNotes(rules, zoneLabel);
   const lifetime = team?.key_limits.max_member_key_lifetime_seconds ?? null;
   const max = lifetime === null ? undefined : lastExpiryDay(lifetime);
@@ -761,7 +763,9 @@ function CreateKeyDialog({
         error={form.errors.expires}
         note={
           lifetime === null
-            ? "Empty means the key never expires."
+            ? rules?.key_expiry_required
+              ? `Required in ${zoneLabel}.`
+              : "Empty means the key never expires."
             : `Optional. This team limits member keys to ${fmtLifetime(lifetime)}; empty uses that limit. The latest day is ${max}.`
         }
       />
@@ -806,6 +810,7 @@ function ServiceAccountKeys({
   onRetry: () => void;
 }) {
   const perms = useCan();
+  const zone = useZone();
   const showSecret = useShowSecret();
   const [editing, setEditing] = useState<Key | null>(null);
   const [rotating, setRotating] = useState<Key | null>(null);
@@ -825,6 +830,17 @@ function ServiceAccountKeys({
         (a.service_account_name ?? "").localeCompare(b.service_account_name ?? "") ||
         b.created_at.localeCompare(a.created_at),
     );
+  // A key does not say whether its account is deactivated; only the accounts of teams with rows here are read.
+  const accounts = useQueries({
+    queries: [...new Set((rows ?? []).map((key) => key.team_id))].map((teamId) => ({
+      queryKey: ["service-accounts", teamId],
+      queryFn: () => api.serviceAccounts(teamId),
+    })),
+    combine: (results) => results.flatMap((result) => result.data ?? []),
+  });
+  const deactivated = new Set(accounts.filter((account) => !account.is_active).map((account) => account.id));
+  const accountDeactivated = (key: Key) => !!key.service_account_id && deactivated.has(key.service_account_id);
+  const canResumeHere = (key: Key) => perms.canResumeKey(key) && !accountDeactivated(key);
   return (
     <section className={bare ? undefined : "mb-6"} aria-label="Service account keys" data-testid="service-account-keys">
       {!bare && (
@@ -867,14 +883,20 @@ function ServiceAccountKeys({
             key: "state",
             header: "State",
             cell: (key) => {
-              const note = rotationRowNote(key, perms.canResumeKey(key));
+              const note = rotationRowNote(key, canResumeHere(key), accountDeactivated(key));
+              const saDeactivated = accountDeactivated(key);
               return (
                 <span className="flex flex-col gap-0.5 [overflow-wrap:anywhere]">
                   <span>
-                    <KeyBadge k={key} />
+                    {saDeactivated && key.lifecycle === "active" ? <Badge tone="muted">Deactivated</Badge> : <KeyBadge k={key} />}
                     <SuspendedReason reason={key.suspended_reason} />
                     <RuleViolationBadge keyRef={key} />
                   </span>
+                  {saDeactivated && (
+                    <span className="text-xs text-muted-foreground" data-testid="sa-deactivated">
+                      Service account deactivated
+                    </span>
+                  )}
                   {note && <span className="text-xs text-muted-foreground">{note}</span>}
                 </span>
               );
@@ -888,7 +910,7 @@ function ServiceAccountKeys({
               if (key.lifecycle === "revoked") return <span className="text-muted-foreground">—</span>;
               const canManage = perms.canManageKey(key);
               const suspended = key.lifecycle === "suspended";
-              const canResume = suspended && perms.canResumeKey(key);
+              const canResume = suspended && canResumeHere(key);
               return (
                 <div className="flex justify-end gap-0.5 whitespace-nowrap">
                   <IconAction label="Edit" icon={PencilIcon} disabled={!canManage} onClick={() => setEditing(key)} />
@@ -897,6 +919,7 @@ function ServiceAccountKeys({
                     label={suspended ? "Resume" : "Suspend"}
                     icon={suspended ? PlayIcon : PauseIcon}
                     disabled={suspended ? !canResume : !canManage}
+                    reason={suspended && accountDeactivated(key) ? "Cannot resume because the service account is deactivated" : undefined}
                     onClick={() => void setLifecycle({ key, lifecycle: suspended ? "active" : "suspended" })}
                   />
                   <IconAction
@@ -912,13 +935,23 @@ function ServiceAccountKeys({
           },
         ]}
       />
-      {editing && <KeyEditDialog target={editing} onClose={() => setEditing(null)} />}
+      {editing && (
+        <KeyEditDialog
+          key={editing.id}
+          target={editing}
+          lifetime={zone.zone?.key_max_lifetime_seconds}
+          requiredExpiry={zone.zone?.key_max_lifetime_seconds != null || !!zone.zone?.key_expiry_required}
+          onClose={() => setEditing(null)}
+        />
+      )}
       <RotateKeyDialog
         target={rotating}
         onClose={() => setRotating(null)}
+        canResume={canResumeHere}
+        accountDeactivated={accountDeactivated}
         onRotated={(value, key) => {
           setRotating(null);
-          showSecret({ value, title: "API key rotated", note: rotationNote(key, perms.canResumeKey(key)) });
+          showSecret({ value, title: "API key rotated", note: rotationNote(key, canResumeHere(key), accountDeactivated(key)) });
         }}
       />
       <ConfirmDialog

@@ -7,7 +7,7 @@ import { Badge, fmtDate, fmtUsd, InheritedBadge, PageHeader } from "../component
 import { ConfirmDialog } from "../components/Confirm";
 import { GuardrailBindings } from "../components/Guardrails";
 import { FormDialog, required, TextField, useForm } from "../components/Form";
-import { blankPolicy, Budget, limitsChanged, PolicyFields, policyBody, policyFrom, PolicySummary, POLICY_ALIAS, saveZoneLimits, type PolicyValues } from "../components/Policy";
+import { AccessSummary, blankPolicy, LimitsSummary, limitsChanged, PolicyFields, policyBody, policyFrom, POLICY_ALIAS, saveZoneLimits, type PolicyValues } from "../components/Policy";
 import { useZone } from "../zone";
 import { CreateButton, RowActions } from "../components/RowActions";
 import { DataTable } from "../components/Table";
@@ -59,7 +59,7 @@ function OrgEditor({ org, onClose }: { org: Org | "new"; onClose: () => void }) 
         error={form.errors.name}
         autoFocus
       />
-      <PolicyFields values={form.values} errors={form.errors} set={form.set} isTeam isOrg />
+      <PolicyFields values={form.values} errors={form.errors} set={form.set} isOrg />
 
     </FormDialog>
   );
@@ -149,6 +149,8 @@ export function Orgs() {
   const navigate = useNavigate();
   const teams = useTeams();
   const orgs = useOrgs(perms.isOrgAdmin);
+  const zoneState = useZone();
+  const zoneLabel = zoneState.zone?.name || zoneState.id;
   const [editing, setEditing] = useState<Org | "new" | null>(null);
   const [deleting, setDeleting] = useState<Org | null>(null);
   const remove = useMut((id: string) => api.deleteOrg(id), "Org archived");
@@ -186,8 +188,8 @@ export function Orgs() {
             ),
           },
           { key: "teams", header: "Teams", align: "right", cell: (org) => liveTeams(org.id).toLocaleString() },
-          { key: "policy", header: "Policy", cell: (org) => <PolicySummary p={org} isOrg /> },
-          { key: "budget", header: "Budget", cell: (org) => <Budget p={org} /> },
+          { key: "access", header: "Access", cell: (org) => <AccessSummary p={org} isOrg /> },
+          { key: "limits", header: `Limits in ${zoneLabel}`, cell: (org) => <LimitsSummary p={org} /> },
           {
             key: "actions",
             header: "",
@@ -305,10 +307,10 @@ export function OrgDetail() {
           <DescriptionDetails>
             <Badge tone={data.deleted_at ? "danger" : "ok"}>{data.deleted_at ? "Archived" : "Active"}</Badge>
           </DescriptionDetails>
-          <DescriptionTerm>Policy</DescriptionTerm>
-          <DescriptionDetails><PolicySummary p={data} isOrg /></DescriptionDetails>
-          <DescriptionTerm>Budget</DescriptionTerm>
-          <DescriptionDetails><Budget p={data} /></DescriptionDetails>
+          <DescriptionTerm>Access</DescriptionTerm>
+          <DescriptionDetails><AccessSummary p={data} isOrg /></DescriptionDetails>
+          <DescriptionTerm>Limits in {zoneLabel}</DescriptionTerm>
+          <DescriptionDetails><LimitsSummary p={data} /></DescriptionDetails>
           <DescriptionTerm>Created</DescriptionTerm>
           <DescriptionDetails>{fmtDate(data.created_at)}</DescriptionDetails>
         </DescriptionList>
@@ -344,7 +346,7 @@ export function OrgDetail() {
               </Link>
             ),
           },
-          { key: "policy", header: "Policy", cell: (team) => (hasPolicy(team) ? <PolicySummary p={team} /> : "—") },
+          { key: "policy", header: "Access", cell: (team) => (hasPolicy(team) ? <AccessSummary p={team} /> : "—") },
           {
             key: "actions",
             header: "",

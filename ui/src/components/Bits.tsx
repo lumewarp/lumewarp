@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 
 import type { Key, Schemas } from "../api";
 import { TYPE_ICON, typeLabel } from "../lib/modelType";
+import { NAME_ICON, type NameKind } from "../lib/nameKind";
 import { Badge as ShadcnBadge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { HelpTip } from "./ui/help-tip";
@@ -64,6 +65,17 @@ export function TypeBadge({ type }: { type: Schemas["ModelType"] | null | undefi
   );
 }
 
+/** A catalog, MCP or agent name with the icon of its kind; `code` sets the name in monospace. */
+export function NameLabel({ kind, name, code = false, className }: { kind: NameKind; name: string; code?: boolean; className?: string }) {
+  const Icon = NAME_ICON[kind];
+  return (
+    <span className={`inline-flex min-w-0 items-center gap-1.5${className ? ` ${className}` : ""}`}>
+      <Icon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+      {code ? <code className="min-w-0 truncate">{name}</code> : <span className="min-w-0 truncate">{name}</span>}
+    </span>
+  );
+}
+
 /** A model name with its type's icon; the type label is read out and shown on hover. */
 export function ModelPill({ name, type }: { name: string; type: Schemas["ModelType"] | null | undefined }) {
   const Icon = type ? TYPE_ICON[type] : null;
@@ -76,10 +88,25 @@ export function ModelPill({ name, type }: { name: string; type: Schemas["ModelTy
   );
 }
 
+const INHERITED_TEXT: Record<Schemas["InheritedFrom"], string> = {
+  installation: "Inherited from installation admin",
+  org: "Inherited from org admin",
+};
+
 /** Marks an admin listed by inheritance: from the installation role or from the team's org. */
 export function InheritedBadge({ from }: { from: Schemas["InheritedFrom"] | null | undefined }) {
   if (!from) return null;
-  return <ShadcnBadge variant="muted">inherit</ShadcnBadge>;
+  const text = INHERITED_TEXT[from];
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <span tabIndex={0} aria-label={text} className="inline-flex rounded-md focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none">
+          <ShadcnBadge variant="muted">inherit</ShadcnBadge>
+        </span>
+      </TooltipTrigger>
+      <TooltipContent>{text}</TooltipContent>
+    </Tooltip>
+  );
 }
 
 const SUSPENDED_REASONS: Record<string, string> = {
