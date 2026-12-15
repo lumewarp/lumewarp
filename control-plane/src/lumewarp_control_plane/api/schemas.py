@@ -1925,12 +1925,12 @@ class UsageRowOut(ApiModel):
     collects Served by. Default/scope-only grouping does not collect catalog refs.
 
     `called` is the catalog identity of what the client called (the alias, else the
-    router, else the model, else the literal `requested`), labelled with its current
-    name; `called_kind` says which and `called_names` lists every literal spelling
-    seen, so a rename merges. `status_class` buckets the HTTP status, `outcome` is the
-    gateway outcome and `fallback` is the grouped fallback flag. `date` is the calendar
-    day in the query's `tz`, and `hour` is the aware instant of that zone's one-hour bucket
-    start (serialized in UTC).
+    router, else the model), labelled with its current name; `called_kind` says which
+    and `called_names` lists every literal spelling seen, so a rename merges. Names the
+    catalog does not have merge into one `Others` row of kind `unknown`. `status_class`
+    buckets the HTTP status, `outcome` is the gateway outcome and `fallback` is the
+    grouped fallback flag. `date` is the calendar day in the query's `tz`, and `hour` is
+    the aware instant of that zone's one-hour bucket start (serialized in UTC).
 
     `error_count` and `total_duration_ms` describe how the group's requests ended
     (an error outcome, or a 4xx/5xx status that is not a client cancellation;
@@ -1966,19 +1966,22 @@ class UsageRowOut(ApiModel):
         default=None,
         description=(
             "Current name of the called catalog item; only when `called` is grouped."
-            " An unknown or rejected name keeps its literal spelling."
+            " Names without a live catalog item are merged under `Others`."
         ),
     )
     called_kind: Literal["model", "alias", "router", "unknown"] | None = Field(
         default=None,
         description=(
             "What the called name is: `alias` wins over the `router` behind it, then"
-            " `model`; `unknown` when no live catalog item matched."
+            " `model`; `unknown` is the merged `Others` row of names no live catalog item matched."
         ),
     )
     called_names: list[str] = Field(
         default_factory=list,
-        description="Literal called spellings in the group, so a rename merges into one row.",
+        description=(
+            "Literal called spellings in the group, so a rename merges into one row; at most 50"
+            " for the `Others` row."
+        ),
     )
     model: str | None = None
     model_id: uuid.UUID | None = None
@@ -2074,10 +2077,14 @@ class UsageLeaderboardRowOut(ApiModel):
     )
     called: str | None = Field(
         default=None,
-        description="The called catalog item's current name; only for `by=called`.",
+        description=(
+            "The called catalog item's current name, or `Others` for the merged names without"
+            " a live catalog item; only for `by=called`."
+        ),
     )
     called_kind: Literal["model", "alias", "router", "unknown"] | None = Field(
-        default=None, description="What the called item is; only for `by=called`."
+        default=None,
+        description="What the called item is, `unknown` for `Others`; only for `by=called`.",
     )
     team_id: uuid.UUID | None = Field(
         default=None,

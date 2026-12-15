@@ -627,6 +627,7 @@ async def test_called_dimension_and_zone_grouping(client, committed) -> None:
     pool_name = f"pool-{uuid.uuid4().hex}"
     alias_name = f"nick-{uuid.uuid4().hex}"
     unknown = f"missing-{uuid.uuid4().hex}"
+    typo = f"typo-{uuid.uuid4().hex}"
     model = await make_model(committed, model_name)
     pool = await make_router(committed, pool_name, members=[model])
     alias = await make_alias(committed, alias_name, pool)
@@ -652,6 +653,7 @@ async def test_called_dimension_and_zone_grouping(client, committed) -> None:
                 model_id=model.id,
             ),
             called_event(key, requested=unknown, model=""),
+            called_event(key, requested=typo, model=""),
         ]
     )
     await committed.commit()
@@ -659,7 +661,7 @@ async def test_called_dimension_and_zone_grouping(client, committed) -> None:
     response = query(client, group_by="zone,called", team_id=str(team.id))
     assert response.status_code == 200, response.text
     rows = response.json()["items"]
-    # One row per called item: the server does not add a second zone column.
+    # One row per catalog item; names the catalog does not have merge into one Others row.
     assert len(rows) == 4
     assert {row["zone"] for row in rows} == {key.zone}
     by_called = {row["called"]: row for row in rows}
@@ -669,10 +671,12 @@ async def test_called_dimension_and_zone_grouping(client, committed) -> None:
     ) == ("model", [model_name])
     assert by_called[alias_name]["called_kind"] == "alias"
     assert by_called[pool_name]["called_kind"] == "router"
+    assert unknown not in by_called and typo not in by_called
     assert (
-        by_called[unknown]["called_kind"],
-        by_called[unknown]["called_names"],
-    ) == ("unknown", [unknown])
+        by_called["Others"]["called_kind"],
+        by_called["Others"]["called_names"],
+        by_called["Others"]["requests"],
+    ) == ("unknown", sorted([unknown, typo]), 2)
 
     # `called` is not routing detail: a plain member groups by it and sees the team totals.
     member, member_token = await user_with_token(committed)
@@ -684,7 +688,7 @@ async def test_called_dimension_and_zone_grouping(client, committed) -> None:
         model_name,
         alias_name,
         pool_name,
-        unknown,
+        "Others",
     }
 
 
