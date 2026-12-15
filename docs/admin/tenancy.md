@@ -55,6 +55,23 @@ accounts) and keys. This page describes tenancy; zone-specific limits and budget
   non-revoked ones again after reactivation). Archiving a team deactivates all of its
   accounts.
 
+## The team page
+
+A team's page has **Members**, **Service accounts**, **Keys**, **Usage** and **Settings**
+tabs. Grants are global while limits and budgets belong to the selected zone: the Members
+and Service accounts tables show **Access** (grants, the same in every zone) and
+**Limits in \<zone\>** (rpm, tpm and budget of the selected zone), and the per-zone limits,
+budget and member defaults on Settings apply to it. **New team** takes the same member key
+limits (`max_keys_per_member` and `max_member_key_lifetime_seconds`) as Settings.
+
+On the **Keys** tab, **Rotate** opens a dialog that offers no grace, 1 hour or 24 hours for
+the old secret; while that grace runs, the key's Status cell says when the old secret stops
+working. A key of a deactivated service account is marked in the same cell. **New key** is
+blocked at the effective per-member cap (the lower of the zone and team caps) once the caller
+holds that many non-revoked user keys in this team in the selected zone; service-account keys
+do not count. The **Usage** tab covers LLM traffic in the current UTC month in the selected zone and totals
+requests, tokens and spend, grouped by owner, key or day × requested name.
+
 ## Removing people
 
 Removing a member suspends that member's user-owned keys in the team

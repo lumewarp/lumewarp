@@ -1,12 +1,12 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQueries } from "@tanstack/react-query";
 import { BanIcon, BotIcon, BoxesIcon, CableIcon, ChevronDownIcon, ChevronRightIcon, PauseIcon, PencilIcon, PlayIcon, PlusIcon, RefreshCwIcon } from "lucide-react";
 import { lazy, Suspense, useState, type ComponentProps, type ReactNode } from "react";
 
 import { api, type Key, type Me } from "../api";
-import { Badge, fmtDate, fmtUsd, InheritedBadge, KeyBadge, ModelPill, PageHeader, SuspendedReason } from "../components/Bits";
+import { Badge, fmtDate, fmtUsd, InheritedBadge, KeyBadge, ModelPill, NameLabel, PageHeader, SuspendedReason } from "../components/Bits";
 import { ConfirmDialog } from "../components/Confirm";
-import { Dialog } from "../components/Dialog";
-import { CreateButton, IconAction } from "../components/RowActions";
+import { ConnectGuide } from "../components/ConnectGuide";
+import { IconAction } from "../components/RowActions";
 import { FormDialog, required, SelectField, TextField, useForm } from "../components/Form";
 import { blankKeyLimits, KeyLimitFields, keyLimitsBody, keyCreationBlock, keyRuleNotes, type KeyLimitValues } from "../components/KeyLimits";
 import { RuleViolationBadge } from "../components/KeyPill";
@@ -15,13 +15,13 @@ import { DataTable } from "../components/Table";
 import { Alert, AlertDescription } from "../components/ui/alert";
 import { Badge as UiBadge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
-import { CodeBlock } from "../components/ui/code-block";
 import { Card } from "../components/ui/card";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "../components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../components/ui/tooltip";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../components/ui/table";
 import { HelpTip } from "../components/ui/help-tip";
 import { useAction, useCan, useMe, useMut, useOwnKeys, useSecretMut } from "../hooks";
-import { runTokenSecretMutation } from "../lib/keySecret";
+import { cn } from "../lib/utils";
 import { useShowSecret } from "../components/SecretProvider";
 import { AuthzTemporary, BreakGlassNoKeys, CheckFailed, PageLoading } from "./Access";
 import { blankKeyModels, KeyModels, keyModelsBody, type KeyModelState } from "../components/keyModels";
@@ -80,12 +80,14 @@ function inZone(team: Team, zone: string): Team {
  * A self-service page: the caller's own keys in one table, then every team they may hold keys in
  * (memberships first, then teams administered by inheritance) with what a key there can do.
  */
-export function MyKeys() {
+export function Home() {
   const me = useMe();
   const zone = useZone();
   const administered = (me.data?.teams ?? []).filter((team) => team.role === "admin");
   const keys = useOwnKeys(administered.length > 0);
   const [creating, setCreating] = useState<{ team: Team | null } | null>(null);
+  // Connect starts open for someone with no key of their own yet, collapsed otherwise, until toggled.
+  const [connectOpen, setConnectOpen] = useState<boolean | null>(null);
   const showSecret = useShowSecret();
   if (me.isPending) return <PageLoading label="Loading your access…" />;
   if (me.error && !me.data) {
@@ -96,41 +98,61 @@ export function MyKeys() {
     );
   }
   const teams = orderTeams(me.data?.teams ?? []).map((team) => inZone(team, zone.id));
-  const blocked = !!me.data?.authz_unavailable || me.data?.kind === "break_glass" || teams.length === 0;
+  const isBreakGlass = me.data?.kind === "break_glass";
+  const blocked = !!me.data?.authz_unavailable || isBreakGlass || teams.length === 0;
+  const teamIds = new Set(teams.map((team) => team.team_id));
+  const ownKeys = keys.data?.filter((key) => key.owner_kind === "user" && teamIds.has(key.team_id) && key.lifecycle !== "revoked");
+  const connect = (
+    <ConnectGuide
+      open={connectOpen ?? (teams.length === 0 || (!!ownKeys && ownKeys.length === 0))}
+      onOpenChange={setConnectOpen}
+    />
+  );
+  const keyTableProps = { keys: keys.data, loading: keys.isPending, error: keys.error, onRetry: () => void keys.refetch() };
   return (
     <>
       <PageHeader
-        title="My keys"
+        title="Home"
         hint="Keys, limits and budgets are those of the zone chosen in the header; a secret is shown only once, when a key is created or rotated."
         actions={blocked ? undefined : <Button onClick={() => setCreating({ team: teams.length === 1 ? teams[0] : null })}>New key</Button>}
       />
       {me.error && me.data && <CheckFailed onRetry={() => void me.refetch()} />}
       {me.data?.authz_unavailable ? (
         <AuthzTemporary onRetry={() => void me.refetch()} />
-      ) : me.data?.kind === "break_glass" ? (
+      ) : isBreakGlass ? (
         <BreakGlassNoKeys />
       ) : teams.length === 0 ? (
-        <NoTeams />
+        <>
+          <NoTeams />
+          <div className="mt-6">{connect}</div>
+        </>
       ) : (
         <>
-          <KeysTable
-            teams={teams}
-            keys={keys.data}
-            loading={keys.isPending}
-            error={keys.error}
-            onRetry={() => void keys.refetch()}
-          />
-          {administered.length > 0 && (
-            <ServiceAccountKeys
-              teams={administered}
-              keys={keys.data}
-              loading={keys.isPending}
-              error={keys.error}
-              onRetry={() => void keys.refetch()}
-            />
+          {administered.length > 0 ? (
+            <section className="mb-6" aria-labelledby="keys-title" data-testid="keys">
+              <Tabs defaultValue="mine" className="gap-0">
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+                  <h2 id="keys-title" className="m-0">
+                    Keys
+                  </h2>
+                  <TabsList>
+                    <TabsTrigger value="mine">My keys</TabsTrigger>
+                    <TabsTrigger value="service">Service accounts</TabsTrigger>
+                  </TabsList>
+                </div>
+                <TabsContent value="mine">
+                  <KeysTable bare teams={teams} {...keyTableProps} />
+                </TabsContent>
+                <TabsContent value="service">
+                  <ServiceAccountKeys bare teams={administered} {...keyTableProps} />
+                </TabsContent>
+              </Tabs>
+            </section>
+          ) : (
+            <KeysTable teams={teams} {...keyTableProps} />
           )}
+          {connect}
           <TeamsTable teams={teams} onNewKey={(team) => setCreating({ team })} />
-          {me.data?.user_id && <MyUsage teams={teams} userId={me.data.user_id} />}
           <CreateKeyDialog
             teams={teams}
             team={creating?.team ?? null}
@@ -140,7 +162,6 @@ export function MyKeys() {
           />
         </>
       )}
-      <PersonalAccessTokens />
     </>
   );
 }
@@ -216,7 +237,7 @@ function McpAccess({ team }: { team: Team }) {
     <div className="flex max-h-28 flex-col gap-1 overflow-y-auto pr-1" data-testid="mcp-servers" role="list" aria-label="MCP servers">
       {team.mcp_servers.map((grant) => (
         <span key={grant.server} role="listitem" className="[overflow-wrap:anywhere]">
-          <UiBadge variant="muted">{grant.server}</UiBadge>{" "}
+          <UiBadge variant="muted"><NameLabel kind="mcp" name={grant.server} /></UiBadge>{" "}
           <span className="text-xs text-muted-foreground">
             {grant.all_tools ? "all tools" : grant.tools.length ? grant.tools.join(", ") : "no tools"}
           </span>
@@ -240,7 +261,7 @@ function AgentAccess({ team }: { team: Team }) {
     <div className="flex max-h-28 flex-wrap gap-1 overflow-y-auto pr-1" data-testid="callable-agents" role="list" aria-label="A2A agents">
       {team.agents.map((name) => (
         <UiBadge key={name} variant="muted" role="listitem">
-          {name}
+          <NameLabel kind="agent" name={name} />
         </UiBadge>
       ))}
     </div>
@@ -304,7 +325,10 @@ function KeysTable({
   loading,
   error,
   onRetry,
+  bare = false,
 }: {
+  /** Inside the Keys tabs: the tab names the table, so no heading of its own. */
+  bare?: boolean;
   teams: Team[];
   keys: Key[] | undefined;
   loading: boolean;
@@ -333,17 +357,24 @@ function KeysTable({
   const withKeys = teams.filter((team) => keys?.some((key) => key.owner_kind === "user" && key.team_id === team.team_id));
   const editingTeam = editing ? byId.get(editing.team_id) : undefined;
   return (
-    <section className="mb-6" aria-label="Keys" data-testid="my-keys">
-      {multiple && withKeys.length > 1 && (
-        <div className="mb-3 w-full max-w-56">
-          <SelectField
-            label="Team"
-            value={teamFilter}
-            onChange={setTeamFilter}
-            options={[{ value: "", label: "All teams" }, ...withKeys.map((team) => ({ value: team.team_id, label: team.team_name }))]}
-          />
-        </div>
-      )}
+    <section className={bare ? undefined : "mb-6"} aria-labelledby={bare ? undefined : "my-keys-title"} aria-label={bare ? "My keys" : undefined} data-testid="my-keys">
+      <div className={cn("flex flex-wrap items-end justify-between gap-3", (!bare || (multiple && withKeys.length > 1)) && "mb-3")}>
+        {!bare && (
+          <h2 id="my-keys-title" className="m-0">
+            My keys
+          </h2>
+        )}
+        {multiple && withKeys.length > 1 && (
+          <div className="w-full max-w-56">
+            <SelectField
+              label="Team"
+              value={teamFilter}
+              onChange={setTeamFilter}
+              options={[{ value: "", label: "All teams" }, ...withKeys.map((team) => ({ value: team.team_id, label: team.team_name }))]}
+            />
+          </div>
+        )}
+      </div>
       <DataTable
         rows={own}
         loading={loading}
@@ -436,6 +467,7 @@ function KeysTable({
           key={editing.id}
           target={editing}
           lifetime={editingTeam.key_limits.max_member_key_lifetime_seconds}
+          requiredExpiry={editingTeam.key_limits.max_member_key_lifetime_seconds !== null || !!editingTeam.by_zone?.[editing.zone]?.key_rules.key_expiry_required}
           cap={editingTeam.limits}
           onClose={() => setEditing(null)}
         />
@@ -660,7 +692,7 @@ function CreateKeyDialog({
     (secret) => onCreated(secret),
   );
   const rules = team?.by_zone?.[zone.id]?.key_rules;
-  const blocked = team ? keyCreationBlock(rules, zoneLabel, { role: team.role === "admin" ? "admin" : "member", inherited: team.inherited_from, serviceAccount: false }) : null;
+  const blocked = team ? keyCreationBlock(rules, zoneLabel, { role: team.role === "admin" ? "admin" : "member", inherited: team.inherited_from, serviceAccount: false, keyCount: team.key_limits.key_count, perMemberCap: team.key_limits.max_keys_per_member }) : null;
   const notes = keyRuleNotes(rules, zoneLabel);
   const lifetime = team?.key_limits.max_member_key_lifetime_seconds ?? null;
   const max = lifetime === null ? undefined : lastExpiryDay(lifetime);
@@ -731,7 +763,9 @@ function CreateKeyDialog({
         error={form.errors.expires}
         note={
           lifetime === null
-            ? "Empty means the key never expires."
+            ? rules?.key_expiry_required
+              ? `Required in ${zoneLabel}.`
+              : "Empty means the key never expires."
             : `Optional. This team limits member keys to ${fmtLifetime(lifetime)}; empty uses that limit. The latest day is ${max}.`
         }
       />
@@ -766,7 +800,9 @@ function ServiceAccountKeys({
   loading,
   error,
   onRetry,
+  bare = false,
 }: {
+  bare?: boolean;
   teams: Team[];
   keys: Key[] | undefined;
   loading: boolean;
@@ -774,6 +810,7 @@ function ServiceAccountKeys({
   onRetry: () => void;
 }) {
   const perms = useCan();
+  const zone = useZone();
   const showSecret = useShowSecret();
   const [editing, setEditing] = useState<Key | null>(null);
   const [rotating, setRotating] = useState<Key | null>(null);
@@ -793,14 +830,25 @@ function ServiceAccountKeys({
         (a.service_account_name ?? "").localeCompare(b.service_account_name ?? "") ||
         b.created_at.localeCompare(a.created_at),
     );
+  // A key does not say whether its account is deactivated; only the accounts of teams with rows here are read.
+  const accounts = useQueries({
+    queries: [...new Set((rows ?? []).map((key) => key.team_id))].map((teamId) => ({
+      queryKey: ["service-accounts", teamId],
+      queryFn: () => api.serviceAccounts(teamId),
+    })),
+    combine: (results) => results.flatMap((result) => result.data ?? []),
+  });
+  const deactivated = new Set(accounts.filter((account) => !account.is_active).map((account) => account.id));
+  const accountDeactivated = (key: Key) => !!key.service_account_id && deactivated.has(key.service_account_id);
+  const canResumeHere = (key: Key) => perms.canResumeKey(key) && !accountDeactivated(key);
   return (
-    <section className="mb-6" aria-labelledby="sa-keys-title" data-testid="service-account-keys">
-      <div className="mb-3 flex items-center gap-1">
-        <h2 id="sa-keys-title" className="m-0">
-          Service account keys
-        </h2>
-        <HelpTip label="Service account keys" text="Keys of service accounts in the teams you administer." />
-      </div>
+    <section className={bare ? undefined : "mb-6"} aria-label="Service account keys" data-testid="service-account-keys">
+      {!bare && (
+        <div className="mb-3 flex items-center gap-1">
+          <h2 className="m-0">Service account keys</h2>
+          <HelpTip label="Service account keys" text="Keys of service accounts in the teams you administer." />
+        </div>
+      )}
       <DataTable
         rows={rows}
         loading={loading}
@@ -835,14 +883,20 @@ function ServiceAccountKeys({
             key: "state",
             header: "State",
             cell: (key) => {
-              const note = rotationRowNote(key, perms.canResumeKey(key));
+              const note = rotationRowNote(key, canResumeHere(key), accountDeactivated(key));
+              const saDeactivated = accountDeactivated(key);
               return (
                 <span className="flex flex-col gap-0.5 [overflow-wrap:anywhere]">
                   <span>
-                    <KeyBadge k={key} />
+                    {saDeactivated && key.lifecycle === "active" ? <Badge tone="muted">Deactivated</Badge> : <KeyBadge k={key} />}
                     <SuspendedReason reason={key.suspended_reason} />
                     <RuleViolationBadge keyRef={key} />
                   </span>
+                  {saDeactivated && (
+                    <span className="text-xs text-muted-foreground" data-testid="sa-deactivated">
+                      Service account deactivated
+                    </span>
+                  )}
                   {note && <span className="text-xs text-muted-foreground">{note}</span>}
                 </span>
               );
@@ -856,7 +910,7 @@ function ServiceAccountKeys({
               if (key.lifecycle === "revoked") return <span className="text-muted-foreground">—</span>;
               const canManage = perms.canManageKey(key);
               const suspended = key.lifecycle === "suspended";
-              const canResume = suspended && perms.canResumeKey(key);
+              const canResume = suspended && canResumeHere(key);
               return (
                 <div className="flex justify-end gap-0.5 whitespace-nowrap">
                   <IconAction label="Edit" icon={PencilIcon} disabled={!canManage} onClick={() => setEditing(key)} />
@@ -865,6 +919,7 @@ function ServiceAccountKeys({
                     label={suspended ? "Resume" : "Suspend"}
                     icon={suspended ? PlayIcon : PauseIcon}
                     disabled={suspended ? !canResume : !canManage}
+                    reason={suspended && accountDeactivated(key) ? "Cannot resume because the service account is deactivated" : undefined}
                     onClick={() => void setLifecycle({ key, lifecycle: suspended ? "active" : "suspended" })}
                   />
                   <IconAction
@@ -880,13 +935,23 @@ function ServiceAccountKeys({
           },
         ]}
       />
-      {editing && <KeyEditDialog target={editing} onClose={() => setEditing(null)} />}
+      {editing && (
+        <KeyEditDialog
+          key={editing.id}
+          target={editing}
+          lifetime={zone.zone?.key_max_lifetime_seconds}
+          requiredExpiry={zone.zone?.key_max_lifetime_seconds != null || !!zone.zone?.key_expiry_required}
+          onClose={() => setEditing(null)}
+        />
+      )}
       <RotateKeyDialog
         target={rotating}
         onClose={() => setRotating(null)}
+        canResume={canResumeHere}
+        accountDeactivated={accountDeactivated}
         onRotated={(value, key) => {
           setRotating(null);
-          showSecret({ value, title: "API key rotated", note: rotationNote(key, perms.canResumeKey(key)) });
+          showSecret({ value, title: "API key rotated", note: rotationNote(key, canResumeHere(key), accountDeactivated(key)) });
         }}
       />
       <ConfirmDialog
@@ -898,181 +963,5 @@ function ServiceAccountKeys({
         onClose={() => setRevoking(null)}
       />
     </section>
-  );
-}
-
-function MyUsage({ teams, userId }: { teams: Team[]; userId: string }) {
-  const [teamId, setTeamId] = useState(teams[0].team_id);
-  const team = teams.find((item) => item.team_id === teamId) ?? teams[0];
-  const now = new Date();
-  const from = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString();
-  const to = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1)).toISOString();
-  const usage = useQuery({
-    queryKey: ["my-usage", team.team_id, userId, from, to],
-    queryFn: () => api.usage({ team_id: team.team_id, user_id: userId, from, to, group_by: "day,requested" }),
-  });
-  return (
-    <section className="mt-6" aria-labelledby="my-usage-title">
-      <div className="mb-3 flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h2 id="my-usage-title" className="m-0">
-            My usage
-          </h2>
-          <p className="mt-1 text-sm text-muted-foreground">Your requests this month in {team.team_name}.</p>
-        </div>
-        {teams.length > 1 && (
-          <div className="w-full max-w-56">
-            <SelectField
-              label="Team"
-              value={teamId}
-              onChange={setTeamId}
-              options={teams.map((item) => ({ value: item.team_id, label: item.team_name }))}
-            />
-          </div>
-        )}
-      </div>
-      <DataTable
-        rows={usage.data}
-        loading={usage.isPending}
-        error={usage.error}
-        onRetry={() => void usage.refetch()}
-        rowKey={(row) => [row.date, row.requested].join("|")}
-        empty="No usage in this month yet."
-        pageSize={5}
-        columns={[
-          { key: "date", header: "Date", cell: (row) => row.date ?? "—" },
-          { key: "requested", header: "Requested", cell: (row) => row.requested ?? "—" },
-          {
-            key: "requests",
-            header: "Requests",
-            align: "right",
-            cell: (row) => row.requests.toLocaleString(),
-          },
-          {
-            key: "tokens",
-            header: "Tokens",
-            align: "right",
-            cell: (row) => row.total_tokens.toLocaleString(),
-          },
-          { key: "cost", header: "Cost", align: "right", cell: (row) => fmtUsd(row.cost_nano_usd) },
-        ]}
-      />
-    </section>
-  );
-}
-
-/** When a personal access token minted here stops authenticating; the API has no maximum. */
-const TOKEN_EXPIRY = [
-  { value: "none", label: "No expiry" },
-  { value: "30", label: "30 days" },
-  { value: "90", label: "90 days" },
-];
-
-const tokenExpiry = (choice: string) =>
-  choice === "none" ? null : new Date(Date.now() + Number(choice) * 86_400_000).toISOString();
-
-function PersonalAccessTokens() {
-  const me = useMe();
-  const list = useQuery({ queryKey: ["tokens"], queryFn: () => api.tokens(), enabled: me.data?.kind !== "break_glass" && !!me.data?.user_id });
-  const showSecret = useShowSecret();
-  const [creating, setCreating] = useState(false);
-  const [connecting, setConnecting] = useState(false);
-  const [revoking, setRevoking] = useState<string | null>(null);
-  const form = useForm({ name: "", expiry: "90" }, { name: required("Name") });
-  const create = useMut((body: { name: string; expires_at: string | null }) =>
-    runTokenSecretMutation(() => api.createToken(body), (value) => showSecret({ value, title: "Token created" })),
-  );
-  const revoke = useMut((id: string) => api.revokeToken(id), "Token revoked");
-
-  if (me.data && !me.data.user_id) return <><h2 className="mt-6">Personal access tokens</h2><p className="text-muted-foreground">The break-glass session is not tied to a user, so it has no personal access tokens.</p></>;
-  return (
-    <>
-      <div className="mt-6 mb-3 flex flex-wrap items-center justify-between gap-2">
-        <h2 className="m-0">Personal access tokens</h2>
-        <div className="flex flex-wrap items-center gap-2">
-          <Button variant="outline" onClick={() => setConnecting(true)}>
-            Connect an MCP client
-          </Button>
-          <CreateButton
-            onClick={() => {
-              form.reset();
-              setCreating(true);
-            }}
-          >
-            New token
-          </CreateButton>
-        </div>
-      </div>
-      <DataTable
-        rows={list.data}
-        loading={list.isPending}
-        error={list.error}
-        onRetry={() => void list.refetch()}
-        rowKey={(r) => r.id}
-        empty="No tokens."
-        columns={[
-          { key: "name", header: "Name", cell: (r) => (<><strong>{r.name}</strong> <code className="text-muted-foreground">{r.display_prefix}…</code></>) },
-          { key: "created", header: "Created", cell: (r) => fmtDate(r.created_at) },
-          { key: "expires", header: "Expires", cell: (r) => fmtDate(r.expires_at) },
-          { key: "used", header: "Last used", cell: (r) => fmtDate(r.last_used_at) },
-          { key: "actions", header: "", cell: (r) => (r.revoked_at ? <Badge>Revoked</Badge> : <div className="flex justify-end gap-1.5 whitespace-nowrap"><Button variant="ghost" size="sm" className="text-destructive hover:bg-destructive/10 hover:text-destructive" onClick={() => setRevoking(r.id)}>Revoke</Button></div>) },
-        ]}
-      />
-      <FormDialog
-        open={creating}
-        title="New personal access token"
-        submitLabel="Create token"
-        onClose={() => setCreating(false)}
-        onSubmit={() =>
-          form.validate()
-            ? form.run(() => create.mutateAsync({ name: form.values.name, expires_at: tokenExpiry(form.values.expiry) }))
-            : false
-        }
-      >
-        <TextField label="Name" value={form.values.name} onChange={(v) => form.set("name", v)} error={form.errors.name} autoFocus placeholder="laptop" />
-        <SelectField label="Expiry" value={form.values.expiry} onChange={(value) => form.set("expiry", value)} options={TOKEN_EXPIRY} />
-      </FormDialog>
-      <McpConnectDialog open={connecting} onClose={() => setConnecting(false)} />
-      <ConfirmDialog open={!!revoking} title="Revoke token" confirmLabel="Revoke" message="Anything using this token stops working immediately." onConfirm={() => revoke.mutateAsync(revoking!)} onClose={() => setRevoking(null)} />
-    </>
-  );
-}
-
-/** The control plane serves the MCP server next to the UI, so the snippet follows the page's origin. */
-function McpConnectDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const endpoint = `${window.location.origin}/mcp`;
-  const claudeCode = `claude mcp add --transport http lumewarp ${endpoint} --header "Authorization: Bearer <TOKEN>"`;
-  const mcpJson = JSON.stringify(
-    { mcpServers: { lumewarp: { type: "http", url: endpoint, headers: { Authorization: "Bearer <TOKEN>" } } } },
-    null,
-    2,
-  );
-  return (
-    <Dialog open={open} onClose={onClose} title="Connect an MCP client">
-      <div className="flex flex-col gap-4 text-sm">
-        <p className="m-0 text-muted-foreground">
-          Use a personal access token from above: it carries your full permissions, so give it an expiry.
-        </p>
-        <section className="flex min-w-0 flex-col gap-1.5">
-          <h3 className="m-0 font-semibold">Endpoint</h3>
-          <CodeBlock code={endpoint} label="endpoint URL" />
-        </section>
-        <section className="flex min-w-0 flex-col gap-1.5">
-          <h3 className="m-0 font-semibold">Claude Code</h3>
-          <CodeBlock code={claudeCode} label="Claude Code command" />
-        </section>
-        <section className="flex min-w-0 flex-col gap-1.5">
-          <h3 className="m-0 font-semibold">Cursor / VS Code</h3>
-          <CodeBlock code={mcpJson} label="Cursor and VS Code mcp.json" />
-        </section>
-        <section className="flex min-w-0 flex-col gap-1.5">
-          <h3 className="m-0 font-semibold">claude.ai connector</h3>
-          <p className="m-0 text-muted-foreground">
-            Add a custom connector with the endpoint URL above and set its Request headers to{" "}
-            <code className="font-mono text-xs">Authorization: Bearer &lt;TOKEN&gt;</code>.
-          </p>
-        </section>
-      </div>
-    </Dialog>
   );
 }

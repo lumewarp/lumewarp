@@ -30,7 +30,7 @@ upstream's error is wrapped in that envelope with its message kept.
 | --- | --- | --- |
 | 400 | The request is malformed, or the name is of another model type than the endpoint. | Fix the request. |
 | 400 `content_policy_violation` | A guardrail in `enforce` mode denied the request; its message is the guardrail's text. | Do not retry the same request. Change it, or ask the operator which content it refuses. |
-| 401 `invalid_api_key` | The key is missing, unknown, expired, suspended or revoked. | Check the key under **My keys**. Do not retry. |
+| 401 `invalid_api_key` | The key is missing, unknown, expired, suspended or revoked. | Check the key in **My keys** on Home. Do not retry. |
 | 403 `model_not_allowed` | The name exists but your key is not granted it. | Ask a team admin. `GET /v1/models` lists what you may call. |
 | 404 `model_not_found` | Nothing has that name. | Check the spelling against `GET /v1/models`. |
 | 429 `rate_limit_exceeded` | A requests-per-minute or tokens-per-minute limit is used up. | Wait `Retry-After` seconds, then retry. |
@@ -45,7 +45,7 @@ upstream's error is wrapped in that envelope with its message kept.
 
 A key can be limited in requests per minute and tokens per minute, at four levels: its
 org, its team, its owner and the key itself. The lowest value applies in the key's zone,
-and the same org or team can have different limits in another zone. **My keys** shows your
+and the same org or team can have different limits in another zone. **Home** shows your
 effective limits for the selected zone. See [Keys, limits and
 budgets](../admin/keys-and-limits.md#the-quota-hierarchy) for how the values are resolved.
 

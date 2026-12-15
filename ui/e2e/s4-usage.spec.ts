@@ -362,3 +362,42 @@ test("a team admin's tables carry no routing column, and a request with null rou
     await context.close();
   }
 });
+
+test("called usage: Others row hides View for multiple spellings, filters by a single spelling, and never shows Served by", async ({ page }) => {
+  const baseRow = {
+    date: null, requested: null, fallback_count: 0, retried_count: 0, model: null,
+    team_id: null, owner_kind: null, owner_id: null, key_id: null, key: null,
+    endpoint: null, model_type: null, requests: 3, prompt_tokens: 10, completion_tokens: 20,
+    total_tokens: 30, audio_ms: 0, cost_nano_usd: 300, unknown_cost_count: 0,
+    error_count: 0, total_duration_ms: 0,
+  };
+  const modelRow = { ...baseRow, called: "use/a", called_kind: "model", called_names: ["use/a"] };
+  let items = [
+    modelRow,
+    { ...baseRow, called: "Others", called_kind: "unknown", called_names: ["typo-a", "typo-b"] },
+  ];
+  await page.route("**/api/v1/usage?*", (route) => {
+    const groupBy = new URL(route.request().url()).searchParams.get("group_by");
+    return route.fulfill({ status: 200, json: { items: groupBy === "called" ? items : [], next_cursor: null } });
+  });
+
+  await page.goto("/usage");
+  const othersRow = page.getByRole("row").filter({ hasText: "Others" });
+  const modelRowEl = page.getByRole("row").filter({ hasText: "use/a" });
+  await expect(othersRow).toBeVisible();
+  await expect(othersRow.getByRole("link", { name: "View" })).toHaveCount(0);
+  await expect(othersRow.getByRole("button", { name: "Served by" })).toHaveCount(0);
+  await expect(modelRowEl.getByRole("link", { name: "View" })).toBeVisible();
+  await expect(modelRowEl.getByRole("button", { name: "Served by" })).toBeVisible();
+
+  items = [
+    modelRow,
+    { ...baseRow, called: "Others", called_kind: "unknown", called_names: ["solo-typo"] },
+  ];
+  await page.goto("/usage");
+  await expect(othersRow).toBeVisible();
+  await expect(othersRow.getByRole("link", { name: "View" })).toHaveAttribute("href", /requested=solo-typo/);
+  await expect(othersRow.getByRole("button", { name: "Served by" })).toHaveCount(0);
+  await expect(modelRowEl.getByRole("link", { name: "View" })).toBeVisible();
+  await expect(modelRowEl.getByRole("button", { name: "Served by" })).toBeVisible();
+});

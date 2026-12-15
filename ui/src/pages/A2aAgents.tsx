@@ -2,7 +2,7 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 
 import { api, type A2aAgent } from "../api";
-import { Badge, BetaBadge, CredentialMissingBadge, PageHeader } from "../components/Bits";
+import { Badge, BetaBadge, CredentialMissingBadge, NameLabel, PageHeader } from "../components/Bits";
 import { ConfirmDialog } from "../components/Confirm";
 import { CreateButton, RowActions } from "../components/RowActions";
 import { DataTable } from "../components/Table";
@@ -56,7 +56,7 @@ export function A2aAgents() {
             sort: (a, b) => a.name.localeCompare(b.name),
             cell: (r) => (
               <Link to="/a2a-agents/$id" params={{ id: r.id }} className="font-semibold hover:underline">
-                {r.name}
+                <NameLabel kind="agent" name={r.name} />
               </Link>
             ),
           },

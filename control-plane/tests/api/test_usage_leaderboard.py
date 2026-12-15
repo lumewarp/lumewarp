@@ -355,3 +355,22 @@ async def test_board_merges_zones_without_a_zone_filter(client, committed) -> No
 async def test_leaderboard_query_validation(client, params) -> None:
     response = leaderboard(client, **params)
     assert response.status_code in (404, 422), response.text
+
+
+async def test_called_board_merges_names_the_catalog_lacks_into_others(client, committed) -> None:
+    team = await make_team(committed)
+    key = await make_key(committed, team, await make_user(committed))
+    model_name = f"m-{uuid.uuid4().hex}"
+    model = await make_model(committed, model_name)
+    known = usage_event(key, ts=TS, requested=model_name, prompt_tokens=10, completion_tokens=5)
+    known.model, known.model_id = model_name, model.id
+    committed.add(known)
+    for typo in (f"typo-{uuid.uuid4().hex}", f"nope-{uuid.uuid4().hex}"):
+        committed.add(usage_event(key, ts=TS, requested=typo, prompt_tokens=1, completion_tokens=1))
+    await committed.commit()
+
+    rows = board(client, by="called", team_id=str(team.id))
+    assert [(row["label"], row["called_kind"], row["requests"]) for row in rows] == [
+        (model_name, "model", 1),
+        ("Others", "unknown", 2),
+    ]

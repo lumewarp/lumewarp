@@ -1,7 +1,7 @@
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
 import { api, type Alias } from "../api";
-import { Badge, PageHeader, TypeBadge } from "../components/Bits";
+import { Badge, NameLabel, PageHeader, TypeBadge } from "../components/Bits";
 import { ConfirmDialog } from "../components/Confirm";
 import { CreateButton, RowActions } from "../components/RowActions";
 import { SearchBox } from "../components/Search";
@@ -64,7 +64,7 @@ export function Aliases() {
             cell: (r) => (
               <span className="inline-flex flex-wrap items-center gap-2">
                 <Link to="/aliases/$aliasId" params={{ aliasId: r.id }} className="font-semibold hover:underline">
-                  {r.name}
+                  <NameLabel kind="alias" name={r.name} />
                 </Link>
                 {unavailableHere(r, zone) && <NotAvailableBadge zoneLabel={zoneLabel} />}
               </span>
@@ -75,7 +75,7 @@ export function Aliases() {
             header: "Points to",
             cell: (r) => (
               <span className="inline-flex items-center gap-2">
-                {r.target_name}
+                <NameLabel kind={r.target_kind === "router" ? "router" : "model"} name={r.target_name} />
                 <Badge tone={r.target_kind === "router" ? "info" : "muted"}>{r.target_kind}</Badge>
               </span>
             ),

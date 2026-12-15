@@ -74,7 +74,7 @@ const sidebar = [
   {
     text: "Self-service",
     items: [
-      { text: "Your keys", link: "/self-service/" },
+      { text: "Home", link: "/self-service/" },
       { text: "Playground", link: "/self-service/playground" },
       { text: "Control plane MCP", link: "/self-service/mcp-client" },
     ],

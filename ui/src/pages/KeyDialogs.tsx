@@ -15,8 +15,8 @@ import { expiryFromDay, fmtLifetime, lastExpiryDay, localDayOf, refusalText, rot
 type EditValues = KeyLimitValues & { name: string; expires: string; models: KeyModelState };
 
 /**
- * Editing an existing key, shared by the team Keys tab and the service-account table on My keys.
- * `lifetime` is the team's member-key cap, or null/undefined for a service-account key.
+ * Editing an existing key, shared by the team Keys tab and the service-account table on Home.
+ * `lifetime` is the effective lifetime cap: min(zone, team) for a user key, or zone only for a service-account key.
  */
 export function KeyEditDialog({
   target,
@@ -31,7 +31,7 @@ export function KeyEditDialog({
   /** The owner's effective limits, when the page knows them. */
   cap?: KeyLimitCap;
   capNote?: string;
-  /** The team sets a member-key lifetime, so clearing the field is refused. */
+  /** The zone requires an expiry or a lifetime cap applies, so clearing the field is refused. */
   requiredExpiry?: boolean;
   onClose: () => void;
 }) {
@@ -50,6 +50,15 @@ export function KeyEditDialog({
     return api.updateKey(target.id, body);
   }, "Key saved");
   const max = lifetime === null || lifetime === undefined ? undefined : lastExpiryDay(lifetime);
+  const expiryRequired = requiredExpiry || (lifetime !== null && lifetime !== undefined);
+  const expiryNote =
+    lifetime === null || lifetime === undefined
+      ? expiryRequired
+        ? "Required in this zone."
+        : "Empty means the key never expires."
+      : target.owner_kind === "service_account"
+        ? `Required. This zone limits keys to ${fmtLifetime(lifetime)}; the latest day is ${max}.`
+        : `Required. Member keys here live at most ${fmtLifetime(lifetime)}; the latest day is ${max}.`;
   const close = () => {
     form.reset(initial);
     onClose();
@@ -75,11 +84,7 @@ export function KeyEditDialog({
         max={max}
         onChange={(value) => form.set("expires", value)}
         error={form.errors.expires}
-        note={
-          lifetime === null || lifetime === undefined
-            ? "Empty means the key never expires."
-            : `${requiredExpiry ? "Required. " : ""}This team limits member keys to ${fmtLifetime(lifetime)}; the latest day is ${max}.`
-        }
+        note={expiryNote}
       />
       <KeyLimitFields values={form.values} errors={form.errors} set={form.set} cap={cap} capNote={capNote} />
       <KeyModelPicker
@@ -112,15 +117,21 @@ export function RotateKeyDialog({
   target,
   onClose,
   onRotated,
+  canResume,
+  accountDeactivated,
 }: {
   target: Key | null;
   onClose: () => void;
   onRotated: (secret: string, key: Key) => void;
+  /** Whether the caller can resume this key from here; defaults to the caller's permission alone. */
+  canResume?: (key: Key) => boolean;
+  /** Whether the key's service account is deactivated; a key does not carry that itself. */
+  accountDeactivated?: (key: Key) => boolean;
 }) {
   const [grace, setGrace] = useState("0");
   const [error, setError] = useState<string | null>(null);
   const perms = useCan();
-  const canSelfResume = target ? perms.canResumeKey(target) : false;
+  const canSelfResume = target ? (canResume ?? perms.canResumeKey)(target) : false;
   const rotate = useSecretMut(
     ({ key, seconds }: { key: Key; seconds: number }) => api.rotateKey(key.id, { grace_seconds: seconds }),
     (secret, key) => onRotated(secret, key),
@@ -169,7 +180,7 @@ export function RotateKeyDialog({
           hint="The new secret replaces it in place; usage stays on this key."
         />
         <p className="m-0" data-testid="rotate-notice">
-          {target ? rotationConfirmation(target, seconds, canSelfResume) : ""}
+          {target ? rotationConfirmation(target, seconds, canSelfResume, accountDeactivated?.(target)) : ""}
         </p>
         {error && (
           <Alert variant="destructive" data-testid="rotate-error">

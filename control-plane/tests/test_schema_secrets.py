@@ -153,6 +153,7 @@ CLASSIFIED: dict[tuple[str, str], ColumnClass] = {
     ("zones", "id"): ColumnClass.PUBLIC,
     ("zones", "color"): ColumnClass.PUBLIC,
     ("zones", "playground_gateway_url"): ColumnClass.PUBLIC,
+    ("zones", "gateway_public_url"): ColumnClass.PUBLIC,
     ("service_accounts", "description"): ColumnClass.PUBLIC,
     ("service_accounts", "name"): ColumnClass.PUBLIC,
     ("teams", "name"): ColumnClass.PUBLIC,

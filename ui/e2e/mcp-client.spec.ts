@@ -4,7 +4,7 @@ import { pick } from "./helpers";
 import { signIn, VIEWER } from "./selfService";
 
 /*
- * The MCP client entry point on My keys and the audit `via` column. The MCP server itself is on the
+ * The MCP client entry point on Personal access tokens and the audit `via` column. The MCP server itself is on the
  * control plane (T5 covers it end to end); these tests cover the UI: the snippet dialog, the token
  * expiry the create dialog now sends, and how the audit log badges the authentication route.
  */
@@ -13,7 +13,7 @@ const BREAK_GLASS = "e2e-break-glass-password";
 const baseURL = () => test.info().project.use.baseURL!;
 
 test("the MCP connect dialog shows the endpoint and copyable snippets", async ({ page }) => {
-  await signIn(page, VIEWER);
+  await signIn(page, VIEWER, "/tokens");
   await page.getByRole("button", { name: "Connect an MCP client" }).click();
   const dialog = page.getByRole("dialog", { name: "Connect an MCP client" });
   await expect(dialog).toBeVisible();
@@ -57,7 +57,7 @@ test("the MCP connect dialog shows the endpoint and copyable snippets", async ({
 });
 
 test("a new token defaults to a 90-day expiry, takes another, and the list shows it", async ({ page }) => {
-  await signIn(page, VIEWER);
+  await signIn(page, VIEWER, "/tokens");
   await page.getByRole("button", { name: "New token" }).click();
   const dialog = page.getByRole("dialog", { name: "New personal access token" });
   await expect(dialog.getByRole("combobox", { name: "Expiry" })).toContainText("90 days");

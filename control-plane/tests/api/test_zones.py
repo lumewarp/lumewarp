@@ -216,6 +216,7 @@ async def test_zone_update_and_listing(
             "name": "Prod",
             "color": "amber",
             "playground_gateway_url": "http://prod-gw:8080",
+            "gateway_public_url": "https://gw.example.com",
             "key_min_creator_role": "org_admin",
             "key_max_lifetime_seconds": 86400,
             "key_expiry_required": True,
@@ -230,6 +231,7 @@ async def test_zone_update_and_listing(
     assert zone["name"] == "Prod"
     assert zone["color"] == "amber"
     assert zone["playground_gateway_url"] == "http://prod-gw:8080"
+    assert zone["gateway_public_url"] == "https://gw.example.com"
     assert zone["key_min_creator_role"] == "org_admin"
     assert zone["key_max_lifetime_seconds"] == 86400
     assert zone["key_expiry_required"] is True
@@ -241,9 +243,30 @@ async def test_zone_update_and_listing(
     listed = client.get("/api/v1/zones", headers=admin)
     zones = {item["id"]: item for item in listed.json()["items"]}
     assert name in zones
+    assert zones[name]["gateway_public_url"] == "https://gw.example.com"
     assert zones[name]["token_configured"] is False
+    assert zones[DEFAULT_ZONE]["gateway_public_url"] is None
     assert zones[DEFAULT_ZONE]["token_configured"] is True
     assert client.patch("/api/v1/zones/no-such-zone", json={}, headers=admin).status_code == 404
+
+    # Clearing gateway_public_url via null and via blank string both yield null.
+    cleared = client.patch(
+        f"/api/v1/zones/{name}", json={"gateway_public_url": None}, headers=admin
+    )
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()["gateway_public_url"] is None
+    resaved = client.patch(
+        f"/api/v1/zones/{name}",
+        json={"gateway_public_url": "  https://api.example.com/gw  "},
+        headers=admin,
+    )
+    assert resaved.status_code == 200, resaved.text
+    assert resaved.json()["gateway_public_url"] == "https://api.example.com/gw"
+    blanked = client.patch(
+        f"/api/v1/zones/{name}", json={"gateway_public_url": "   "}, headers=admin
+    )
+    assert blanked.status_code == 200, blanked.text
+    assert blanked.json()["gateway_public_url"] is None
 
 
 @pytest.mark.parametrize(
@@ -252,6 +275,9 @@ async def test_zone_update_and_listing(
         {"name": "x", "color": "pink"},
         {"name": "x", "playground_gateway_url": "ftp://gateway"},
         {"name": "x", "playground_gateway_url": "http://user:pass@gateway"},
+        {"name": "x", "gateway_public_url": "ftp://gateway"},
+        {"name": "x", "gateway_public_url": "http://user:pass@gateway"},
+        {"name": "x", "gateway_public_url": "https://gateway?token=secret"},
         {"name": "x", "key_max_lifetime_seconds": 0},
         {"name": "x", "key_max_per_member": 0},
         {"name": "x", "key_min_creator_role": "owner"},

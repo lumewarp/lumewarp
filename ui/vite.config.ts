@@ -8,6 +8,10 @@ import { defineConfig } from "vite";
 // Built output is served by the control plane; dev server proxies its API.
 export default defineConfig({
   plugins: [react(), tailwindcss()],
+  define: {
+    __DOCS_URL__: JSON.stringify(process.env.LUMEWARP_DOCS_URL || "https://lumewarp.github.io/lumewarp/"),
+    __REPO_URL__: JSON.stringify("https://github.com/lumewarp/lumewarp"),
+  },
   resolve: {
     alias: {
       "@": fileURLToPath(new URL("./src", import.meta.url)),

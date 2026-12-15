@@ -9,7 +9,7 @@ import { createModel } from "./catalog-helpers";
 
 /*
  * The model catalog UI through the real control plane (e2e/serve.py): Models, Aliases, Routers with
- * schema-driven strategy forms, the permission picker, My keys, Usage and Rollback.
+ * schema-driven strategy forms, the permission picker, Home, Usage and Rollback.
  *
  * serve.py seeds two connected gateways (e2e-gw has every strategy, e2e-gw-b lacks `priority_failover`),
  * a small catalog (`use-*`, `use/*`) and usage events across every path a request can take.
@@ -556,7 +556,7 @@ test("permission picker: team All or Selected, member Inherit or Selected within
   await expect(dialog(page).getByTestId("permission-options")).toContainText("outside the team's scope");
 });
 
-test("My keys shows what a new key can call; a member cannot open admin pages", async ({ request, browser }) => {
+test("Home shows what a new key can call; a member cannot open admin pages", async ({ request, browser }) => {
   const up = await upstream(request, "mine-up");
   await model(request, "mine/a", up.id);
   await model(request, "mine/b", up.id);

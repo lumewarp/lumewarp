@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 import pytest
 from sqlalchemy import select
 
+from lumewarp_control_plane import __version__
 from lumewarp_control_plane.authz import Authorizer, Decision, Relation
 from lumewarp_control_plane.models import AuditLog, KeyLifecycle, TeamRole
 from tests.api.helpers import ADMIN_AUTH, auth, suffix, user_with_token
@@ -37,6 +38,7 @@ def test_user_crud(client) -> None:
 async def test_current_user_and_pats(client, committed) -> None:
     boot = client.get("/api/v1/users/me", headers=ADMIN_AUTH)
     assert boot.json() == {
+        "version": __version__,
         "kind": "break_glass",
         "user_id": None,
         "email": None,
@@ -63,6 +65,7 @@ async def test_current_user_and_pats(client, committed) -> None:
     await committed.commit()
     me = client.get("/api/v1/users/me", headers=auth(token))
     assert me.status_code == 200, me.text
+    assert me.json()["version"] == __version__
     assert me.json()["kind"] == "user"
     assert me.json()["user_id"] == str(user.id)
     assert me.json()["email"] == user.email
@@ -77,6 +80,8 @@ async def test_current_user_and_pats(client, committed) -> None:
         assert row["all_models"] is True
         assert row["limits"] == {"rpm_limit": None, "tpm_limit": None}
         assert row["budget"]["remaining_nano_usd"] is None
+        assert row["by_zone"]
+        assert all(z["gateway_public_url"] is None for z in row["by_zone"].values())
         if row["role"] == "admin":
             assert row["budget"]["team_budget_nano_usd"] is None
             assert row["budget"]["team_spent_nano_usd"] == 0

@@ -8,9 +8,11 @@ import {
   Building2,
   Cable,
   CornerDownRight,
+  ExternalLink,
   Layers,
   History,
   KeyRound,
+  House,
   ListOrdered,
   Siren,
   ChevronDown,
@@ -29,6 +31,7 @@ import {
   ShieldCheck,
   ShieldAlert,
   Sun,
+  Tag,
   Users,
   type LucideIcon,
 } from "lucide-react";
@@ -37,6 +40,7 @@ import { api } from "../api";
 import { clearCsrfToken } from "../auth";
 import type { Me } from "../api";
 import { hasAccess, useCan, useMe, type Access } from "../hooks";
+import { releaseUrl } from "../lib/docs";
 import { useTheme } from "../theme";
 import { useZone, ZoneBadge } from "../zone";
 import { AuthzNotice } from "../pages/Access";
@@ -74,13 +78,13 @@ import {
 
 type NavItem = { to: string; label: string; icon: LucideIcon; access?: Access; /** Hidden in the emergency session, which owns no keys. */ noBreakGlass?: boolean; /** A short tag beside the label, outside the link. */ badge?: string };
 
-// My keys is first and for everyone. Admin pages are shown to an installation admin, or to a team admin
+// Home is first and for everyone. Admin pages are shown to an installation admin, or to a team admin
 // when the page is about a team they can administer.
 const NAV: { group: string | null; items: NavItem[] }[] = [
   {
     group: null,
     items: [
-      { to: "/my-keys", label: "My keys", icon: KeyRound },
+      { to: "/", label: "Home", icon: House },
       { to: "/playground", label: "Playground", icon: MessageSquare, noBreakGlass: true },
     ],
   },
@@ -185,7 +189,17 @@ function writeSidebarOpen(open: boolean) {
   }
 }
 
-function NavSidebar({ installationAdmin, orgAdmin, teamAdmin, breakGlass }: { installationAdmin: boolean; orgAdmin: boolean; teamAdmin: boolean; breakGlass: boolean }) {
+function NavSidebar({
+  installationAdmin,
+  orgAdmin,
+  teamAdmin,
+  breakGlass,
+}: {
+  installationAdmin: boolean;
+  orgAdmin: boolean;
+  teamAdmin: boolean;
+  breakGlass: boolean;
+}) {
   const { isMobile, setOpenMobile, state } = useSidebar();
   // Collapsed to icons, a link names itself on hover.
   const collapsed = state === "collapsed" && !isMobile;
@@ -216,7 +230,13 @@ function NavSidebar({ installationAdmin, orgAdmin, teamAdmin, breakGlass }: { in
                             asChild
                             className="text-sidebar-foreground/80 data-[status=active]:bg-sidebar-primary data-[status=active]:text-sidebar-primary-foreground data-[status=active]:hover:bg-sidebar-primary data-[status=active]:hover:text-sidebar-primary-foreground"
                           >
-                            <Link to={n.to} title={collapsed ? n.label : undefined} activeProps={{ "aria-current": "page" }} onClick={() => setOpenMobile(false)}>
+                            <Link
+                              to={n.to}
+                              title={collapsed ? n.label : undefined}
+                              activeOptions={n.to === "/" ? { exact: true } : undefined}
+                              activeProps={{ "aria-current": "page" }}
+                              onClick={() => setOpenMobile(false)}
+                            >
                               <Icon aria-hidden="true" />
                               <span>{n.label}</span>
                             </Link>
@@ -330,6 +350,31 @@ function AccountMenu({ me, theme, onTheme, onSignOut }: { me: Me | undefined; th
           })}
         </DropdownMenuRadioGroup>
         <DropdownMenuSeparator />
+        {me?.user_id && (
+          <DropdownMenuItem asChild>
+            <Link to="/tokens" data-testid="account-tokens-link">
+              <KeyRound aria-hidden="true" />
+              Personal access tokens
+            </Link>
+          </DropdownMenuItem>
+        )}
+        {me?.version && (
+          <>
+            <DropdownMenuItem asChild>
+              <a
+                href={releaseUrl(me.version)}
+                target="_blank"
+                rel="noopener noreferrer"
+                data-testid="account-version-link"
+              >
+                <Tag aria-hidden="true" />
+                <span>Lumewarp v{me.version}</span>
+                <ExternalLink className="ml-auto size-3.5 text-muted-foreground" aria-hidden="true" />
+              </a>
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+          </>
+        )}
         <DropdownMenuItem onSelect={onSignOut}>
           <LogOut aria-hidden="true" />
           Sign out
@@ -399,7 +444,12 @@ export function Layout() {
       >
         Skip to content
       </a>
-      <NavSidebar installationAdmin={perms.isInstallationAdmin} orgAdmin={perms.isOrgAdmin} teamAdmin={perms.isTeamAdmin} breakGlass={me.data?.kind === "break_glass"} />
+      <NavSidebar
+        installationAdmin={perms.isInstallationAdmin}
+        orgAdmin={perms.isOrgAdmin}
+        teamAdmin={perms.isTeamAdmin}
+        breakGlass={me.data?.kind === "break_glass"}
+      />
       <div className="flex min-w-0 flex-1 flex-col">
         {/* The header and the status banner stay on screen together while the page scrolls. */}
         <div ref={appTop} className="sticky top-0 z-40 bg-background">

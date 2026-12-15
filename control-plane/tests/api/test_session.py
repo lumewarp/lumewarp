@@ -12,7 +12,7 @@ from pydantic import SecretStr, ValidationError
 from sqlalchemy import func, select, update
 from starlette.requests import Request
 
-from lumewarp_control_plane import plugins
+from lumewarp_control_plane import __version__, plugins
 from lumewarp_control_plane.api import session as session_api
 from lumewarp_control_plane.auth import oidc, sessions
 from lumewarp_control_plane.authz import Authorizer, Decision
@@ -29,7 +29,7 @@ from lumewarp_control_plane.security import hash_secret
 from lumewarp_control_plane.settings import Settings
 from tests.api.helpers import ADMIN_AUTH, auth, user_with_token
 from tests.auth.idp import ISSUER, FakeIdP
-from tests.factories import make_team
+from tests.factories import make_team, make_user
 
 
 @pytest.fixture
@@ -51,6 +51,7 @@ def idp(client, monkeypatch):
 def test_disabled_and_anonymous(client):
     response = client.get("/api/v1/session")
     assert response.json() == {
+        "version": __version__,
         "oidc_enabled": False,
         "break_glass_enabled": True,
         "authenticated": False,
@@ -305,6 +306,67 @@ async def test_existing_identity_does_not_relink_email(client, idp, committed):
     idp.login(client)
     assert idp.callback(client).headers["location"] == "/"
     assert client.get("/api/v1/session").json()["user"]["id"] == str(user.id)
+
+
+@pytest.mark.parametrize("linked", [False, True])
+@pytest.mark.parametrize("display_name", ["", "Set By Admin"])
+async def test_login_fills_empty_name_and_adopts_idp_email_case(
+    client, idp, committed, linked, display_name
+):
+    idp.claims["email"] = f"Mixed.{uuid.uuid4().hex}@Example.com"
+    user = await make_user(committed, email=idp.claims["email"].lower(), display_name=display_name)
+    if linked:
+        committed.add(
+            UserIdentity(
+                user_id=user.id, issuer=ISSUER, subject=idp.claims["sub"], email=user.email
+            )
+        )
+    await committed.commit()
+    idp.login(client)
+    assert idp.callback(client).headers["location"] == "/"
+    info = client.get("/api/v1/session").json()["user"]
+    assert info["id"] == str(user.id)
+    assert info["email"] == idp.claims["email"]
+    assert info["display_name"] == (display_name or "OIDC User")
+    identity = await committed.scalar(
+        select(UserIdentity).where(UserIdentity.user_id == user.id, UserIdentity.issuer == ISSUER)
+    )
+    assert identity.email == idp.claims["email"]
+
+
+async def test_linked_login_with_untrusted_email_keeps_email_case(client, idp, committed):
+    idp.claims["email"] = f"Mixed.{uuid.uuid4().hex}@Example.com"
+    user = await make_user(committed, email=idp.claims["email"].lower(), display_name="")
+    committed.add(
+        UserIdentity(user_id=user.id, issuer=ISSUER, subject=idp.claims["sub"], email=user.email)
+    )
+    await committed.commit()
+    idp.claims["email_verified"] = False
+    idp.login(client)
+    assert idp.callback(client).headers["location"] == "/"
+    info = client.get("/api/v1/session").json()["user"]
+    assert info["email"] == user.email
+    assert info["display_name"] == "OIDC User"
+
+
+async def test_linked_login_survives_a_failing_mapping_plugin(client, idp, committed, monkeypatch):
+    class Mapper:
+        async def map_identity(self, claims):
+            raise RuntimeError("boom")
+
+    user, _ = await user_with_token(committed)
+    committed.add(
+        UserIdentity(user_id=user.id, issuer=ISSUER, subject=idp.claims["sub"], email=user.email)
+    )
+    await committed.commit()
+    monkeypatch.setattr(
+        client.app.state, "auth_plugins", [plugins.LoadedPlugin("custom", Mapper())]
+    )
+    idp.login(client)
+    assert idp.callback(client).headers["location"] == "/"
+    info = client.get("/api/v1/session").json()["user"]
+    assert info["id"] == str(user.id)
+    assert info["display_name"] == "test user"
 
 
 @pytest.mark.parametrize(
@@ -654,6 +716,7 @@ def test_invalid_bearer_takes_precedence_over_cookie(client, idp):
     assert info["authenticated"] is True
     assert info["is_break_glass"] is False
     assert client.get("/api/v1/session", headers=auth("invalid")).json() == {
+        "version": __version__,
         "oidc_enabled": True,
         "break_glass_enabled": True,
         "is_break_glass": False,

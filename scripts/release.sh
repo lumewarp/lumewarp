@@ -9,7 +9,8 @@
 # example plugins' lockfiles in the gateway/plugins submodule), the control-plane package
 # (pyproject, __init__, uv.lock), the UI package and the Helm charts (version and appVersion,
 # the umbrella's dependency on lumewarp) and the plain manifests in deploy/kubernetes, which
-# are regenerated. The submodule's lockfile commit and tag are pushed before this
+# are regenerated, plus the image tags and versions the Compose files, the chart README and
+# the root README show. The submodule's lockfile commit and tag are pushed before this
 # repository's, so the parent tag points at a reachable commit. Pushing `main` and then the
 # tag runs the full CI once on the release commit and the release workflow reuses it.
 set -euo pipefail
@@ -51,6 +52,15 @@ locations=(
   'deploy/helm/lumewarp-stack/Chart.yaml|(?m)^appVersion: "([^"]+)"|umbrella chart appVersion'
   'deploy/helm/lumewarp-stack/Chart.yaml|(?m)^  - name: lumewarp\n(?:    (?!version:).*\n)*?    version: "?([^"\n]+?)"?$|umbrella dependency on lumewarp'
   'deploy/helm/lumewarp-stack/Chart.lock|(?m)^- name: lumewarp\n  repository: [^\n]*\n  version: (\S+)$|umbrella Chart.lock lumewarp'
+  # Defaults and examples a reader copies, so they name the release they came with.
+  'deploy/docker/env.example|(?m)^LUMEWARP_VERSION=(\S+)$|compose env.example'
+  'deploy/docker/compose.yaml|lumewarp-control-plane:\$\{LUMEWARP_VERSION:-([^}]+)\}|compose control-plane image'
+  'deploy/docker/compose.yaml|lumewarp-gateway:\$\{LUMEWARP_VERSION:-([^}]+)\}|compose gateway image'
+  'deploy/docker/compose.plugins.yaml|lumewarp-plugins:\$\{LUMEWARP_VERSION:-([^}]+)\}|compose plugins image'
+  'deploy/helm/lumewarp/README.md|(?m)^VERSION=(\S+)|chart README example'
+  'README.md|(?m)lumewarp-gateway:(\S+) \.$|README gateway build tag'
+  'README.md|(?m)lumewarp-plugins:(\S+) \.$|README plugins build tag'
+  'README.md|(?m)lumewarp-control-plane:(\S+) \.$|README control-plane build tag'
 )
 # Every workspace member of the gateway in Cargo.lock.
 while IFS= read -r manifest; do
@@ -128,7 +138,9 @@ scripts/release.sh --check "$version"
 
 git add gateway/Cargo.toml gateway/Cargo.lock control-plane/pyproject.toml \
   control-plane/src/lumewarp_control_plane/__init__.py control-plane/uv.lock \
-  ui/package.json deploy/helm/lumewarp/Chart.yaml "$stack/Chart.yaml" "$stack/Chart.lock"
+  ui/package.json deploy/helm/lumewarp/Chart.yaml "$stack/Chart.yaml" "$stack/Chart.lock" \
+  deploy/docker/env.example deploy/docker/compose.yaml deploy/docker/compose.plugins.yaml \
+  deploy/helm/lumewarp/README.md README.md
 # The example plugins' lockfiles pin the SDK crates' version too: commit and tag them in
 # the submodule, then stage its new pointer here. --allow-empty keeps the tag moving even
 # when no lockfile changed.

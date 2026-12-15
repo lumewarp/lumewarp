@@ -15,14 +15,15 @@ over whole UTC months is served from the pre-aggregated `usage_totals` table, wh
 requests only: every other shape is aggregated from `usage_rollup` (UTC hour buckets written
 at ingest), limited to the caller's readable teams.
 
-`called` is the catalog identity of what the client called (`alias_id`, else `router_id`,
-else `model_id`, else the literal `requested`), labelled with its current name; it merges a
-rename that `requested` splits, and it is visible to members. `status_class` buckets the
-HTTP status (`2xx`/`4xx`/`5xx`/`other`) and `outcome` is the gateway outcome. Every row also
-carries fallback/retry counts and p50/p95/p99 request durations, approximated from a per-bucket
-latency histogram (within one histogram bucket of the exact value); the percentiles are null on
-the monthly totals fast path, which stores no durations. `compare=previous` adds the
-equal-length range immediately before `from` as ungrouped `previous` totals.
+`called` is the catalog identity of what the client called (`alias_id`, else `router_id`, else
+`model_id`), labelled with its current name; names without a live catalog item merge into one
+`Others` row. It merges a rename that `requested` splits, and it is visible to members.
+`status_class` buckets the HTTP status (`2xx`/`4xx`/`5xx`/`other`) and `outcome` is the gateway
+outcome. Every row also carries fallback/retry counts and p50/p95/p99 request durations,
+approximated from a per-bucket latency histogram (within one histogram bucket of the exact
+value); the percentiles are null on the monthly totals fast path, which stores no durations.
+`compare=previous` adds the equal-length range immediately before `from` as ungrouped `previous`
+totals.
 
 Only an installation admin sees routing internals: the `model`, `upstream_model`, `alias`,
 `router` and `fallback` dimensions and filters, plus their
@@ -177,6 +178,11 @@ CALLED_KIND = case(
     (UsageRollup.model_id.is_not(None), "model"),
     else_="unknown",
 )
+# A called name that is not (or no longer) in the catalog, a typo or a deleted one, is not listed by
+# itself: every such name merges into one row so the list holds only names the installation has.
+OTHERS_IDENTITY = "others"
+OTHERS_LABEL = "Others"
+OTHERS_SPELLINGS = 50
 FromQuery = Annotated[datetime | None, Query(alias="from")]
 ToQuery = Annotated[datetime | None, Query(alias="to")]
 
@@ -530,7 +536,7 @@ def _events_query(
         joins.append((catalog, catalog.id == reduced.c["called_id"]))
         fields["called"] = case(
             (catalog.id.is_not(None), "id:" + cast(catalog.id, String)),
-            else_="name:" + reduced.c["called_literal"],
+            else_=OTHERS_IDENTITY,
         )
         ref = func.jsonb_build_object(
             "id",
@@ -631,12 +637,16 @@ async def _events_page(
         called_names: list[str] = []
         if "called" in names:
             entries = row["called_refs"] or []
-            if entries:
-                entry = next((item for item in entries if item["id"]), entries[0])
-                called = entry["name"]
-            called_kind = row["called_kind"]
+            entry = next((item for item in entries if item["id"]), None)
             arrays = row["called_name_arrays"] or []
             called_names = sorted({value for array in arrays for value in (array or []) if value})
+            if entry is None:
+                called = OTHERS_LABEL
+                called_kind = "unknown"
+                called_names = called_names[:OTHERS_SPELLINGS]
+            else:
+                called = entry["name"]
+                called_kind = row["called_kind"]
         # `kind`, `target`, `method` and `tool` are plain dimensions: no catalog refs.
         plain = {name: row[name] for name in names if name in PLAIN_DIMENSIONS}
         if plain.get("model_type") == "":
@@ -767,8 +777,9 @@ async def get_usage(
     aware one-hour buckets (at most a 31-day range). `requested` is the literal name the
     client called, so a renamed model, alias or router appears as separate before/after
     names. `called` groups by the catalog item instead (the alias, else the router, else the
-    model, else the literal), so a rename merges; it is visible to every caller, as are
-    `status_class` and `outcome`. Only an installation admin may group or filter by `model`,
+    model), so a rename merges, and every name without a live catalog item merges into one
+    `Others` row of kind `unknown`; it is visible to every caller, as are `status_class` and
+    `outcome`. Only an installation admin may group or filter by `model`,
     `upstream_model`, `alias`, `router` or `fallback` and their ids/`_missing` variants. Any
     other caller gets 403 `routing_detail_forbidden` and never receives `served_by`,
     `via_aliases`, `via_routers` or `upstream_model(s)`.
@@ -1074,7 +1085,8 @@ async def get_usage_leaderboard(
     restarts at 1 on each page. `by=requested` aggregates the literal name the client called
     across the readable teams (a renamed model, alias or router shows as separate names).
     `by=called` groups the called catalog item instead (the alias, else the router, else the
-    model, else the literal), so a rename merges; it is visible to every caller. `by=key`
+    model), so a rename merges, and every name without a live catalog item merges into one
+    `Others` row of kind `unknown`; it is visible to every caller. `by=key`
     and `by=owner` group within the team and return `team_id`. Without a `zone` filter rows
     merge every zone of that identity and their `zone` is null; with one they stay per zone.
 
@@ -1109,13 +1121,13 @@ async def get_usage_leaderboard(
     if by == "requested":
         group_columns = [*zone_group, UsageRollup.requested]
     elif by == "called":
+        live = CALLED_ID.in_(select(CatalogName.id))
         group_columns = [
             *zone_group,
-            func.coalesce(cast(CALLED_ID, String), CALLED_LITERAL).label("called_identity"),
-            CALLED_ID.label("called_id"),
+            case((live, cast(CALLED_ID, String)), else_=OTHERS_IDENTITY).label("called_identity"),
         ]
         extra_columns = [
-            func.min(CALLED_LITERAL).label("called_literal"),
+            func.min(cast(CALLED_ID, String)).label("called_id"),
             func.min(CALLED_KIND).label("called_kind"),
         ]
     elif by == "key":
@@ -1172,7 +1184,11 @@ async def get_usage_leaderboard(
     refs = await key_refs(session, [row["key_id"] for row in rows]) if by == "key" else {}
     called_names: dict[uuid.UUID, str] = {}
     if by == "called":
-        called_ids = {row["called_id"] for row in rows if row["called_id"] is not None}
+        called_ids = {
+            uuid.UUID(row["called_id"])
+            for row in rows
+            if row["called_id"] is not None and row["called_identity"] != OTHERS_IDENTITY
+        }
         if called_ids:
             for name_id, name in await session.execute(
                 select(CatalogName.id, CatalogName.name).where(CatalogName.id.in_(called_ids))
@@ -1217,9 +1233,10 @@ async def get_usage_leaderboard(
             values["requested"] = row["requested"]
             values["label"] = row["requested"] or ""
         elif by == "called":
-            label = called_names.get(row["called_id"]) or row["called_literal"] or ""
+            others = row["called_identity"] == OTHERS_IDENTITY
+            label = OTHERS_LABEL if others else called_names.get(uuid.UUID(row["called_id"]), "")
             values["called"] = label
-            values["called_kind"] = row["called_kind"]
+            values["called_kind"] = "unknown" if others else row["called_kind"]
             values["label"] = label
         elif by == "key":
             values["team_id"] = row["team_id"]

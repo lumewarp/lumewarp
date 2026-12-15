@@ -124,6 +124,7 @@ DETAIL_ALLOWLIST: dict[str, dict[str, DetailSpec]] = {
             "name": None,
             "color": None,
             "playground_gateway_url": None,
+            "gateway_public_url": None,
             "key_min_creator_role": None,
             "key_max_lifetime_seconds": None,
             "key_expiry_required": None,

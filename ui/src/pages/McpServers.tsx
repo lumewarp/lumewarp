@@ -2,7 +2,7 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 
 import { api, type McpServer } from "../api";
-import { Badge, BetaBadge, CredentialMissingBadge, PageHeader } from "../components/Bits";
+import { Badge, BetaBadge, CredentialMissingBadge, NameLabel, PageHeader } from "../components/Bits";
 import { ConfirmDialog } from "../components/Confirm";
 import { CreateButton, RowActions } from "../components/RowActions";
 import { DataTable } from "../components/Table";
@@ -85,7 +85,7 @@ export function McpServers() {
             sort: (a, b) => a.name.localeCompare(b.name),
             cell: (s) => (
               <Link to="/mcp-servers/$serverId" params={{ serverId: s.id }} className="font-semibold hover:underline">
-                {s.name}
+                <NameLabel kind="mcp" name={s.name} />
               </Link>
             ),
           },

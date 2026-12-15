@@ -1,6 +1,6 @@
 import type { ModelAccess } from "../api";
 
-// Key model helpers without the picker: eager pages (My keys) import these, and the picker
+// Key model helpers without the picker: eager pages (Home) import these, and the picker
 // itself (`PermissionPicker`) stays in a lazy chunk.
 
 /** Granted names and granted groups, kept apart in the API and shown in one list. */

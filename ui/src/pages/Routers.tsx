@@ -1,7 +1,7 @@
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
 import { api, type Plugin, type Router } from "../api";
-import { Badge, PageHeader, TypeBadge } from "../components/Bits";
+import { Badge, NameLabel, PageHeader, TypeBadge } from "../components/Bits";
 import { ConfirmDialog } from "../components/Confirm";
 import { CreateButton, RowActions } from "../components/RowActions";
 import { SearchBox } from "../components/Search";
@@ -29,7 +29,7 @@ function memberSummary(m: { model_id: string; weight: number; params: Record<str
     .join(", ");
   return (
     <div key={m.model_id} className="flex flex-wrap items-baseline gap-x-2">
-      <code>{name(m.model_id)}</code>
+      <NameLabel kind="model" name={name(m.model_id)} code />
       {(strategy?.uses_weight ?? true) && m.weight !== 1 && <span className="text-muted-foreground">×{m.weight}</span>}
       {extras && <span className="text-xs text-muted-foreground">{extras}</span>}
     </div>
@@ -138,7 +138,7 @@ export function Routers() {
             sort: (a, b) => a.name.localeCompare(b.name),
             cell: (r) => (
               <Link to="/routers/$routerId" params={{ routerId: r.id }} className="font-semibold hover:underline">
-                {r.name}
+                <NameLabel kind="router" name={r.name} />
               </Link>
             ),
           },
@@ -202,7 +202,7 @@ export function Routers() {
                 <div className="flex flex-wrap gap-1">
                   {r.fallback_model_ids.map((id, i) => (
                     <Badge key={id}>
-                      {i + 1}. → {modelName(id)}
+                      {i + 1}. → <NameLabel kind="model" name={modelName(id)} />
                     </Badge>
                   ))}
                   {r.retry && <Badge tone="info">retry ×{r.retry.max_attempts ?? 2}</Badge>}
@@ -222,7 +222,7 @@ export function Routers() {
                 <div className="flex flex-wrap gap-1">
                   {names.map((n) => (
                     <Badge key={n} tone="info">
-                      ↳ {n}
+                      <NameLabel kind="alias" name={n} />
                     </Badge>
                   ))}
                 </div>

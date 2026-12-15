@@ -1,4 +1,4 @@
-import { BoxesIcon, CheckIcon, ChevronsUpDownIcon, CornerDownRightIcon, LayersIcon, RouteIcon, type LucideIcon } from "lucide-react";
+import { CheckIcon, ChevronsUpDownIcon, type LucideIcon } from "lucide-react";
 import { Fragment, useId, useMemo, useState, type ReactNode } from "react";
 
 import { cn } from "@/lib/utils";
@@ -7,6 +7,7 @@ import { useCatalog } from "../hooks";
 import { Field, type ControlProps } from "./Form";
 import { TypeBadge } from "./Bits";
 import { typeLabel } from "../lib/modelType";
+import { NAME_ICON } from "../lib/nameKind";
 import { MISSING_LABEL } from "./choice";
 import { Button } from "./ui/button";
 import { Checkbox } from "./ui/checkbox";
@@ -33,15 +34,11 @@ import { Switch } from "./ui/switch";
 export type CatalogEntries = CatalogEntry[];
 
 const KINDS: { kind: CatalogKind; title: string; icon: LucideIcon }[] = [
-  { kind: "model", title: "Models", icon: BoxesIcon },
-  { kind: "alias", title: "Aliases", icon: CornerDownRightIcon },
-  { kind: "router", title: "Routers", icon: RouteIcon },
+  { kind: "model", title: "Models", icon: NAME_ICON.model },
+  { kind: "alias", title: "Aliases", icon: NAME_ICON.alias },
+  { kind: "router", title: "Routers", icon: NAME_ICON.router },
 ];
-const ICON: Record<CatalogKind, LucideIcon> = {
-  model: BoxesIcon,
-  alias: CornerDownRightIcon,
-  router: RouteIcon,
-};
+const ICON: Record<CatalogKind, LucideIcon> = NAME_ICON;
 
 export interface CatalogFilterProps {
   /** Allowed kinds; every kind when unset. */
@@ -623,7 +620,7 @@ export function CatalogMultiSelect({
         row(
           g.name,
           <>
-            <LayersIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+            <NAME_ICON.group aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
             <span className="min-w-0 truncate [overflow-wrap:anywhere]">{g.name}</span>
           </>,
           { disabled: g.disabled, title: g.disabled ? g.reason : undefined },

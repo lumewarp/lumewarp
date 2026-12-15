@@ -2,7 +2,7 @@ import { useQueries, type UseQueryResult } from "@tanstack/react-query";
 import { useState } from "react";
 
 import { api, type LeaderboardRow } from "../api";
-import { Badge, fmtCompact, fmtNumber as n, fmtUsd, fmtUsdShort } from "./Bits";
+import { Badge, fmtCompact, fmtNumber as n, fmtUsd, fmtUsdShort, NameLabel } from "./Bits";
 import { cn } from "../lib/utils";
 import { KeyPill } from "./KeyPill";
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
@@ -24,6 +24,9 @@ const isAnonymous = (row: LeaderboardRow, by: By) => by !== "called" && !(by ===
 function Label({ row, by }: { row: LeaderboardRow; by: By }) {
   if (by === "key" && row.key)
     return <KeyPill keyRef={row.key} fallbackId={row.key.id} />;
+  if (by === "called" && row.called_kind && row.called_kind !== "unknown") {
+    return <NameLabel kind={row.called_kind} name={row.label} className="text-sm font-medium" />;
+  }
   const anonymous = isAnonymous(row, by);
   return (
     <span

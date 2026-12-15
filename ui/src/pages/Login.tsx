@@ -4,6 +4,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useState, type FormEvent } from "react";
 import { api, client } from "../api";
 import { TextField } from "../components/Form";
+import { VersionLink } from "../components/VersionLink";
 import { Alert, AlertDescription } from "../components/ui/alert";
 import { Button } from "../components/ui/button";
 import { Card } from "../components/ui/card";
@@ -70,66 +71,69 @@ export function Login() {
 
   return (
     <div className="grid min-h-svh place-items-center p-4 pb-[12vh]">
-      <Card className="w-[min(380px,100%)] py-8">
-        <form className="flex flex-col gap-5 px-7" onSubmit={submit} noValidate>
-          <div className="flex flex-col items-center gap-3 text-center">
-            <img src="/favicon.svg" alt="" aria-hidden="true" className="size-20" />
-            <h1 className="text-xl font-semibold">
-              <span className="sr-only">Sign in to </span>Lumewarp
-            </h1>
-          </div>
-          {!sso && (
-            <p className="text-center text-sm text-muted-foreground">
-              {session.isPending
-                ? "Checking sign-in options…"
-                : session.data
-                  ? "Single sign-on is not configured."
-                  : "Sign-in options are unavailable."}
-            </p>
-          )}
-          {ssoError && (
-            <Alert variant="destructive">
-              <AlertDescription>{ssoError}</AlertDescription>
-            </Alert>
-          )}
-          {sso && (
-            <Button
-              type="button"
-              size="lg"
-              onClick={() => {
-                window.location.assign(`/api/v1/session/oidc/login?next=${encodeURIComponent(next)}`);
-              }}
-            >
-              Sign in with {session.data?.sso_display_name || "SSO"}
-            </Button>
-          )}
-          {sso && breakGlass ? (
-            // With SSO the emergency password is the exception, so it stays folded away.
-            <div className="flex flex-col gap-4">
+      <div className="flex w-[min(380px,100%)] flex-col items-center gap-3">
+        <Card className="w-full py-8">
+          <form className="flex flex-col gap-5 px-7" onSubmit={submit} noValidate>
+            <div className="flex flex-col items-center gap-3 text-center">
+              <img src="/favicon.svg" alt="" aria-hidden="true" className="size-20" />
+              <h1 className="text-xl font-semibold">
+                <span className="sr-only">Sign in to </span>Lumewarp
+              </h1>
+            </div>
+            {!sso && (
+              <p className="text-center text-sm text-muted-foreground">
+                {session.isPending
+                  ? "Checking sign-in options…"
+                  : session.data
+                    ? "Single sign-on is not configured."
+                    : "Sign-in options are unavailable."}
+              </p>
+            )}
+            {ssoError && (
+              <Alert variant="destructive">
+                <AlertDescription>{ssoError}</AlertDescription>
+              </Alert>
+            )}
+            {sso && (
               <Button
                 type="button"
-                variant="ghost"
-                size="sm"
-                className="self-center text-muted-foreground"
-                aria-expanded={emergency}
-                aria-controls="emergency-sign-in"
-                onClick={() => setEmergency((open) => !open)}
+                size="lg"
+                onClick={() => {
+                  window.location.assign(`/api/v1/session/oidc/login?next=${encodeURIComponent(next)}`);
+                }}
               >
-                Emergency sign-in
-                <ChevronDownIcon className={emergency ? "rotate-180 transition-transform" : "transition-transform"} aria-hidden="true" />
+                Sign in with {session.data?.sso_display_name || "SSO"}
               </Button>
-              {emergency && <div id="emergency-sign-in">{breakGlass}</div>}
-            </div>
-          ) : (
-            breakGlass
-          )}
-          {session.error && (
-            <Alert variant="destructive">
-              <AlertDescription>{session.error.message}</AlertDescription>
-            </Alert>
-          )}
-        </form>
-      </Card>
+            )}
+            {sso && breakGlass ? (
+              // With SSO the emergency password is the exception, so it stays folded away.
+              <div className="flex flex-col gap-4">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="self-center text-muted-foreground"
+                  aria-expanded={emergency}
+                  aria-controls="emergency-sign-in"
+                  onClick={() => setEmergency((open) => !open)}
+                >
+                  Emergency sign-in
+                  <ChevronDownIcon className={emergency ? "rotate-180 transition-transform" : "transition-transform"} aria-hidden="true" />
+                </Button>
+                {emergency && <div id="emergency-sign-in">{breakGlass}</div>}
+              </div>
+            ) : (
+              breakGlass
+            )}
+            {session.error && (
+              <Alert variant="destructive">
+                <AlertDescription>{session.error.message}</AlertDescription>
+              </Alert>
+            )}
+          </form>
+        </Card>
+        <VersionLink version={session.data?.version} testId="login-version-link" />
+      </div>
     </div>
   );
 }

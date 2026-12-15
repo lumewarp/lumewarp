@@ -3,19 +3,35 @@ import { useState } from "react";
 import { api, hasPolicy, type TeamAny } from "../api";
 import { PageHeader } from "../components/Bits";
 import { ConfirmDialog } from "../components/Confirm";
-import { FormDialog, required, SelectField, TextField, useForm } from "../components/Form";
-import { blankPolicy, Budget, limitsChanged, PolicyFields, policyBody, PolicySummary, POLICY_ALIAS, saveZoneLimits, type PolicyValues } from "../components/Policy";
+import { FormDialog, NumberField, required, SelectField, TextField, useForm } from "../components/Form";
+import { AccessSummary, blankPolicy, LimitsSummary, limitsChanged, PolicyFields, policyBody, POLICY_ALIAS, saveZoneLimits, type PolicyValues } from "../components/Policy";
+import { Alert, AlertDescription } from "../components/ui/alert";
+import { Button } from "../components/ui/button";
+import { useToast } from "../components/Toast";
 import { useZone } from "../zone";
 import { CreateButton, RowActions } from "../components/RowActions";
 import { DataTable } from "../components/Table";
 import { useCan, useMut, useNames, useOrgs, useTeams } from "../hooks";
+import { fmtLifetime } from "./keyText";
 
-type Values = PolicyValues & { name: string; org_id: string };
-const blank: Values = { name: "", org_id: "", ...blankPolicy(true) };
+type Values = PolicyValues & {
+  name: string;
+  org_id: string;
+  max_keys_per_member: number | null;
+  max_member_key_lifetime_seconds: number | null;
+};
+const blank: Values = {
+  name: "",
+  org_id: "",
+  max_keys_per_member: null,
+  max_member_key_lifetime_seconds: null,
+  ...blankPolicy(true),
+};
 
 export function Teams() {
   const perms = useCan();
   const navigate = useNavigate();
+  const toast = useToast();
   const teams = useTeams();
   // Team creation is org level. With exactly one org the dialog picks it; several orgs
   // need an explicit choice. The org layer (the column) is hidden for a single-org
@@ -27,11 +43,27 @@ export function Teams() {
   const [creating, setCreating] = useState(false);
   const [deleting, setDeleting] = useState<TeamAny | null>(null);
   const form = useForm<Values>(blank, { name: required("Name") });
-  const zone = useZone().id;
+  const zoneState = useZone();
+  const zone = zoneState.id;
+  const zoneLabel = zoneState.zone?.name || zone;
   const create = useMut(
     async (v: Values) => {
-      const saved = await api.createTeam({ org_id: v.org_id || orgs.data?.[0]?.id || "", name: v.name, ...policyBody(v) });
-      if (limitsChanged(blank, v)) await saveZoneLimits(zone, { team_id: saved.id }, v);
+      const saved = await api.createTeam({
+        org_id: v.org_id || orgs.data?.[0]?.id || "",
+        name: v.name,
+        max_keys_per_member: v.max_keys_per_member,
+        max_member_key_lifetime_seconds: v.max_member_key_lifetime_seconds,
+        ...policyBody(v),
+      });
+      if (limitsChanged(blank, v)) {
+        try {
+          await saveZoneLimits(zone, { team_id: saved.id }, v);
+        } catch (error) {
+          // The team exists: say so and open its page, where the limits can be set again.
+          toast("error", `Team created, but its limits were not saved: ${error instanceof Error ? error.message : "request failed"}`);
+          void navigate({ to: "/teams/$teamId", params: { teamId: saved.id } });
+        }
+      }
       return saved;
     },
     "Team created",
@@ -44,7 +76,8 @@ export function Teams() {
   };
   // With no org yet there is nothing to create a team in; with one it is picked for the
   // caller. Keep Create disabled until the org list answers so the body never carries "".
-  const orgReady = !!form.values.org_id || !!orgs.data?.[0];
+  const selectedOrgId = form.values.org_id || orgs.data?.[0]?.id || "";
+  const orgReady = !!selectedOrgId;
   const submit = async () => {
     if (!form.validate()) return false;
     return form.run(
@@ -57,6 +90,7 @@ export function Teams() {
     <>
       <PageHeader
         title="Teams"
+        hint="Access grants are installation-wide; rate limits and budget apply to the selected zone."
         actions={<CreateButton can={perms.canCreateTeam} onClick={open}>New team</CreateButton>}
       />
       <DataTable
@@ -74,8 +108,8 @@ export function Teams() {
             cell: (row) => <Link to="/teams/$teamId" params={{ teamId: row.id }}><strong>{row.name}</strong></Link>,
           },
           ...(showOrg ? [{ key: "org", header: "Org", cell: (row: TeamAny) => orgName(row.org_id) }] : []),
-          { key: "policy", header: "Policy", cell: (row) => (hasPolicy(row) ? <PolicySummary p={row} /> : "—") },
-          { key: "budget", header: "Budget", cell: (row) => (hasPolicy(row) ? <Budget p={row} /> : "—") },
+          { key: "access", header: "Access", cell: (row) => (hasPolicy(row) ? <AccessSummary p={row} /> : "—") },
+          { key: "limits", header: `Limits in ${zoneLabel}`, cell: (row) => (hasPolicy(row) ? <LimitsSummary p={row} /> : "—") },
           {
             key: "actions",
             header: "",
@@ -101,30 +135,61 @@ export function Teams() {
         onSubmit={submit}
       >
         <TextField label="Name" value={form.values.name} onChange={(value) => form.set("name", value)} error={form.errors.name} autoFocus />
-        {(orgs.data?.length ?? 0) > 1 && (
+        {orgs.error ? (
+          <Alert variant="destructive" data-testid="orgs-error">
+            <AlertDescription className="flex flex-wrap items-center gap-3">
+              <span>Could not load orgs: {orgs.error.message}</span>
+              <Button type="button" variant="outline" size="sm" disabled={orgs.isFetching} onClick={() => void orgs.refetch()}>
+                {orgs.isFetching ? "Retrying…" : "Retry"}
+              </Button>
+            </AlertDescription>
+          </Alert>
+        ) : orgs.isPending ? (
+          <p className="m-0 text-sm text-muted-foreground" aria-busy="true">
+            Loading orgs…
+          </p>
+        ) : (orgs.data?.length ?? 0) > 1 ? (
           <SelectField
             label="Org"
-            value={form.values.org_id}
+            value={selectedOrgId}
             onChange={(value) => form.set("org_id", value)}
             options={(orgs.data ?? []).map((org) => ({ value: org.id, label: org.name }))}
           />
-        )}
-        {orgs.data?.length === 1 && (
+        ) : orgs.data?.length === 1 ? (
           <p className="m-0 text-sm text-muted-foreground">Created in {orgs.data[0].name}.</p>
-        )}
-        {orgs.data?.length === 0 && (
+        ) : (
           <p className="m-0 text-sm text-muted-foreground">
             There is no org yet. An installation admin can create one, then a team belongs to it.
           </p>
         )}
         {perms.canCreateTeam && (
-          <PolicyFields
-            values={form.values}
-            errors={form.errors}
-            set={form.set}
-            isTeam
-            parent={(orgs.data ?? []).find((org) => org.id === form.values.org_id) ?? orgs.data?.[0]}
-          />
+          <>
+            <PolicyFields
+              values={form.values}
+              errors={form.errors}
+              set={form.set}
+              isTeam
+              parent={(orgs.data ?? []).find((org) => org.id === selectedOrgId)}
+            />
+            <div className="border-t pt-3 text-sm font-semibold">Member key limits</div>
+            <NumberField
+              label="Max keys per member"
+              min={1}
+              value={form.values.max_keys_per_member}
+              onChange={(value) => form.set("max_keys_per_member", value)}
+              error={form.errors.max_keys_per_member}
+              hint="Blank means no limit; revoking a key frees a slot and the cap is checked only on creation."
+            />
+            <NumberField
+              label="Longest member key lifetime (seconds)"
+              min={1}
+              value={form.values.max_member_key_lifetime_seconds}
+              onChange={(value) => form.set("max_member_key_lifetime_seconds", value)}
+              error={form.errors.max_member_key_lifetime_seconds}
+              hint="Blank means no limit; member keys must expire within this many seconds."
+              note={form.values.max_member_key_lifetime_seconds ? fmtLifetime(form.values.max_member_key_lifetime_seconds) : undefined}
+            />
+          </>
         )}
       </FormDialog>
       <ConfirmDialog

@@ -1,14 +1,15 @@
+import { BanIcon, PauseIcon, PencilIcon, PlayIcon, RefreshCwIcon } from "lucide-react";
 import { Link, useNavigate, useParams } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { api, ApiError, hasPolicy, type ZoneMemberDefaultsOut, type Key, type Member, type Schemas, type ServiceAccount, type Team, type TeamAny } from "../api";
-import { Badge, fmtDate, fmtUsd, InheritedBadge, KeyBadge, PageHeader, SuspendedReason } from "../components/Bits";
+import { Badge, fmtDate, InheritedBadge, KeyBadge, PageHeader, SuspendedReason } from "../components/Bits";
 import { ConfirmDialog } from "../components/Confirm";
 import { FormDialog, NumberField, required, SelectField, TextField, useForm } from "../components/Form";
 import { blankKeyLimits, KeyLimitFields, keyLimitsBody, keyCreationBlock, keyRuleNotes, type KeyLimitCap, type KeyLimitValues } from "../components/KeyLimits";
 import { blankKeyModels, KeyModelPicker, KeyModels, keyModelsBody, type KeyModelState } from "../components/PermissionPicker";
-import { blankPolicy, Budget, limitsChanged, PolicyFields, policyBody, policyFrom, PolicySummary, POLICY_ALIAS, saveZoneLimits, zoneLimits, type PolicyValues } from "../components/Policy";
-import { CreateButton, RowActions } from "../components/RowActions";
+import { AccessSummary, blankPolicy, LimitsSummary, limitsChanged, PolicyFields, policyBody, policyFrom, POLICY_ALIAS, saveZoneLimits, zoneLimits, type PolicyValues } from "../components/Policy";
+import { CreateButton, IconAction, RowActions } from "../components/RowActions";
 import { DataTable } from "../components/Table";
 import { Alert, AlertDescription } from "../components/ui/alert";
 import { Button } from "../components/ui/button";
@@ -21,8 +22,9 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "../components/ui/tabs"
 import { useAction, useCan, useMe, useMut, useOrgLayer, useSecretMut } from "../hooks";
 import { useShowSecret } from "../components/SecretProvider";
 import { useToast } from "../components/Toast";
-import { KeyEditDialog } from "./KeyDialogs";
-import { expiryFromDay, fmtLifetime, lastExpiryDay } from "./keyText";
+import { KeyEditDialog, RotateKeyDialog } from "./KeyDialogs";
+import { expiryFromDay, fmtLifetime, lastExpiryDay, rotationNote, rotationRowNote } from "./keyText";
+import { ownerLabelOf, TeamUsage } from "./TeamUsage";
 import { KeyPill, RuleViolationBadge } from "../components/KeyPill";
 import { useZone } from "../zone";
 
@@ -68,7 +70,7 @@ export function TeamDetail() {
         title={data.name}
         actions={
           <Button variant="outline" asChild>
-            {canListTeams ? <Link to="/teams">All teams</Link> : <Link to="/my-keys">My keys</Link>}
+            {canListTeams ? <Link to="/teams">All teams</Link> : <Link to="/">Home</Link>}
           </Button>
         }
       />
@@ -134,7 +136,7 @@ function MembersPanel({
 }) {
   const perms = useCan();
   const me = useMe();
-  const isAdmin = perms.teamAdmin(team.id);
+  const isAdmin = perms.teamAdmin(team.id, team.org_id);
   const grantManagementDisabled =
     !!me.data && "manages_grants" in me.data && me.data.manages_grants === false;
   const memberWritesDisabled = managedExternally || grantManagementDisabled;
@@ -156,10 +158,12 @@ function MembersPanel({
       user.email.toLowerCase().includes(form.values.email.trim().toLowerCase()),
   );
 
-  // Only an installation admin may hand out or change a team admin role; a team admin
-  // edits limits and leaves the existing role alone.
-  const canAssignAdmin = perms.canAssignTeamAdmin(team.id);
-  const zone = useZone().id;
+  // Only an org admin or installation admin may hand out or change a team admin role; a team
+  // admin edits limits and leaves the existing role alone.
+  const canAssignAdmin = perms.canAssignTeamAdmin(team.id, team.org_id);
+  const zoneState = useZone();
+  const zone = zoneState.id;
+  const zoneLabel = zoneState.zone?.name || zone;
   const save = useMut(async ({ member, values }: { member: Member | null; values: MemberValues }) => {
     try {
       const saved = member
@@ -247,7 +251,8 @@ function MembersPanel({
               </span>
             ),
           },
-          { key: "policy", header: "Policy", cell: (member) => <PolicySummary p={member} /> },
+          { key: "access", header: "Access", cell: (member) => <AccessSummary p={member} /> },
+          { key: "limits", header: `Limits in ${zoneLabel}`, cell: (member) => <LimitsSummary p={member} /> },
           {
             key: "actions",
             header: "",
@@ -302,7 +307,7 @@ function MembersPanel({
                     const user = matchingUsers.find((candidate) => candidate.id === value);
                     if (user) form.set("email", user.email);
                   }}
-                  hint="Only active users who are not already on this team are shown."
+                  hint="Only active users who are not already a direct member are shown."
                   options={[
                     {
                       value: "",
@@ -321,9 +326,12 @@ function MembersPanel({
               )}
             </>
           ) : editing ? (
-            <TextField label="Email" value={(editing as Member).email} onChange={() => {}} />
+            <div className="flex flex-col gap-1">
+              <span className="text-sm font-semibold">Email</span>
+              <span className="text-sm text-muted-foreground">{(editing as Member).email}</span>
+            </div>
           ) : null}
-          {canAssignAdmin ? (
+          {canAssignAdmin && (
             <SelectField
               label="Role"
               value={form.values.role}
@@ -333,11 +341,7 @@ function MembersPanel({
                 { value: "member", label: "Member" },
               ]}
             />
-          ) : editing === "new" ? (
-            <p className="m-0 text-sm text-muted-foreground">
-              New members join as members; only an org admin can assign a team admin.
-            </p>
-          ) : null}
+          )}
           <div className="flex items-center gap-1 text-sm font-medium">
             Member policy
             <HelpTip label="Member policy" text="This exception overrides member defaults but remains capped by the team's effective limits." />
@@ -366,12 +370,14 @@ const blankService: ServiceValues = { name: "", description: "", ...blankPolicy(
 
 function ServiceAccountsPanel({ team }: { team: Team }) {
   const perms = useCan();
-  const isAdmin = perms.teamAdmin(team.id);
+  const isAdmin = perms.teamAdmin(team.id, team.org_id);
   const list = useQuery({ queryKey: ["service-accounts", team.id], queryFn: () => api.serviceAccounts(team.id) });
   const [editing, setEditing] = useState<ServiceAccount | "new" | null>(null);
   const [deleting, setDeleting] = useState<ServiceAccount | null>(null);
   const [toggling, setToggling] = useState<ServiceAccount | null>(null);
-  const zone = useZone().id;
+  const zoneState = useZone();
+  const zone = zoneState.id;
+  const zoneLabel = zoneState.zone?.name || zone;
   const form = useForm<ServiceValues>(blankService, { name: required("Name") });
   const save = useMut(
     async ({ account, values }: { account: ServiceAccount | null; values: ServiceValues }) => {
@@ -433,8 +439,8 @@ function ServiceAccountsPanel({ team }: { team: Team }) {
               <Badge tone={account.is_active ? "ok" : "danger"}>{account.is_active ? "Active" : "Deactivated"}</Badge>
             ),
           },
-          { key: "policy", header: "Policy", cell: (account) => <PolicySummary p={account} /> },
-          { key: "budget", header: "Budget", cell: (account) => <Budget p={account} /> },
+          { key: "access", header: "Access", cell: (account) => <AccessSummary p={account} /> },
+          { key: "limits", header: `Limits in ${zoneLabel}`, cell: (account) => <LimitsSummary p={account} /> },
           {
             key: "actions",
             header: "",
@@ -495,8 +501,9 @@ function ServiceAccountsPanel({ team }: { team: Team }) {
 type KeyValues = KeyLimitValues & { name: string; service_account_id: string; expires: string; models: KeyModelState };
 const blankKey: KeyValues = { name: "", service_account_id: "", expires: "", models: blankKeyModels(), ...blankKeyLimits() };
 
-const minLimit = (own: number | null, parent: number | null | undefined) =>
-  own === null ? (parent ?? null) : parent === null || parent === undefined ? own : Math.min(own, parent);
+/** The smaller of two optional caps (limits, lifetimes or key counts); null means none. */
+const minCap = (a: number | null | undefined, b: number | null | undefined) =>
+  a == null ? (b ?? null) : b == null ? a : Math.min(a, b);
 
 /** A stored policy or member default, as the two limit fields. */
 const policyLimits = (p: { rpm_limit?: number | null; tpm_limit?: number | null }): KeyLimitValues => ({
@@ -504,20 +511,16 @@ const policyLimits = (p: { rpm_limit?: number | null; tpm_limit?: number | null 
   tpm_limit: p.tpm_limit ?? null,
 });
 
-/** The shorter of two optional lifetimes; null means none. */
-const lifetimeOf = (a: number | null, b: number | null) => (a === null ? b : b === null ? a : Math.min(a, b));
-
 const clampLimits = (own: KeyLimitValues, parent: KeyLimitValues): KeyLimitValues => ({
-  rpm_limit: minLimit(own.rpm_limit, parent.rpm_limit),
-  tpm_limit: minLimit(own.tpm_limit, parent.tpm_limit),
+  rpm_limit: minCap(own.rpm_limit, parent.rpm_limit),
+  tpm_limit: minCap(own.tpm_limit, parent.tpm_limit),
 });
 
 function KeysPanel({ team }: { team: TeamAny }) {
   const me = useMe();
   const perms = useCan();
-  const toast = useToast();
   const showSecret = useShowSecret();
-  const isAdmin = perms.teamAdmin(team.id);
+  const isAdmin = perms.teamAdmin(team.id, team.org_id);
   const zone = useZone();
   const zoneLabel = zone.zone?.name || zone.id;
   const full = hasPolicy(team) ? team : null;
@@ -531,6 +534,7 @@ function KeysPanel({ team }: { team: TeamAny }) {
   const keys = useQuery({ queryKey: ["team-keys", team.id, zone.id], queryFn: () => api.teamKeys(team.id, zone.id) });
   const [creating, setCreating] = useState(false);
   const [editingKey, setEditingKey] = useState<Key | null>(null);
+  const [rotating, setRotating] = useState<Key | null>(null);
   const [revoking, setRevoking] = useState<Key | null>(null);
   const ownerOptions = [
     ...(perms.canCreateOwnKey(team.id) && !!me.data?.user_id
@@ -561,11 +565,6 @@ function KeysPanel({ team }: { team: TeamAny }) {
     "Key updated",
   );
   const revoke = useMut((key: Key) => api.revokeKey(key.id), "Key revoked");
-  const rotate = useSecretMut(
-    (key: Key) => api.rotateKey(key.id),
-    (value) => showSecret({ value, title: "API key rotated" }),
-  );
-  const rotateKey = (key: Key) => void rotate.mutateAsync(key).catch((e: Error) => toast("error", e.message));
 
   const openNew = () => {
     const defaultOwner = ownerOptions[0]?.value ?? "";
@@ -606,22 +605,35 @@ function KeysPanel({ team }: { team: TeamAny }) {
   const memberKey = !form.values.service_account_id;
   const zoneLifetime = zone.zone?.key_max_lifetime_seconds ?? null;
   const teamLifetime = memberKey ? (team.max_member_key_lifetime_seconds ?? null) : null;
-  const lifetime = zoneLifetime === null ? teamLifetime : teamLifetime === null ? zoneLifetime : Math.min(zoneLifetime, teamLifetime);
+  const lifetime = minCap(zoneLifetime, teamLifetime);
+  const effectiveMemberCap = minCap(zone.zone?.key_max_per_member, team.max_keys_per_member);
+  const myKeyCount =
+    myTeam?.by_zone?.[zone.id]?.key_count ??
+    (me.data?.user_id && keys.data
+      ? keys.data.filter((k) => k.owner_kind === "user" && k.user_id === me.data?.user_id && k.lifecycle !== "revoked").length
+      : undefined);
   const blocked = keyCreationBlock(zone.zone, zoneLabel, {
     role: isAdmin ? "admin" : "member",
     inherited: perms.isInstallationAdmin ? "installation" : myTeam?.inherited_from,
     serviceAccount: !memberKey,
+    keyCount: myKeyCount,
+    perMemberCap: effectiveMemberCap,
   });
-  const ruleNotes = keyRuleNotes(zone.zone, zoneLabel, memberKey ? (zone.zone?.key_max_per_member ?? null) : null);
+  const ruleNotes = keyRuleNotes(zone.zone, zoneLabel, memberKey ? effectiveMemberCap : null, lifetime);
   const expiryMax = lifetime === null ? undefined : lastExpiryDay(lifetime);
   const expiryHint =
     lifetime === null
-      ? zone.zone?.key_expiry_required ? `Required in ${zoneLabel}.` : "Empty means the key never expires."
-      : `${zone.zone?.key_expiry_required ? "Required. " : "Optional. "}Keys here live at most ${fmtLifetime(lifetime)}; empty uses that limit. The latest day is ${expiryMax}.`;
+      ? zone.zone?.key_expiry_required
+        ? `Required in ${zoneLabel}.`
+        : "Empty means the key never expires."
+      : `Optional. Keys here live at most ${fmtLifetime(lifetime)}; empty uses that limit. The latest day is ${expiryMax}.`;
   const submit = async () => {
     if (!form.validate()) return false;
-    return form.run(() => create.mutateAsync(form.values), { model_access: "models", allowed_models: "models", allowed_groups: "models" });
+    return form.run(() => create.mutateAsync(form.values), { expires_at: "expires", model_access: "models", allowed_models: "models", allowed_groups: "models" });
   };
+  const accountDeactivated = (key: Key) =>
+    key.owner_kind === "service_account" &&
+    accounts.data?.find((account) => account.id === key.service_account_id)?.is_active === false;
   // The models the new key's owner may call, which bound what the key can be narrowed to (null = every name).
   const ownerScope = (accountId: string): string[] | null => {
     if (!accountId) return myTeam ? (myTeam.all_models ? null : myTeam.models) : null;
@@ -630,15 +642,12 @@ function KeysPanel({ team }: { team: TeamAny }) {
     if (!account || account.model_access !== "list") return parent;
     return parent ? account.granted_models.filter((name) => parent.includes(name)) : account.granted_models;
   };
-  const ownerName = (key: Key) => {
-    if (key.owner_kind === "service_account") {
-      return accounts.data?.find((account) => account.id === key.service_account_id)?.name ?? key.service_account_id?.slice(0, 8) ?? "—";
-    }
-    return members.data?.find((member) => member.user_id === key.user_id)?.email ??
-      (key.user_id === me.data?.user_id ? me.data?.email : undefined) ??
-      key.user_id?.slice(0, 8) ??
-      "—";
-  };
+  const ownerName = (key: Key) =>
+    ownerLabelOf(key.owner_kind, key.owner_kind === "service_account" ? key.service_account_id : key.user_id, {
+      members: members.data,
+      accounts: accounts.data,
+      me: me.data,
+    });
   const canResume = (key: Key) => {
     if (!perms.canResumeKey(key)) return false;
     if (key.user_id === me.data?.user_id) return true;
@@ -650,6 +659,15 @@ function KeysPanel({ team }: { team: TeamAny }) {
     }
     return true;
   };
+  // What the Resume button allows on this row, so rotation guidance never points at a disabled button.
+  const canResumeHere = (key: Key) =>
+    canResume(key) && !accountDeactivated(key) && !(key.owner_kind === "user" && key.owner_active === false);
+
+  const editLifetime = editingKey
+    ? editingKey.owner_kind === "user"
+      ? minCap(team.max_member_key_lifetime_seconds, zoneLifetime)
+      : zoneLifetime
+    : null;
 
   return (
     <>
@@ -661,9 +679,15 @@ function KeysPanel({ team }: { team: TeamAny }) {
         rows={keys.data}
         loading={keys.isPending || (isAdmin && (members.isPending || accounts.isPending))}
         error={keys.error ?? (isAdmin ? (members.error ?? accounts.error) : null)}
-        onRetry={() => void keys.refetch()}
+        onRetry={() => {
+          void keys.refetch();
+          if (isAdmin) {
+            void members.refetch();
+            void accounts.refetch();
+          }
+        }}
         rowKey={(key) => key.id}
-        empty="No keys in this team."
+        empty={`No keys in this team in ${zoneLabel}.`}
         columns={[
           { key: "name", header: "Name", sort: (a, b) => a.name.localeCompare(b.name), cell: (key) => (
             <>
@@ -672,7 +696,33 @@ function KeysPanel({ team }: { team: TeamAny }) {
             </>
           ) },
           { key: "owner", header: "Owner", cell: (key) => <>{key.owner_kind === "service_account" ? "Service account: " : ""}{ownerName(key)}</> },
-          { key: "lifecycle", header: "Lifecycle", cell: (key) => <><KeyBadge k={key} /><SuspendedReason reason={key.suspended_reason} /><RuleViolationBadge keyRef={key} /></> },
+          {
+            key: "status",
+            header: "Status",
+            cell: (key) => {
+              const note = rotationRowNote(key, canResumeHere(key), accountDeactivated(key));
+              const saDeactivated = accountDeactivated(key);
+              return (
+                <span className="flex flex-col gap-0.5 [overflow-wrap:anywhere]">
+                  <span>
+                    {saDeactivated && key.lifecycle === "active" ? <Badge tone="muted">Deactivated</Badge> : <KeyBadge k={key} />}
+                    <SuspendedReason reason={key.suspended_reason} />
+                    <RuleViolationBadge keyRef={key} />
+                  </span>
+                  {saDeactivated && (
+                    <span className="text-xs text-muted-foreground" data-testid="sa-deactivated">
+                      Service account deactivated
+                    </span>
+                  )}
+                  {note && (
+                    <span className="text-xs text-muted-foreground" data-testid={note.startsWith("Old secret") ? "grace" : "rotation-note"}>
+                      {note}
+                    </span>
+                  )}
+                </span>
+              );
+            },
+          },
           { key: "models", header: "Models", hideBelow: "sm", cell: (key) => <KeyModels keyRef={key} /> },
           { key: "expires", header: "Expires", cell: (key) => fmtDate(key.expires_at) },
           { key: "created", header: "Created", cell: (key) => fmtDate(key.created_at) },
@@ -680,32 +730,35 @@ function KeysPanel({ team }: { team: TeamAny }) {
             key: "actions",
             header: "",
             cell: (key) => {
+              if (key.lifecycle === "revoked") return <span className="text-muted-foreground">—</span>;
               const allowed = perms.canManageKey(key);
               const ownerInactive = key.owner_kind === "user" && key.owner_active === false;
+              const saDeactivated = accountDeactivated(key);
+              const suspended = key.lifecycle === "suspended";
+              const resumeReason = ownerInactive
+                ? "Cannot resume because the owner is inactive"
+                : saDeactivated
+                  ? "Cannot resume because the service account is deactivated"
+                  : undefined;
               return (
-                <RowActions
-                  canEdit={allowed && key.lifecycle !== "revoked"}
-                  onEdit={() => setEditingKey(key)}
-                  extra={key.lifecycle === "revoked" ? null : (
-                    <>
-                      <Button variant="outline" size="sm" disabled={!allowed} onClick={() => rotateKey(key)}>Rotate</Button>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        disabled={
-                          key.lifecycle === "suspended"
-                            ? ownerInactive || !canResume(key)
-                            : !allowed
-                        }
-                        title={key.lifecycle === "suspended" && ownerInactive ? "Cannot resume because the owner is inactive" : undefined}
-                        onClick={() => void setLifecycle({ key, lifecycle: key.lifecycle === "suspended" ? "active" : "suspended" })}
-                      >
-                        {key.lifecycle === "suspended" ? "Resume" : "Suspend"}
-                      </Button>
-                      <Button variant="ghost" size="sm" className="text-destructive hover:bg-destructive/10 hover:text-destructive" disabled={!allowed} onClick={() => setRevoking(key)}>Revoke</Button>
-                    </>
-                  )}
-                />
+                <div className="flex justify-end gap-0.5 whitespace-nowrap">
+                  <IconAction label="Edit" icon={PencilIcon} disabled={!allowed} onClick={() => setEditingKey(key)} />
+                  <IconAction label="Rotate" icon={RefreshCwIcon} disabled={!allowed} onClick={() => setRotating(key)} />
+                  <IconAction
+                    label={suspended ? "Resume" : "Suspend"}
+                    icon={suspended ? PlayIcon : PauseIcon}
+                    disabled={suspended ? ownerInactive || saDeactivated || !canResume(key) : !allowed}
+                    reason={suspended ? resumeReason : undefined}
+                    onClick={() => void setLifecycle({ key, lifecycle: suspended ? "active" : "suspended" })}
+                  />
+                  <IconAction
+                    label="Revoke"
+                    icon={BanIcon}
+                    className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                    disabled={!allowed}
+                    onClick={() => setRevoking(key)}
+                  />
+                </div>
               );
             },
           },
@@ -733,7 +786,7 @@ function KeysPanel({ team }: { team: TeamAny }) {
           />
         )}
         <TextField label="Name" value={form.values.name} onChange={(value) => form.set("name", value)} error={form.errors.name} autoFocus />
-        <TextField label="Expires" type="date" value={form.values.expires} max={expiryMax} onChange={(value) => form.set("expires", value)} note={expiryHint} />
+        <TextField label="Expires" type="date" value={form.values.expires} max={expiryMax} onChange={(value) => form.set("expires", value)} error={form.errors.expires} note={expiryHint} />
         <KeyLimitFields
           values={form.values}
           errors={form.errors}
@@ -752,77 +805,32 @@ function KeysPanel({ team }: { team: TeamAny }) {
       </FormDialog>
       {editingKey && (
         <KeyEditDialog
+          key={editingKey.id}
           target={editingKey}
-          lifetime={editingKey.owner_kind === "user" ? lifetimeOf(team.max_member_key_lifetime_seconds ?? null, zoneLifetime) : zoneLifetime}
-          requiredExpiry={(editingKey.owner_kind === "user" && team.max_member_key_lifetime_seconds !== null) || !!zone.zone?.key_expiry_required}
+          lifetime={editLifetime}
+          requiredExpiry={editLifetime !== null || !!zone.zone?.key_expiry_required}
           cap={capFor(editingKey)}
           capNote={exactCap(editingKey) ? undefined : "the owner's limits, clamped by the team; the org may lower them further"}
           onClose={() => setEditingKey(null)}
         />
       )}
+      <RotateKeyDialog
+        target={rotating}
+        onClose={() => setRotating(null)}
+        canResume={canResumeHere}
+        accountDeactivated={accountDeactivated}
+        onRotated={(value, key) => {
+          setRotating(null);
+          showSecret({ value, title: "API key rotated", note: rotationNote(key, canResumeHere(key), accountDeactivated(key)) });
+        }}
+      />
       <ConfirmDialog
         open={!!revoking}
         title="Revoke key"
         confirmLabel="Revoke"
-        message={`Revoke “${revoking?.name}”? This cannot be undone.`}
+        message={`Revoke “${revoking?.name}” (${revoking?.display_prefix}…)? Requests using it stop working immediately. This cannot be undone.`}
         onConfirm={() => revoke.mutateAsync(revoking!)}
         onClose={() => setRevoking(null)}
-      />
-    </>
-  );
-}
-
-function TeamUsage({ team }: { team: TeamAny }) {
-  const perms = useCan();
-  const me = useMe();
-  const isAdmin = perms.teamAdmin(team.id);
-  const [groupBy, setGroupBy] = useState("owner");
-  const members = useQuery({ queryKey: ["members", team.id], queryFn: () => api.members(team.id), enabled: isAdmin });
-  const accounts = useQuery({ queryKey: ["service-accounts", team.id], queryFn: () => api.serviceAccounts(team.id), enabled: isAdmin });
-  const zone = useZone().id;
-  const usage = useQuery({
-    queryKey: ["usage", team.id, groupBy, zone],
-    queryFn: () => api.usage({ team_id: team.id, group_by: groupBy, zone }),
-  });
-  const ownerName = (kind: string | null | undefined, id: string | null | undefined) => {
-    if (!id) return "—";
-    if (kind === "service_account") return accounts.data?.find((account) => account.id === id)?.name ?? id.slice(0, 8);
-    return members.data?.find((member) => member.user_id === id)?.email ?? (id === me.data?.user_id ? me.data?.email : undefined) ?? id.slice(0, 8);
-  };
-
-  return (
-    <>
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-        <h2 className="m-0">Usage</h2>
-        <div className="grid grid-cols-[repeat(auto-fit,minmax(180px,1fr))] gap-3">
-          <SelectField
-            label="Group by"
-            value={groupBy}
-            onChange={setGroupBy}
-            options={[
-              { value: "owner", label: "Owner" },
-              { value: "key", label: "Key" },
-              { value: "day,requested", label: "Day × requested name" },
-            ]}
-          />
-        </div>
-      </div>
-      <DataTable
-        rows={usage.data}
-        loading={usage.isPending || (isAdmin && (members.isPending || accounts.isPending))}
-        error={usage.error ?? (isAdmin ? (members.error ?? accounts.error) : null)}
-        onRetry={() => void usage.refetch()}
-        rowKey={(row) => [row.date, row.requested, row.owner_kind, row.owner_id, row.key_id].join("|")}
-        empty="No usage for this team."
-        columns={[
-          { key: "date", header: "Date", cell: (row) => row.date ?? "—" },
-          { key: "requested", header: "Requested", cell: (row) => row.requested ?? "—" },
-          { key: "owner", header: "Owner", cell: (row) => ownerName(row.owner_kind, row.owner_id) },
-          { key: "key", header: "Key", cell: (row) => (row.key_id ? <KeyPill keyRef={row.key} fallbackId={row.key_id} /> : "—") },
-          { key: "requests", header: "Requests", align: "right", cell: (row) => row.requests.toLocaleString() },
-          { key: "tokens", header: "Tokens", align: "right", cell: (row) => row.total_tokens.toLocaleString() },
-          { key: "cost", header: "Cost", align: "right", cell: (row) => fmtUsd(row.cost_nano_usd) },
-        ]}
       />
     </>
   );
@@ -860,11 +868,12 @@ const memberDefaultsText = (team: Team, zone: string) => {
 
 function TeamSettings({ team }: { team: TeamAny }) {
   const perms = useCan();
+  const toast = useToast();
   const navigate = useNavigate();
   const { orgs, show } = useOrgLayer();
-  const canEdit = perms.canUpdateTeamSettings(team.id);
-  const canSetQuota = perms.canSetTeamQuota(team.id);
-  const canDelete = perms.canDeleteTeam(team.id);
+  const canEdit = perms.canUpdateTeamSettings(team.id, team.org_id);
+  const canSetQuota = perms.canSetTeamQuota(team.id, team.org_id);
+  const canDelete = perms.canDeleteTeam(team.id, team.org_id);
   const [editing, setEditing] = useState(false);
   const [archiving, setArchiving] = useState(false);
   const orgName = orgs.data?.find((org) => org.id === team.org_id)?.name;
@@ -893,17 +902,26 @@ function TeamSettings({ team }: { team: TeamAny }) {
         before.member_rpm_default !== values.member_rpm_default ||
         before.member_tpm_default !== values.member_tpm_default
       ) {
-        await api.putZoneMemberDefaults(zone, {
-          team_id: team.id,
-          rpm_limit: values.member_rpm_default,
-          tpm_limit: values.member_tpm_default,
-        });
+        try {
+          await api.putZoneMemberDefaults(zone, {
+            team_id: team.id,
+            rpm_limit: values.member_rpm_default,
+            tpm_limit: values.member_tpm_default,
+          });
+        } catch (err) {
+          if (err instanceof ApiError && (err.field === "rpm_limit" || err.field === "tpm_limit")) {
+            const field = err.field === "rpm_limit" ? "member_rpm_default" : "member_tpm_default";
+            throw new ApiError(err.status, err.message, err.code, field, err.retryAfter);
+          }
+          throw err;
+        }
       }
       return saved;
     },
     "Team settings saved",
   );
   const archive = useMut((id: string) => api.deleteTeam(id), () => {
+    toast("success", "Team archived");
     void navigate({ to: "/teams" });
   });
 
@@ -919,7 +937,13 @@ function TeamSettings({ team }: { team: TeamAny }) {
   return (
     <>
       <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-        <h2 className="m-0">Settings</h2>
+        <h2 className="m-0 flex items-center gap-1">
+          Settings
+          {!canEdit && <HelpTip label="Settings" text="Only a team, org or installation admin can change team settings." />}
+          {canEdit && !canSetQuota && (
+            <HelpTip label="Settings" text="Model access, team rate limits and budget are set by an org or installation admin." />
+          )}
+        </h2>
         <div className="flex flex-wrap gap-2">
           {canEdit && <Button variant="outline" onClick={edit}>Edit team</Button>}
           {canDelete && (
@@ -933,15 +957,6 @@ function TeamSettings({ team }: { team: TeamAny }) {
           )}
         </div>
       </div>
-      {!canEdit && (
-        <p className="text-muted-foreground">Team settings are read-only for members.</p>
-      )}
-      {canEdit && !canSetQuota && (
-        <p className="mb-3 text-muted-foreground">
-          Model access, the team's own rate limits and its budget are set by an org admin. You can change the name,
-          the member key limits and the member defaults.
-        </p>
-      )}
       <Card className="mb-4 gap-3 p-4 shadow-none">
         <DescriptionList>
           <DescriptionTerm>Name</DescriptionTerm>
@@ -956,10 +971,10 @@ function TeamSettings({ team }: { team: TeamAny }) {
           )}
           {hasPolicy(team) && (
             <>
-              <DescriptionTerm>Policy</DescriptionTerm>
-              <DescriptionDetails><PolicySummary p={team} /></DescriptionDetails>
-              <DescriptionTerm>Budget</DescriptionTerm>
-              <DescriptionDetails><Budget p={team} /></DescriptionDetails>
+              <DescriptionTerm>Access</DescriptionTerm>
+              <DescriptionDetails><AccessSummary p={team} /></DescriptionDetails>
+              <DescriptionTerm>Limits in {zoneLabel}</DescriptionTerm>
+              <DescriptionDetails><LimitsSummary p={team} /></DescriptionDetails>
             </>
           )}
           {hasPolicy(team) && (
@@ -999,7 +1014,7 @@ function TeamSettings({ team }: { team: TeamAny }) {
           value={form.values.member_rpm_default}
           onChange={(value) => form.set("member_rpm_default", value)}
           error={form.errors.member_rpm_default}
-          hint="Blank removes the member default, and the team's limit still applies; member exceptions override it, it stays capped by the team and is shared across gateways that use the same Redis namespace, otherwise counted per gateway."
+          hint="Blank removes the default; member exceptions override it and it cannot exceed the team's limit."
         />
         <NumberField
           label="Member default tokens per minute"
@@ -1007,7 +1022,7 @@ function TeamSettings({ team }: { team: TeamAny }) {
           value={form.values.member_tpm_default}
           onChange={(value) => form.set("member_tpm_default", value)}
           error={form.errors.member_tpm_default}
-          hint="Blank removes the member default, and the team's limit still applies; a changed value may not exceed the team's effective value and is shared across gateways that use the same Redis namespace, otherwise counted per gateway."
+          hint="Blank removes the default; member exceptions override it and it cannot exceed the team's limit."
         />
         <NumberField
           label="Max keys per member"
@@ -1023,7 +1038,7 @@ function TeamSettings({ team }: { team: TeamAny }) {
           value={form.values.max_member_key_lifetime_seconds}
           onChange={(value) => form.set("max_member_key_lifetime_seconds", value)}
           error={form.errors.max_member_key_lifetime_seconds}
-          hint="Blank means no limit; member keys must expire within this many seconds."
+          hint="Blank means no limit; service-account keys are not affected."
           note={form.values.max_member_key_lifetime_seconds ? fmtLifetime(form.values.max_member_key_lifetime_seconds) : undefined}
         />
       </FormDialog>

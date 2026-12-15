@@ -1,5 +1,7 @@
-import { ArrowDownToLineIcon, BoxIcon, CornerDownRightIcon, GitForkIcon, ReplyIcon, ServerIcon, ShieldAlertIcon, UndoDotIcon } from "lucide-react";
+import { ArrowDownToLineIcon, ReplyIcon, ServerIcon, ShieldAlertIcon, UndoDotIcon, type LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
+
+import { NAME_ICON } from "../lib/nameKind";
 
 import type { RequestRow, Schemas } from "../api";
 import { Badge, fmtUsd } from "../components/Bits";
@@ -54,7 +56,7 @@ const DOT: Record<Tone, string> = {
 
 interface Step {
   key: string;
-  icon: typeof BoxIcon;
+  icon: LucideIcon;
   label: string;
   name: ReactNode;
   detail?: ReactNode;
@@ -87,10 +89,10 @@ function steps(row: RequestRow): Step[] {
       detail: <span data-testid="request-detail-guardrail-action">{guardrailActionLabel(row.guardrail_action)}</span>,
       tone: ACTION_TONE[row.guardrail_action] ?? "muted",
     });
-  if (row.alias) out.push({ key: "alias", icon: CornerDownRightIcon, label: "Alias", name: row.alias });
-  if (row.router) out.push({ key: "router", icon: GitForkIcon, label: "Router", name: row.router });
+  if (row.alias) out.push({ key: "alias", icon: NAME_ICON.alias, label: "Alias", name: row.alias });
+  if (row.router) out.push({ key: "router", icon: NAME_ICON.router, label: "Router", name: row.router });
   if (row.fallback) out.push({ key: "fallback", icon: UndoDotIcon, label: "Fallback", name: "Served by the router's fallback", tone: "warn" });
-  if (row.model) out.push({ key: "model", icon: BoxIcon, label: "Model", name: row.model });
+  if (row.model) out.push({ key: "model", icon: NAME_ICON.model, label: "Model", name: row.model });
   if (row.upstream)
     out.push({
       key: "upstream",

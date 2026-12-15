@@ -35,11 +35,14 @@ groups by the name the client called (`called`, or `requested` as typed) togethe
 **The called name is the default grouping for everyone**; the Admin UI labels it
 **Model**, whatever kind of name the client called. The `called` dimension is the catalog
 item the client called (an alias, else a router, else a model; a name that matched nothing
-stays the literal text), labelled with its current name and a `called_kind` of `model`,
-`alias`, `router` or `unknown`. A rename therefore merges into one row, and `called_names`
-lists every spelling clients used. `requested` stays the exact text as typed, and `model`
+is not listed by itself), labelled with its current name and a `called_kind` of `model`,
+`alias` or `router`. A rename therefore merges into one row, and `called_names`
+lists every spelling clients used. A name the catalog does not have, a typo or one that was
+deleted, is never a row of its own: all of them merge into one **Others** row with a
+`called_kind` of `unknown`, whose `called_names` lists up to 50 of the spellings. `requested` stays the exact text as typed, and `model`
 is the model that served, so a request answered by a fallback is attributed to the model
-that served it. The `called` filter selects the same item.
+that served it. The `called` filter takes a catalog item's current name, or the exact spelling
+of a name the catalog does not have; `called=Others` does not select the merged row.
 
 Visibility follows the caller's role:
 

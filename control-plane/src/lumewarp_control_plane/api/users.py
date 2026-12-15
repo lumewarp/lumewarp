@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from fastapi import APIRouter, Request, Response, status
 from sqlalchemy import and_, func, or_, select
 
-from lumewarp_control_plane import audit, installation
+from lumewarp_control_plane import __version__, audit, installation
 from lumewarp_control_plane.api.common import (
     LimitDep,
     MetricsDep,
@@ -440,6 +440,7 @@ async def _team_details(
                     window_end=window_end,
                 ),
                 playground_gateway_url=zone_row.playground_gateway_url,
+                gateway_public_url=zone_row.gateway_public_url,
             )
             by_zone[zone] = zone_out
             if zone == default_zone:
@@ -564,6 +565,7 @@ async def get_current_user(
     manages_grants = request.app.state.authorizer.manages_grants
     if principal.user_id is None:
         return MeOut(
+            version=__version__,
             kind=principal.kind.value,
             user_id=None,
             email=None,
@@ -605,6 +607,7 @@ async def get_current_user(
         teams = []
         unavailable = True
     return MeOut(
+        version=__version__,
         kind=principal.kind.value,
         user_id=user.id,
         email=user.email,

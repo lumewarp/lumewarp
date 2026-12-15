@@ -1,19 +1,18 @@
-import { createRootRoute, createRoute, createRouter, Navigate, Outlet, redirect, useParams } from "@tanstack/react-router";
+import { createRootRoute, createRoute, createRouter, Outlet, redirect, useParams } from "@tanstack/react-router";
 import { lazy, Suspense, type ReactNode } from "react";
 
 import { api } from "./api";
 import { getCsrfToken } from "./auth";
 import { Layout } from "./components/Layout";
-import { Alert, AlertDescription } from "./components/ui/alert";
-import { useCan, useMe, type Access } from "./hooks";
+import { type Access } from "./hooks";
 import { requestsSearch } from "./lib/requests";
-import { AuthzTemporary, CheckFailed, PageBoundary, PageLoading, RequireAccess, RequireOrgRead, RequireTeamRead } from "./pages/Access";
+import { PageBoundary, PageLoading, RequireAccess, RequireOrgRead, RequireTeamRead } from "./pages/Access";
+import { Home } from "./pages/Home";
 import { Login } from "./pages/Login";
-import { MyKeys } from "./pages/MyKeys";
 import { Usage } from "./pages/Usage";
 
 /*
- * The screens nobody needs on arrival are their own chunks. A visitor lands on Login, Usage or My keys, so
+ * The screens nobody needs on arrival are their own chunks. A visitor lands on Login or Home, so
  * an admin page's code is downloaded when its route is opened and not before — and a caller without the right
  * to see it never mounts the page at all, so the chunk is never requested (the guard wraps the lazy element).
  */
@@ -46,6 +45,7 @@ const ZonesPage = lazy(() => import("./pages/Zones").then((module) => ({ default
 const A2aAgentsPage = lazy(() => import("./pages/A2aAgents").then((module) => ({ default: module.A2aAgents })));
 const IncidentsPage = lazy(() => import("./pages/Incidents").then((module) => ({ default: module.Incidents })));
 const IncidentDetailPage = lazy(() => import("./pages/IncidentDetail").then((module) => ({ default: module.IncidentDetail })));
+const TokensPage = lazy(() => import("./pages/Tokens").then((module) => ({ default: module.Tokens })));
 const A2aAgentEditPage = lazy(() => import("./pages/A2aAgentEdit").then((module) => ({ default: module.A2aAgentEdit })));
 
 /** A chunk in flight shows the shell's loading line; a chunk that fails shows its own error, not a blank page. */
@@ -83,35 +83,20 @@ const appRoute = createRoute({
   component: Layout,
 });
 
-/** Usage is the home of an installation, org or team admin; everyone else's home is My keys. */
-function Home() {
-  const me = useMe();
-  const perms = useCan();
-  if (me.isPending) return <PageLoading />;
-  if (me.error && !me.data) {
-    return (
-      <Alert variant="destructive" data-testid="state-error">
-        <AlertDescription>{me.error.message}</AlertDescription>
-      </Alert>
-    );
-  }
-  const notice = me.error && me.data ? <CheckFailed onRetry={() => void me.refetch()} /> : null;
-  if (me.data?.authz_unavailable) {
-    return (
-      <>
-        {notice}
-        <AuthzTemporary onRetry={() => void me.refetch()} />
-      </>
-    );
-  }
-  // isTeamAdmin also covers installation and org admins.
-  return (
-    <>
-      {notice}
-      <Navigate to={perms.isInstallationAdmin || perms.isOrgAdmin || perms.isTeamAdmin ? "/usage" : "/my-keys"} replace />
-    </>
-  );
-}
+/** Redirect legacy `/my-keys` and `/settings` bookmarks to Home, preserving search and hash. */
+const redirectHome = (path: string) =>
+  createRoute({
+    getParentRoute: () => appRoute,
+    path,
+    beforeLoad: ({ location }) => {
+      throw redirect({
+        to: "/",
+        search: location.search,
+        hash: location.hash || undefined,
+        replace: true,
+      });
+    },
+  });
 
 /** The guard renders the page (and so fetches its chunk) only when the caller may see it. */
 function guarded(Page: () => ReactNode, need: Access) {
@@ -185,8 +170,9 @@ const routeTree = rootRoute.addChildren([
   loginRoute,
   appRoute.addChildren([
     page("/", Home),
-    page("/my-keys", MyKeys),
+    redirectHome("/my-keys"),
     page("/playground", () => <PlaygroundPage />),
+    page("/tokens", suspended(() => <TokensPage />)),
     page("/orgs", () => <OrgsPage />, "orgAdmin"),
     orgDetailRoute,
     page("/teams", () => <TeamsPage />, "teamAdmin"),
@@ -225,7 +211,7 @@ const routeTree = rootRoute.addChildren([
     zonesRoute,
     page("/gateways", () => <GatewaysPage />, "installationAdmin"),
     page("/config", () => <ConfigPage />, "installationAdmin"),
-    page("/settings", () => <Navigate to="/my-keys" replace />),
+    redirectHome("/settings"),
   ]),
 ]);
 

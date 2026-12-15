@@ -151,6 +151,55 @@ def client(request: Request):
     return state.oidc_client
 
 
+async def _map_identity(claims: dict, request: Request) -> plugins.IdentityMapping | None:
+    """The email and display name for these claims, or None when the mapping is unusable."""
+    if not hasattr(request.app.state, "auth_plugins"):
+        request.app.state.auth_plugins = plugins.load(plugins.AUTH)
+    loaded = request.app.state.auth_plugins
+    if loaded:
+        mapping = await loaded[0].plugin.map_identity(claims)
+        if not isinstance(mapping, plugins.IdentityMapping):
+            return None
+    else:
+        mapping = plugins.IdentityMapping(
+            email=claims.get("email", ""),
+            display_name=claims.get("name") or claims.get("preferred_username") or "",
+        )
+    if (
+        not isinstance(mapping.email, str)
+        or not mapping.email
+        or len(mapping.email) > 320
+        or not isinstance(mapping.display_name, str)
+        or len(mapping.display_name) > 200
+    ):
+        return None
+    return mapping
+
+
+def _sync_profile(
+    user: User,
+    identity: UserIdentity,
+    mapping: plugins.IdentityMapping,
+    claims: dict,
+    settings: Settings,
+) -> None:
+    """Fill an empty display name and adopt the IdP's spelling of the same email.
+
+    A display name set by an administrator is kept. The email changes only in letter case
+    (the address stays the same under the case-insensitive unique index) and only when the
+    email claim is trusted for linking.
+    """
+    if not user.display_name and mapping.display_name:
+        user.display_name = mapping.display_name
+    if (
+        mapping.email != user.email
+        and mapping.email.lower() == user.email.lower()
+        and installation.email_claim_trusted(claims, settings)
+    ):
+        user.email = mapping.email
+        identity.email = mapping.email
+
+
 async def resolve_user(session: AsyncSession, claims: dict, request: Request) -> User:
     settings = request.app.state.settings
     claim_email = claims.get("email")
@@ -161,26 +210,19 @@ async def resolve_user(session: AsyncSession, claims: dict, request: Request) ->
     )
     if identity is not None:
         user = await session.get(User, identity.user_id)
+        if user is not None and user.is_active:
+            # The identity is already linked, so a mapping failure never denies the login;
+            # it only skips the profile sync.
+            try:
+                mapping = await _map_identity(claims, request)
+            except Exception as exc:
+                log.warning("identity mapping failed for a linked identity: %s", type(exc).__name__)
+                mapping = None
+            if mapping is not None:
+                _sync_profile(user, identity, mapping, claims, settings)
     else:
-        if not hasattr(request.app.state, "auth_plugins"):
-            request.app.state.auth_plugins = plugins.load(plugins.AUTH)
-        loaded = request.app.state.auth_plugins
-        if loaded:
-            mapping = await loaded[0].plugin.map_identity(claims)
-            if not isinstance(mapping, plugins.IdentityMapping):
-                raise LoginDenied()
-        else:
-            mapping = plugins.IdentityMapping(
-                email=claims.get("email", ""),
-                display_name=claims.get("name") or claims.get("preferred_username") or "",
-            )
-        if (
-            not isinstance(mapping.email, str)
-            or not mapping.email
-            or len(mapping.email) > 320
-            or not isinstance(mapping.display_name, str)
-            or len(mapping.display_name) > 200
-        ):
+        mapping = await _map_identity(claims, request)
+        if mapping is None:
             raise LoginDenied()
         user = await session.scalar(
             select(User).where(func.lower(User.email) == mapping.email.lower()).with_for_update()
@@ -224,6 +266,7 @@ async def resolve_user(session: AsyncSession, claims: dict, request: Request) ->
             email=mapping.email,
         )
         session.add(identity)
+        _sync_profile(user, identity, mapping, claims, settings)
     if user is None or not user.is_active:
         raise LoginDenied()
     identity.last_login_at = datetime.now(UTC)

@@ -18,7 +18,7 @@ export function AuthzNotice({ className }: { className?: string }) {
   );
 }
 
-/** The temporary state on My keys: the caller's teams are unknown, which is not "no teams". */
+/** The temporary state on Home: the caller's teams are unknown, which is not "no teams". */
 export function AuthzTemporary({ onRetry }: { onRetry: () => void }) {
   return (
     <Card className="mx-auto max-w-lg items-start gap-3 p-6" data-testid="authz-temporary">
@@ -50,7 +50,7 @@ export function NoAccess() {
       <h1 className="m-0">You do not have access to this page</h1>
       <p className="m-0 text-sm text-muted-foreground">Your account can manage its own API keys.</p>
       <Button asChild>
-        <Link to="/my-keys">Go to My keys</Link>
+        <Link to="/">Go to Home</Link>
       </Button>
     </Card>
   );
@@ -135,7 +135,7 @@ function AuthzBlocked({ onRetry }: { onRetry: () => void }) {
       <div className="flex flex-wrap gap-2">
         <Button onClick={onRetry}>Retry</Button>
         <Button variant="outline" asChild>
-          <Link to="/my-keys">Go to My keys</Link>
+          <Link to="/">Go to Home</Link>
         </Button>
       </div>
     </Card>

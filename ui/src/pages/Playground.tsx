@@ -20,7 +20,8 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "../components/
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "../components/ui/select";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../components/ui/tooltip";
 import { Textarea } from "../components/ui/textarea";
-import { useMe } from "../hooks";
+import { useCan, useMe } from "../hooks";
+import { docsUrl } from "../lib/docs";
 import { useZone } from "../zone";
 import type { Values } from "../lib/schema";
 import { PageLoading } from "./Access";
@@ -75,29 +76,41 @@ function saveChoice(key: string | undefined, model: string | undefined) {
 
 export function Playground() {
   const me = useMe();
+  const perms = useCan();
   const breakGlass = me.data?.kind === "break_glass";
   const zone = useZone();
   const zoneLabel = zone.zone?.name || zone.id;
-  const zoneUnavailable = zone.zone
+  const zoneReason = zone.zone
     ? !zone.zone.playground_allowed
-      ? `${zoneLabel} does not allow the Playground.`
+      ? "the zone does not allow it"
       : !zone.zone.playground_gateway_url
-        ? `${zoneLabel} has no Playground gateway URL.`
+        ? "the zone has no Playground gateway URL"
         : null
     : null;
   const info = useQuery({ queryKey: ["playground"], queryFn: api.playground, staleTime: 30_000, enabled: !breakGlass });
+  const manageZones = perms.isInstallationAdmin ? (
+    <Link to="/zones" className="font-medium text-primary underline-offset-4 hover:underline">
+      Manage zones
+    </Link>
+  ) : null;
   // Fills the viewport below the sticky header block (--app-top, banner included) and main's padding, so the transcript scrolls inside it.
   return (
     <div className="flex flex-col lg:h-[calc(100dvh-var(--app-top,3.75rem)-3rem)] lg:min-h-[32rem]">
       <PageHeader title="Playground" />
-      {zoneUnavailable && !breakGlass && (
+      {/* Only when another zone can still chat: with the Playground off everywhere, the notice below says it all. */}
+      {zoneReason && !breakGlass && info.data?.enabled && (
         <Alert className="mb-3" data-testid="playground-zone-unavailable">
-          <AlertDescription>{zoneUnavailable} Keys of other zones are listed below and switch the header to their zone.</AlertDescription>
+          <AlertDescription>
+            <p>
+              The Playground isn't available in {zoneLabel}: {zoneReason}. Pick a key of another zone below; the header switches to that zone.
+              {manageZones && <> Change this in {manageZones}.</>}
+            </p>
+          </AlertDescription>
         </Alert>
       )}
       {breakGlass ? (
         <Alert data-testid="playground-break-glass">
-          <AlertDescription>The playground is not available in the emergency session: it chats as one of your own keys, and that session owns none.</AlertDescription>
+          <AlertDescription>The Playground is not available in the emergency session: it chats as one of your own keys, and that session owns none.</AlertDescription>
         </Alert>
       ) : info.isPending ? (
         <PageLoading />
@@ -106,15 +119,30 @@ export function Playground() {
           <AlertDescription>{info.error.message}</AlertDescription>
         </Alert>
       ) : !info.data.enabled ? (
-        <Alert data-testid="playground-disabled">
-          <AlertDescription>The playground isn't configured on this installation.</AlertDescription>
-        </Alert>
+        <Empty className="border" data-testid="playground-disabled">
+          <EmptyHeader>
+            <EmptyTitle>The Playground isn't set up yet</EmptyTitle>
+            <EmptyDescription>
+              {perms.isInstallationAdmin ? (
+                <>
+                  Give a zone a Playground gateway URL and allow the Playground there in {manageZones}; the control plane also needs{" "}
+                  <code>LUMEWARP_ENCRYPTION_KEY</code>.
+                </>
+              ) : (
+                "No zone offers the Playground yet. An installation admin has to give a zone a Playground gateway URL first."
+              )}{" "}
+              <a href={docsUrl("self-service/playground")} target="_blank" rel="noopener noreferrer">
+                How the Playground works
+              </a>
+            </EmptyDescription>
+          </EmptyHeader>
+        </Empty>
       ) : info.data.keys.length === 0 ? (
         <Empty className="border" data-testid="playground-no-keys">
           <EmptyHeader>
             <EmptyTitle>No usable key</EmptyTitle>
             <EmptyDescription>
-              The playground uses an active key of yours or of a service account you administer, in a zone that allows it. Create one in <Link to="/my-keys">My keys</Link>.
+              The Playground uses an active key of yours or of a service account you administer, in a zone that allows it. Create one in <Link to="/">Home</Link>.
             </EmptyDescription>
           </EmptyHeader>
         </Empty>

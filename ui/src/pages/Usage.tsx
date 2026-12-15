@@ -1,8 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { lazy, Suspense, useEffect, useMemo, useState, type ComponentProps } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState, type ComponentProps, type ReactNode } from "react";
 import { api, type UsageQuery, type UsageRow } from "../api";
-import { Badge, fmtNumber as n, fmtUsd, PageHeader, TypeBadge } from "../components/Bits";
+import { Badge, fmtNumber as n, fmtUsd, NameLabel, PageHeader, TypeBadge } from "../components/Bits";
 import { FilterBar } from "../components/FilterBar";
 import { SelectField, TextField } from "../components/Form";
 import { CalledBreakdown, CalledCell } from "../components/usage/Called";
@@ -197,15 +197,15 @@ function provenanceFilter(kind: "alias" | "router", value: string): Partial<Usag
 }
 
 /** One name, "—" for none (empty string), or the mixed list (null). */
-function Provenance({ single, list }: { single: string | null | undefined; list: { name: string }[] | string[] | undefined }) {
+function Provenance({ kind, single, list }: { kind: "alias" | "router"; single: string | null | undefined; list: { name: string }[] | string[] | undefined }) {
   if (single === "") return <span className="text-muted-foreground">—</span>;
-  if (single) return <Badge tone="info">{single}</Badge>;
+  if (single) return <Badge tone="info"><NameLabel kind={kind} name={single} /></Badge>;
   const names = (list ?? []).map((x) => (typeof x === "string" ? x : x.name));
   return (
     <span className="flex flex-wrap items-center gap-1" data-testid="mixed">
       {names.map((name) => (
         <Badge key={name} tone="info">
-          {name}
+          <NameLabel kind={kind} name={name} />
         </Badge>
       ))}
       <span className="text-xs text-muted-foreground">mixed</span>
@@ -232,10 +232,65 @@ function ServedBy({ row }: { row: Row }) {
   return (
     <span className="flex flex-wrap gap-1">
       {names.map((x) => (
-        <Badge key={x.id ?? x.name}>{x.name}</Badge>
+        <Badge key={x.id ?? x.name}><NameLabel kind="model" name={x.name} /></Badge>
       ))}
     </span>
   );
+}
+
+/** Dimension columns for a usage table, driven by the active `group_by` dimensions. */
+export function usageDimensionColumns(
+  dims: string[],
+  {
+    groupBy,
+    routing = false,
+    zoneOf = (name) => <span className="text-muted-foreground">{name ?? "—"}</span>,
+    teamName = (id) => id?.slice(0, 8) ?? "—",
+    ownerLabel,
+  }: {
+    groupBy?: string;
+    routing?: boolean;
+    zoneOf?: (name: string | null | undefined) => ReactNode;
+    teamName?: (id: string | null | undefined) => string;
+    ownerLabel: (kind: string | null | undefined, id: string | null | undefined) => string;
+  },
+): Column<UsageRow>[] {
+  const dimCols: Record<string, Column<UsageRow>[]> = {
+    zone: [{ key: "zone", header: "Zone", sort: (a, b) => (a.zone ?? "").localeCompare(b.zone ?? ""), cell: (row) => zoneOf(row.zone) }],
+    day: [{ key: "day", header: "Date", sort: (a, b) => (a.date ?? "").localeCompare(b.date ?? ""), cell: (row) => row.date ?? "—" }],
+    endpoint: [{ key: "endpoint", header: "Endpoint", sort: (a, b) => (a.endpoint ?? "").localeCompare(b.endpoint ?? ""), cell: (row) => (row.endpoint ? <code>{endpointLabel(row.endpoint)}</code> : <span className="text-muted-foreground">—</span>) }],
+    model_type: [{ key: "model_type", header: "Type", sort: (a, b) => (a.model_type ?? "").localeCompare(b.model_type ?? ""), cell: (row) => <TypeBadge type={row.model_type} /> }],
+    called: [{ key: "called", header: "Model", sort: (a, b) => (a.called ?? "").localeCompare(b.called ?? ""), cell: (row) => <CalledCell row={row} showKind={routing} /> }],
+    status_class: [{ key: "status_class", header: "Status", sort: (a, b) => (a.status_class ?? "").localeCompare(b.status_class ?? ""), cell: (row) => row.status_class ?? "—" }],
+    requested: [{ key: "requested", header: "As typed", sort: (a, b) => (a.requested ?? "").localeCompare(b.requested ?? ""), cell: (row) => row.requested ?? "—" }],
+    model: [
+      { key: "model", header: "Served model", sort: (a, b) => (a.model ?? "").localeCompare(b.model ?? ""), cell: (row) => (row.model ? <strong><NameLabel kind="model" name={row.model} /></strong> : "—") },
+      { key: "upstream_model", header: "Upstream model", cell: (row) => <UpstreamModel row={row} /> },
+      // Called × served already names the called side; the routes are the single Served model view's detail.
+      ...(groupBy === "model"
+        ? [
+            { key: "via_alias", header: "Via alias", cell: (row: UsageRow) => <Provenance kind="alias" single={row.alias} list={row.via_aliases} /> },
+            { key: "via_router", header: "Via router", cell: (row: UsageRow) => <Provenance kind="router" single={row.router} list={row.via_routers} /> },
+          ]
+        : []),
+    ],
+    upstream_model: [
+      { key: "upstream_model", header: "Upstream model", cell: (row) => <UpstreamModel row={row} /> },
+      { key: "served_by", header: "Served by", cell: (row) => <ServedBy row={row} /> },
+    ],
+    alias: [
+      { key: "alias", header: "Alias", cell: (row) => (row.alias ? <strong><NameLabel kind="alias" name={row.alias} /></strong> : <span className="text-muted-foreground">none</span>) },
+      { key: "served_by", header: "Served by", cell: (row) => <ServedBy row={row} /> },
+    ],
+    router: [
+      { key: "router", header: "Router", cell: (row) => (row.router ? <strong><NameLabel kind="router" name={row.router} /></strong> : <span className="text-muted-foreground">none</span>) },
+      { key: "served_by", header: "Served by", cell: (row) => <ServedBy row={row} /> },
+    ],
+    team: [{ key: "team", header: "Team", cell: (row) => teamName(row.team_id) }],
+    owner: [{ key: "owner", header: "Owner", cell: (row) => ownerLabel(row.owner_kind, row.owner_id) }],
+    key: [{ key: "key", header: "API key", cell: (row) => (row.key_id ? <KeyPill keyRef={row.key} fallbackId={row.key_id} /> : "—") }],
+  };
+  return dims.flatMap((dimension) => dimCols[dimension] ?? []);
 }
 
 /**
@@ -434,41 +489,7 @@ function LlmUsage({ range, lens }: { range: RangeProps; lens: UsageLens }) {
   };
   // The chart draws one series per name of its first non-day dimension, so it is named after that dimension alone.
   const dimLabel = GROUPS.find((option) => option.value === chartDim)?.label ?? "Usage";
-  const dimCols: Record<string, Column<Row>[]> = {
-    zone: [{ key: "zone", header: "Zone", sort: (a, b) => (a.zone ?? "").localeCompare(b.zone ?? ""), cell: (row) => zoneOf(row.zone) }],
-    day: [{ key: "day", header: "Date", sort: (a, b) => (a.date ?? "").localeCompare(b.date ?? ""), cell: (row) => row.date ?? "—" }],
-    endpoint: [{ key: "endpoint", header: "Endpoint", sort: (a, b) => (a.endpoint ?? "").localeCompare(b.endpoint ?? ""), cell: (row) => (row.endpoint ? <code>{endpointLabel(row.endpoint)}</code> : <span className="text-muted-foreground">—</span>) }],
-    model_type: [{ key: "model_type", header: "Type", sort: (a, b) => (a.model_type ?? "").localeCompare(b.model_type ?? ""), cell: (row) => <TypeBadge type={row.model_type} /> }],
-    called: [{ key: "called", header: "Model", sort: (a, b) => (a.called ?? "").localeCompare(b.called ?? ""), cell: (row) => <CalledCell row={row} showKind={routing} /> }],
-    status_class: [{ key: "status_class", header: "Status", sort: (a, b) => (a.status_class ?? "").localeCompare(b.status_class ?? ""), cell: (row) => row.status_class ?? "—" }],
-    requested: [{ key: "requested", header: "As typed", sort: (a, b) => (a.requested ?? "").localeCompare(b.requested ?? ""), cell: (row) => row.requested ?? "—" }],
-    model: [
-      { key: "model", header: "Served model", sort: (a, b) => (a.model ?? "").localeCompare(b.model ?? ""), cell: (row) => <strong>{row.model || "—"}</strong> },
-      { key: "upstream_model", header: "Upstream model", cell: (row) => <UpstreamModel row={row} /> },
-      // Called × served already names the called side; the routes are the single Served model view's detail.
-      ...(groupBy === "model"
-        ? [
-            { key: "via_alias", header: "Via alias", cell: (row: Row) => <Provenance single={row.alias} list={row.via_aliases} /> },
-            { key: "via_router", header: "Via router", cell: (row: Row) => <Provenance single={row.router} list={row.via_routers} /> },
-          ]
-        : []),
-    ],
-    upstream_model: [
-      { key: "upstream_model", header: "Upstream model", cell: (row) => <UpstreamModel row={row} /> },
-      { key: "served_by", header: "Served by", cell: (row) => <ServedBy row={row} /> },
-    ],
-    alias: [
-      { key: "alias", header: "Alias", cell: (row) => (row.alias ? <strong>{row.alias}</strong> : <span className="text-muted-foreground">none</span>) },
-      { key: "served_by", header: "Served by", cell: (row) => <ServedBy row={row} /> },
-    ],
-    router: [
-      { key: "router", header: "Router", cell: (row) => (row.router ? <strong>{row.router}</strong> : <span className="text-muted-foreground">none</span>) },
-      { key: "served_by", header: "Served by", cell: (row) => <ServedBy row={row} /> },
-    ],
-    team: [{ key: "team", header: "Team", cell: (row) => teamName(row.team_id) }],
-    owner: [{ key: "owner", header: "Owner", cell: (row) => ownerLabel(row.owner_kind, row.owner_id) }],
-    key: [{ key: "key", header: "API key", cell: (row) => (row.key_id ? <KeyPill keyRef={row.key} fallbackId={row.key_id} /> : "—") }],
-  };
+  const dimensionColumns = usageDimensionColumns(dims, { groupBy, routing, zoneOf, teamName, ownerLabel });
   const peak = Math.max(1, ...(query.data ?? []).map((r) => r.total_tokens));
   const costPeak = Math.max(1, ...(query.data ?? []).map((r) => r.cost_nano_usd));
   // The inline bar needs room the dimension columns take at laptop widths: wide screens only.
@@ -482,14 +503,21 @@ function LlmUsage({ range, lens }: { range: RangeProps; lens: UsageLens }) {
   const logColumn: Column<Row> = {
     key: "log",
     header: "Log",
-    cell: (row) => (
-      <span className="inline-flex items-center gap-1">
-        <Link to="/requests" search={requestsSearchFor(row)} className="font-medium whitespace-nowrap">
-          View
-        </Link>
-        {routing && dims.includes("called") && row.called && !dims.includes("model") && <CalledBreakdown row={row} filters={filters} />}
-      </span>
-    ),
+    cell: (row) => {
+      const noLog = dims.includes("called") && row.called_kind === "unknown" && row.called_names?.length !== 1;
+      return (
+        <span className="inline-flex items-center gap-1">
+          {noLog ? (
+            muted("—")
+          ) : (
+            <Link to="/requests" search={requestsSearchFor(row)} className="font-medium whitespace-nowrap">
+              View
+            </Link>
+          )}
+          {routing && dims.includes("called") && row.called && row.called_kind !== "unknown" && !dims.includes("model") && <CalledBreakdown row={row} filters={filters} />}
+        </span>
+      );
+    },
   };
   const usageColumns: Column<Row>[] = [
     requestsColumn,
@@ -539,7 +567,8 @@ function LlmUsage({ range, lens }: { range: RangeProps; lens: UsageLens }) {
     team_id: row.team_id ?? (range.teamId || undefined),
     key_id: row.key_id ?? undefined,
     // A called row opens the log on the one spelling it holds; with several, an admin filters by the catalog item.
-    requested: row.requested || (row.called_names?.length === 1 ? row.called_names[0] : !routing ? row.called || undefined : undefined),
+    // The Others row is not a name: with one spelling it filters by it, with several it has nothing to filter on.
+    requested: row.requested || (row.called_names?.length === 1 ? row.called_names[0] : !routing && row.called_kind !== "unknown" ? row.called || undefined : undefined),
     ...(routing
       ? {
           model: row.model || (row.called_kind === "model" && (row.called_names?.length ?? 0) !== 1 ? row.called || undefined : undefined),
@@ -611,9 +640,9 @@ function LlmUsage({ range, lens }: { range: RangeProps; lens: UsageLens }) {
         loading={query.isPending || teams.isPending || (directoryEnabled && directory.isPending)}
         error={query.error ?? teams.error ?? (directoryEnabled ? directory.error : null)}
         onRetry={() => void query.refetch()}
-        rowKey={(row) => [row.zone, row.date, row.called, row.status_class, row.endpoint, row.model_type, row.requested, row.model_id ?? row.model, row.alias_id ?? row.alias, row.router_id ?? row.router, row.upstream_model, row.team_id, row.owner_kind, row.owner_id, row.key_id].join("|")}
+        rowKey={(row) => [row.zone, row.date, row.called_kind, row.called, row.status_class, row.endpoint, row.model_type, row.requested, row.model_id ?? row.model, row.alias_id ?? row.alias, row.router_id ?? row.router, row.upstream_model, row.team_id, row.owner_kind, row.owner_id, row.key_id].join("|")}
         empty="No usage in this period."
-        columns={[...dims.flatMap((dimension) => dimCols[dimension] ?? []), ...(costLens ? costColumns : usageColumns), logColumn]}
+        columns={[...dimensionColumns, ...(costLens ? costColumns : usageColumns), logColumn]}
       />
     </>
   );

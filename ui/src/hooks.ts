@@ -24,15 +24,15 @@ export function can(me: Me | undefined, teams: TeamAny[] | undefined) {
   const isOrgAdmin = isInstallationAdmin || adminOrgIds.size > 0;
   const orgAdminOf = (orgId: string | undefined) =>
     !!orgId && (isInstallationAdmin || adminOrgIds.has(orgId));
-  const teamOrgId = (teamId: string) => teams?.find((team) => team.id === teamId)?.org_id;
-  const isOrgTeamAdmin = (teamId: string) => {
-    const orgId = teamOrgId(teamId);
-    return orgId !== undefined && adminOrgIds.has(orgId);
+  const teamOrgId = (teamId: string, orgId?: string) => orgId ?? teams?.find((team) => team.id === teamId)?.org_id;
+  const isOrgTeamAdmin = (teamId: string, orgId?: string) => {
+    const resolved = teamOrgId(teamId, orgId);
+    return resolved !== undefined && adminOrgIds.has(resolved);
   };
   const isTeamAdmin = isOrgAdmin || !!me?.teams.some((team) => team.role === "admin");
   const teamRole = (teamId: string) => me?.teams.find((t) => t.team_id === teamId)?.role;
-  const teamAdmin = (teamId: string) =>
-    isInstallationAdmin || teamRole(teamId) === "admin" || isOrgTeamAdmin(teamId);
+  const teamAdmin = (teamId: string, orgId?: string) =>
+    isInstallationAdmin || teamRole(teamId) === "admin" || isOrgTeamAdmin(teamId, orgId);
   const canManageKey = (key: Key) =>
     teamAdmin(key.team_id) ||
     (teamRole(key.team_id) !== undefined && key.owner_kind === "user" && key.user_id === me?.user_id);
@@ -46,20 +46,20 @@ export function can(me: Me | undefined, teams: TeamAny[] | undefined) {
     // Team creation is org level: an org admin may create in its own org, a team admin not.
     canCreateTeam: isOrgAdmin,
     canCreateTeamInOrg: orgAdminOf,
-    canDeleteTeam: (teamId: string) => isInstallationAdmin || isOrgTeamAdmin(teamId),
+    canDeleteTeam: (teamId: string, orgId?: string) => isInstallationAdmin || isOrgTeamAdmin(teamId, orgId),
     isTeamAdmin,
     // Names and kinds only; every authenticated caller may read them.
     canReadCatalog: true,
     // Upstreams, models, aliases, routers and strategies: installation level.
     canReadRouting: isInstallationAdmin,
     teamRole,
-    teamRead: (teamId: string) => teamAdmin(teamId) || teamRole(teamId) !== undefined,
+    teamRead: (teamId: string, orgId?: string) => teamAdmin(teamId, orgId) || teamRole(teamId) !== undefined,
     teamAdmin,
     teamMember: (teamId: string) => teamRole(teamId) !== undefined,
     // Team quota (models, limits, budget) and admin assignment are org-level: an org admin may set
     // them for its own org's teams, a team admin never.
-    canSetTeamQuota: (teamId: string) => isInstallationAdmin || isOrgTeamAdmin(teamId),
-    canAssignTeamAdmin: (teamId: string) => isInstallationAdmin || isOrgTeamAdmin(teamId),
+    canSetTeamQuota: (teamId: string, orgId?: string) => isInstallationAdmin || isOrgTeamAdmin(teamId, orgId),
+    canAssignTeamAdmin: (teamId: string, orgId?: string) => isInstallationAdmin || isOrgTeamAdmin(teamId, orgId),
     canUpdateTeamSettings: teamAdmin,
     // A key belongs to its owner: a direct member, or an admin by inheritance (installation or
     // org), whose inherited teams `/users/me` lists too.

@@ -51,7 +51,7 @@ test("a key created in zone B names the zone, shows its rules and is listed only
   await page.getByTestId("team-zk-keys").getByRole("button", { name: "New key" }).click();
   const form = page.getByRole("dialog", { name: `New key in zk-keys (${LABEL})` });
   await expect(form).toBeVisible();
-  await expect(form.getByTestId("zone-key-rules")).toContainText(`Keys in ${LABEL} live at most 7 days.`);
+  await expect(form.getByTestId("zone-key-rules")).toContainText(`Keys in this team in ${LABEL} live at most 7 days.`);
   await form.getByLabel("Name", { exact: true }).fill("zk-key-b");
   await form.getByRole("button", { name: "Create key" }).click();
   await expect(page.getByRole("dialog", { name: "API key created" })).toBeVisible();
@@ -83,6 +83,26 @@ test("a rule the zone sets blocks creation with the reason", async ({ page, requ
     await expect(form.getByRole("button", { name: "Create key" })).toBeDisabled();
   } finally {
     await request.patch(`/api/v1/zones/${ZONE}`, { headers: admin.headers, data: { key_min_creator_role: "member" } });
+  }
+});
+
+test("a zone that requires an expiry without a cap says so in the Expires field", async ({ page, request }) => {
+  const team = await admin.ensureTeam("zk-expiry");
+  await admin.putMember(team.id, VIEWER_EMAIL);
+  type Rules = { id: string; key_max_lifetime_seconds: number | null; key_expiry_required: boolean };
+  const before = (await admin.get<{ items: Rules[] }>("/zones")).items.find((zone) => zone.id === ZONE)!;
+  const patch = (data: object) => request.patch(`/api/v1/zones/${ZONE}`, { headers: admin.headers, data });
+  const patched = await patch({ key_max_lifetime_seconds: null, key_expiry_required: true });
+  expect(patched.status(), await patched.text()).toBe(200);
+  try {
+    await inZone(page, ZONE);
+    await signIn(page, VIEWER, "/");
+    await page.getByTestId("team-zk-expiry").getByRole("button", { name: "New key" }).click();
+    const form = page.getByRole("dialog", { name: /New key in zk-expiry/ });
+    await expect(form.getByText(`Required in ${LABEL}.`, { exact: true })).toBeVisible();
+    await expect(form.getByText("Empty means the key never expires.")).toHaveCount(0);
+  } finally {
+    await patch({ key_max_lifetime_seconds: before.key_max_lifetime_seconds, key_expiry_required: before.key_expiry_required });
   }
 });
 
@@ -183,6 +203,12 @@ test("usage asks for the header zone, and All zones drops the filter and groups 
 
 test("the Playground says that zone B does not allow it", async ({ page }) => {
   await inZone(page, ZONE);
+  // Another zone offers the Playground: only then does the page name this zone's reason (with it off
+  // everywhere, the "isn't set up yet" notice replaces it).
+  await page.route(
+    (url) => url.pathname === "/api/v1/playground",
+    (route) => route.fulfill({ json: { enabled: true, keys: [] } }),
+  );
   await signIn(page, VIEWER, "/playground");
-  await expect(page.getByTestId("playground-zone-unavailable")).toContainText(`${LABEL} does not allow the Playground.`);
+  await expect(page.getByTestId("playground-zone-unavailable")).toContainText(`The Playground isn't available in ${LABEL}: the zone does not allow it.`);
 });

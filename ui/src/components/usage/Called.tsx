@@ -4,7 +4,7 @@ import { useState } from "react";
 
 import { api, type UsageQuery, type UsageRow } from "../../api";
 import { fmtNumber as n } from "../Bits";
-import { Badge } from "../Bits";
+import { Badge, NameLabel } from "../Bits";
 import { Button } from "../ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "../ui/dialog";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../ui/table";
@@ -13,18 +13,24 @@ import { fmtMs } from "./format";
 
 const KIND_TONE = { model: "muted", alias: "info", router: "warn", unknown: "danger" } as const;
 
-/** The model name the client used, with its kind for a caller who can read routing; a tooltip lists every spelling a rename left in the group. */
+/** The model name the client used, with its kind for a caller who can read routing; a tooltip lists every spelling in the group: what a rename left, or the names behind Others. */
 export function CalledCell({ row, showKind = false }: { row: UsageRow; showKind?: boolean }) {
   const names = row.called_names ?? [];
   const kind = row.called_kind ?? "unknown";
   const label = (
     <span className="inline-flex flex-wrap items-center gap-1.5">
-      <strong className="[overflow-wrap:anywhere]">{row.called || "—"}</strong>
+      <strong className="[overflow-wrap:anywhere]">
+        {row.called ? kind === "unknown" ? row.called : <NameLabel kind={kind} name={row.called} /> : "—"}
+      </strong>
       {showKind && <Badge tone={KIND_TONE[kind]}>{kind}</Badge>}
-      {names.length > 1 && <span className="text-xs text-muted-foreground">{names.length} spellings</span>}
+      {names.length > 1 ? (
+        <span className="text-xs text-muted-foreground">{names.length} spellings</span>
+      ) : (
+        kind === "unknown" && names.length === 1 && <code className="text-xs text-muted-foreground [overflow-wrap:anywhere]">{names[0]}</code>
+      )}
     </span>
   );
-  if (names.length < 2) return label;
+  if (names.length < (kind === "unknown" ? 1 : 2)) return label;
   return (
     <Tooltip>
       <TooltipTrigger asChild>

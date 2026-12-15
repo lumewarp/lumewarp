@@ -13,7 +13,7 @@ from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field, SecretStr
 from sqlalchemy import delete, or_, select, update
 
-from lumewarp_control_plane import audit, installation
+from lumewarp_control_plane import __version__, audit, installation
 from lumewarp_control_plane.api.openapi import RATE_LIMITED
 from lumewarp_control_plane.auth import break_glass, oidc, sessions
 from lumewarp_control_plane.authz import RequestAuthz
@@ -46,6 +46,9 @@ class SessionUser(BaseModel):
 
 
 class SessionInfo(BaseModel):
+    version: str = Field(
+        description="The control-plane build; the GitHub release tag is `v<version>`."
+    )
     oidc_enabled: bool
     sso_display_name: str | None = Field(
         default=None,
@@ -69,6 +72,7 @@ async def session_info(request: Request, response: Response) -> SessionInfo:
     response.headers["Cache-Control"] = "no-store"
     settings = request.app.state.settings
     info = SessionInfo(
+        version=__version__,
         oidc_enabled=bool(settings.oidc_issuer),
         sso_display_name=(settings.sso_display_name or None) if settings.oidc_issuer else None,
         break_glass_enabled=break_glass.enabled(request.app.state.settings),

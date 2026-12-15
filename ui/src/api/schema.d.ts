@@ -1540,8 +1540,9 @@ export interface paths {
          *     aware one-hour buckets (at most a 31-day range). `requested` is the literal name the
          *     client called, so a renamed model, alias or router appears as separate before/after
          *     names. `called` groups by the catalog item instead (the alias, else the router, else the
-         *     model, else the literal), so a rename merges; it is visible to every caller, as are
-         *     `status_class` and `outcome`. Only an installation admin may group or filter by `model`,
+         *     model), so a rename merges, and every name without a live catalog item merges into one
+         *     `Others` row of kind `unknown`; it is visible to every caller, as are `status_class` and
+         *     `outcome`. Only an installation admin may group or filter by `model`,
          *     `upstream_model`, `alias`, `router` or `fallback` and their ids/`_missing` variants. Any
          *     other caller gets 403 `routing_detail_forbidden` and never receives `served_by`,
          *     `via_aliases`, `via_routers` or `upstream_model(s)`.
@@ -1599,7 +1600,8 @@ export interface paths {
          *     restarts at 1 on each page. `by=requested` aggregates the literal name the client called
          *     across the readable teams (a renamed model, alias or router shows as separate names).
          *     `by=called` groups the called catalog item instead (the alias, else the router, else the
-         *     model, else the literal), so a rename merges; it is visible to every caller. `by=key`
+         *     model), so a rename merges, and every name without a live catalog item merges into one
+         *     `Others` row of kind `unknown`; it is visible to every caller. `by=key`
          *     and `by=owner` group within the team and return `team_id`. Without a `zone` filter rows
          *     merge every zone of that identity and their `zone` is null; with one they stay per zone.
          *
@@ -4051,6 +4053,11 @@ export interface components {
         };
         /** MeOut */
         MeOut: {
+            /**
+             * Version
+             * @description The control-plane build; the GitHub release tag is `v<version>`.
+             */
+            version: string;
             /** Kind */
             kind: string;
             /** User Id */
@@ -4130,6 +4137,8 @@ export interface components {
             budget: components["schemas"]["MeBudgetOut"];
             /** Playground Gateway Url */
             playground_gateway_url?: string | null;
+            /** Gateway Public Url */
+            gateway_public_url?: string | null;
         };
         /** MemberCreate */
         MemberCreate: {
@@ -5937,6 +5946,11 @@ export interface components {
         };
         /** SessionInfo */
         SessionInfo: {
+            /**
+             * Version
+             * @description The control-plane build; the GitHub release tag is `v<version>`.
+             */
+            version: string;
             /** Oidc Enabled */
             oidc_enabled: boolean;
             /**
@@ -6672,12 +6686,12 @@ export interface components {
             requested?: string | null;
             /**
              * Called
-             * @description The called catalog item's current name; only for `by=called`.
+             * @description The called catalog item's current name, or `Others` for the merged names without a live catalog item; only for `by=called`.
              */
             called?: string | null;
             /**
              * Called Kind
-             * @description What the called item is; only for `by=called`.
+             * @description What the called item is, `unknown` for `Others`; only for `by=called`.
              */
             called_kind?: ("model" | "alias" | "router" | "unknown") | null;
             /**
@@ -6764,12 +6778,12 @@ export interface components {
          *     collects Served by. Default/scope-only grouping does not collect catalog refs.
          *
          *     `called` is the catalog identity of what the client called (the alias, else the
-         *     router, else the model, else the literal `requested`), labelled with its current
-         *     name; `called_kind` says which and `called_names` lists every literal spelling
-         *     seen, so a rename merges. `status_class` buckets the HTTP status, `outcome` is the
-         *     gateway outcome and `fallback` is the grouped fallback flag. `date` is the calendar
-         *     day in the query's `tz`, and `hour` is the aware instant of that zone's one-hour bucket
-         *     start (serialized in UTC).
+         *     router, else the model), labelled with its current name; `called_kind` says which
+         *     and `called_names` lists every literal spelling seen, so a rename merges. Names the
+         *     catalog does not have merge into one `Others` row of kind `unknown`. `status_class`
+         *     buckets the HTTP status, `outcome` is the gateway outcome and `fallback` is the
+         *     grouped fallback flag. `date` is the calendar day in the query's `tz`, and `hour` is
+         *     the aware instant of that zone's one-hour bucket start (serialized in UTC).
          *
          *     `error_count` and `total_duration_ms` describe how the group's requests ended
          *     (an error outcome, or a 4xx/5xx status that is not a client cancellation;
@@ -6813,17 +6827,17 @@ export interface components {
             requested?: string | null;
             /**
              * Called
-             * @description Current name of the called catalog item; only when `called` is grouped. An unknown or rejected name keeps its literal spelling.
+             * @description Current name of the called catalog item; only when `called` is grouped. Names without a live catalog item are merged under `Others`.
              */
             called?: string | null;
             /**
              * Called Kind
-             * @description What the called name is: `alias` wins over the `router` behind it, then `model`; `unknown` when no live catalog item matched.
+             * @description What the called name is: `alias` wins over the `router` behind it, then `model`; `unknown` is the merged `Others` row of names no live catalog item matched.
              */
             called_kind?: ("model" | "alias" | "router" | "unknown") | null;
             /**
              * Called Names
-             * @description Literal called spellings in the group, so a rename merges into one row.
+             * @description Literal called spellings in the group, so a rename merges into one row; at most 50 for the `Others` row.
              */
             called_names?: string[];
             /** Model */
@@ -7189,6 +7203,8 @@ export interface components {
             created_at: string;
             /** Playground Gateway Url */
             playground_gateway_url: string | null;
+            /** Gateway Public Url */
+            gateway_public_url: string | null;
             key_min_creator_role: components["schemas"]["KeyMinCreatorRole"];
             /** Key Max Lifetime Seconds */
             key_max_lifetime_seconds: number | null;
@@ -7228,6 +7244,11 @@ export interface components {
              * @description Gateway base URL the Playground forwards to for keys of this zone; null = Playground unavailable there.
              */
             playground_gateway_url?: string | null;
+            /**
+             * Gateway Public Url
+             * @description The gateway base URL users call for this zone, shown in the Admin UI's connect snippets; null = unknown.
+             */
+            gateway_public_url?: string | null;
             /** @description The lowest team role that may create a key in this zone: member, team_admin or org_admin (installation admins always may). */
             key_min_creator_role?: components["schemas"]["KeyMinCreatorRole"] | null;
             /**

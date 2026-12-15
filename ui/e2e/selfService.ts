@@ -195,7 +195,7 @@ export async function routeChange(page: Page, path: string) {
   }, path);
 }
 
-/** Opens a team's details row on My keys (a lone team starts open) and returns the team's rows. */
+/** Opens a team's details row on Home (a lone team starts open) and returns the team's rows. */
 export async function teamDetails(page: Page, teamName: string) {
   const section = page.getByTestId(`team-${teamName}`);
   await expect(section.getByRole("button", { name: /^(Details|Hide details)$/ })).toBeVisible();

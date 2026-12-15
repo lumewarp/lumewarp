@@ -4,7 +4,7 @@ import { ActivityIcon } from "lucide-react";
 import { useMemo, useState } from "react";
 
 import { api, type Model } from "../api";
-import { fmtTokens, fmtUsd, PageHeader, TypeBadge } from "../components/Bits";
+import { fmtTokens, fmtUsd, NameLabel, PageHeader, TypeBadge } from "../components/Bits";
 import { ConfirmDialog } from "../components/Confirm";
 import { CreateButton, IconAction, RowActions } from "../components/RowActions";
 import { SearchBox } from "../components/Search";
@@ -68,7 +68,7 @@ export function Models() {
             sort: (a, b) => a.name.localeCompare(b.name),
             cell: (r) => (
               <Link to="/models/$modelId" params={{ modelId: r.id }} className="font-semibold hover:underline">
-                {r.name}
+                <NameLabel kind="model" name={r.name} />
               </Link>
             ),
           },
