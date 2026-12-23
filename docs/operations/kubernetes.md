@@ -70,7 +70,7 @@ kubectl -n lumewarp create secret generic lumewarp-gateway-tokens \
 
 Apply the release asset, or the files from a checkout:
 
-`VERSION` is the release to apply; the latest release is v0.5.0.
+`VERSION` is the release to apply; the latest release is v0.6.1.
 
 ```sh
 VERSION=<version>

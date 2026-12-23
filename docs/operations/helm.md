@@ -52,7 +52,7 @@ kubectl -n lumewarp get secret lumewarp-gateway-tokens \
 The token contract, including rotation, is in [Zone tokens](./gateway.md#zone-tokens).
 The commands below install the published chart; from a checkout, use the path
 `deploy/helm/lumewarp` instead of `$CHART` and drop `--version`. `VERSION` is the release
-to install; the latest release is v0.5.0.
+to install; the latest release is v0.6.1.
 
 ```sh
 CHART=oci://ghcr.io/lumewarp/charts/lumewarp

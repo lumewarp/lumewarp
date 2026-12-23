@@ -260,7 +260,7 @@ function NavSidebar({
   );
 }
 
-/** The zone this view is looking at, at the left of the header; admins also reach Manage zones and New zone here. */
+/** The zone this view is looking at, at the left of the header; admins also reach Manage zones here. */
 function ZoneSwitcher({ installationAdmin }: { installationAdmin: boolean }) {
   const { id, zone, zones, isLoading, setZone } = useZone();
   const navigate = useNavigate();

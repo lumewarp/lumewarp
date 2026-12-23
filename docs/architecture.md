@@ -368,6 +368,7 @@ Lumewarp 自己不判斷「壅塞」或「掛了」；那是 Prometheus 規則�
 **部署**
 
 - `deploy/helm/lumewarp`：control plane 與 gateway 的 Deployment／Service、依 `LUMEWARP_GATEWAY_ZONE_<ID>_TOKEN` 環境契約提供各 zone 的同一個固定 secret、`/readyz`＋`/healthz` probes、gateway 多個 pod（同一 zone 共用 token、每條串流由 control plane 指派 gateway id；預設 Deployment＋每個 pod 的 emptyDir，開啟持久化時改為 StatefulSet 每 pod 一個 PVC；選用 PDB 與 HPA）、選用的 Valkey（`valkey.enabled`，供共享限流）、plugin 目錄的 volume 掛載（四個子目錄與 `LUMEWARP_PLUGIN_MEMORY_LIMIT_BYTES`、`LUMEWARP_GATEWAY_ID_KEY`、`LUMEWARP_GATEWAY_PUBLIC_URL`）、migration hook Job、可選 ServiceMonitor。部署環境的設定方式見 [Docker](./operations/docker.md)、[Helm](./operations/helm.md) 與 [Kubernetes](./operations/kubernetes.md)。
+- Release（`v*` tag，`.github/workflows/release.yml`）：全部測試通過後建置並推送 `ghcr.io/lumewarp/lumewarp-gateway`、`lumewarp-control-plane` 與 `lumewarp-plugins` 映像，以及 `oci://ghcr.io/lumewarp/charts/lumewarp`；`deploy/helm/lumewarp-stack` 不發佈，從 release 的 checkout 執行 `helm dependency build` 後安裝。
 - `deploy/dev/compose.yaml` 提供本機 Postgres 16。
 
 **已知限制**
@@ -516,7 +517,7 @@ Lumewarp 自己不判斷「壅塞」或「掛了」；那是 Prometheus 規則�
 | 同時串流連線 | ≥ 50,000，記憶體 < 2 GB |
 | 設定生效時間 | < 2 s |
 
-驗證：固定延遲、可模擬 SSE 的 mock 上游；同機對 LiteLLM 與 Lumewarp 跑 1k / 5k / 10k RPS（oha 或 k6），比較額外延遲、TTFT、CPU、記憶體，結果進 CI 追蹤退化。`bench/` 已量到 gateway 額外延遲 p99 與 10,000 RPS（見上文「路由」與 `bench/README.md`）；p50、50,000 條同時串流、設定生效時間與功能成本現由 `bench/scripts/` 的 `run.sh`、`config_propagation.py`、`feature_costs.py` 量測，同機 A/B 由 `ab.sh` 與 `compare.py` 執行；方式與基線見 [`operations/benchmarks.md`](./operations/benchmarks.md)。
+驗證：固定延遲、可模擬 SSE 的 mock 上游；同機對 LiteLLM 與 Lumewarp 跑 1k / 5k / 10k RPS（oha 或 k6），比較額外延遲、TTFT、CPU、記憶體。`.github/workflows/bench.yml` 只在 release（quick profile，跑一次）或手動觸發時執行，由 `bench/scripts/ci_check.py` 的門檻把關；不在 PR 或定時執行，也不保存基線。`bench/` 已量到 gateway 額外延遲 p99 與 10,000 RPS（見上文「路由」與 `bench/README.md`）；p50、50,000 條同時串流、設定生效時間與功能成本現由 `bench/scripts/` 的 `run.sh`、`config_propagation.py`、`feature_costs.py` 量測，同機 A/B 由 `ab.sh` 與 `compare.py` 執行；方式與基線見 [`operations/benchmarks.md`](./operations/benchmarks.md)。
 
 ## Roadmap
 
@@ -533,4 +534,3 @@ MCP 與 A2A 代理、工具級 grant、定義審核（TOFU／manual／off）、A
 - JWT／mTLS 呼叫 gateway、SCIM、IdP→IAM 人員同步、讀 IdP claims 做 team 授權、比這五個更細的角色。
 - Redis Cluster／Sentinel、ClickHouse、設定版本 canary、cache 親和、依 header／token 數條件分流、逐請求外部 hook（呼叫外部服務；本機 guardrail 已實作）、guardrail 的回應與串流 hook、LoRA 自動探索。
 - control plane 的 OTLP metrics／traces（Prometheus `lumewarp_cp_*` 已有）；gateway 只有選用的 OTLP traces，沒有 metrics exporter。
-- `gateway/Dockerfile`、`control-plane/Dockerfile` 可建置映像，但尚未有發佈映像的 CI；Helm chart 需自行指定 repository/tag。
