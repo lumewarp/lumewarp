@@ -1,0 +1,1117 @@
+{
+  "meta": {
+    "git_describe": "v0.5.0-13-gf2cb7f9",
+    "git_sha": "f2cb7f9",
+    "litellm_version": "1.111.0",
+    "machine": {
+      "cpu_model": "12th Gen Intel(R) Core(TM) i7-12700",
+      "gateway_cores": 4,
+      "kernel": "6.18.58.1-microsoft-standard-WSL2",
+      "nproc": 20,
+      "os": "Ubuntu 24.04.3 LTS"
+    },
+    "modes": {
+      "litellm": "quickstart",
+      "lumewarp": "control-plane"
+    },
+    "run_ids": {
+      "full": "p0-host-full",
+      "p50": "p0-host-p50-litellm",
+      "soak": "p0-host-soak"
+    },
+    "runtime": "host",
+    "started_at": "2026-11-30"
+  },
+  "nonstream": {
+    "1000": {
+      "direct": {
+        "cpu": {
+          "avg_mem_mb": 103.4,
+          "avg_pct": 9.76,
+          "max_mem_mb": 103.4,
+          "max_pct": 11.96
+        },
+        "error_rate": 0.0,
+        "latency_ms": {
+          "p50": 51.246,
+          "p90": 51.808,
+          "p99": 52.219
+        },
+        "mem_kind": "pss",
+        "overhead_comparable": true,
+        "overhead_ms": {
+          "p50": 0.0,
+          "p90": 0.0,
+          "p99": 0.0
+        },
+        "rps": 999.909,
+        "saturated": false
+      },
+      "litellm": {
+        "cpu": {
+          "avg_mem_mb": 5045.2,
+          "avg_pct": 396.66,
+          "max_mem_mb": 5067.8,
+          "max_pct": 400.73
+        },
+        "error_rate": 0.0,
+        "latency_ms": {
+          "p50": 10817.935,
+          "p90": 18756.431,
+          "p99": 20508.577
+        },
+        "mem_kind": "cgroup_anon",
+        "overhead_comparable": false,
+        "overhead_ms": {
+          "p50": 10766.689,
+          "p90": 18704.624,
+          "p99": 20456.379
+        },
+        "rps": 327.111,
+        "saturated": true
+      },
+      "lumewarp": {
+        "cpu": {
+          "avg_mem_mb": 173.7,
+          "avg_pct": 27.18,
+          "max_mem_mb": 173.8,
+          "max_pct": 30.92
+        },
+        "error_rate": 0.0,
+        "latency_ms": {
+          "p50": 51.347,
+          "p90": 51.863,
+          "p99": 52.202
+        },
+        "mem_kind": "pss",
+        "overhead_comparable": true,
+        "overhead_ms": {
+          "p50": 0.103,
+          "p90": 0.056,
+          "p99": 0.004
+        },
+        "rps": 999.825,
+        "saturated": false
+      }
+    },
+    "10000": {
+      "direct": {
+        "cpu": {
+          "avg_mem_mb": 117.0,
+          "avg_pct": 17.97,
+          "max_mem_mb": 117.4,
+          "max_pct": 19.9
+        },
+        "error_rate": 0.0,
+        "latency_ms": {
+          "p50": 51.317,
+          "p90": 51.828,
+          "p99": 52.277
+        },
+        "mem_kind": "pss",
+        "overhead_comparable": true,
+        "overhead_ms": {
+          "p50": 0.0,
+          "p90": 0.0,
+          "p99": 0.0
+        },
+        "rps": 9990.387,
+        "saturated": false
+      },
+      "litellm": {
+        "cpu": {
+          "avg_mem_mb": 5055.5,
+          "avg_pct": 390.59,
+          "max_mem_mb": 5068.8,
+          "max_pct": 394.03
+        },
+        "error_rate": 0.386067,
+        "latency_ms": {
+          "p50": 19266.023,
+          "p90": 26807.538,
+          "p99": 28643.22
+        },
+        "mem_kind": "cgroup_anon",
+        "overhead_comparable": false,
+        "overhead_ms": {
+          "p50": 19214.706,
+          "p90": 26755.748,
+          "p99": 28590.966
+        },
+        "rps": 461.403,
+        "saturated": true
+      },
+      "lumewarp": {
+        "cpu": {
+          "avg_mem_mb": 194.1,
+          "avg_pct": 98.36,
+          "max_mem_mb": 194.8,
+          "max_pct": 105.35
+        },
+        "error_rate": 0.0,
+        "latency_ms": {
+          "p50": 51.409,
+          "p90": 51.961,
+          "p99": 52.613
+        },
+        "mem_kind": "pss",
+        "overhead_comparable": true,
+        "overhead_ms": {
+          "p50": 0.138,
+          "p90": 0.171,
+          "p99": 0.359
+        },
+        "rps": 9989.986,
+        "saturated": false
+      }
+    },
+    "300": {
+      "direct": {
+        "cpu": {
+          "avg_mem_mb": 103.3,
+          "avg_pct": 5.71,
+          "max_mem_mb": 103.4,
+          "max_pct": 7.97
+        },
+        "error_rate": 0.0,
+        "latency_ms": {
+          "p50": 51.394,
+          "p90": 51.968,
+          "p99": 52.372
+        },
+        "mem_kind": "pss",
+        "overhead_comparable": true,
+        "overhead_ms": {
+          "p50": 0.0,
+          "p90": 0.0,
+          "p99": 0.0
+        },
+        "rps": 300.064,
+        "saturated": false
+      },
+      "litellm": {
+        "cpu": {
+          "avg_mem_mb": 5092.4,
+          "avg_pct": 394.41,
+          "max_mem_mb": 5107.1,
+          "max_pct": 400.07
+        },
+        "error_rate": 0.0,
+        "latency_ms": {
+          "p50": 431.343,
+          "p90": 538.708,
+          "p99": 612.382
+        },
+        "mem_kind": "cgroup_anon",
+        "overhead_comparable": true,
+        "overhead_ms": {
+          "p50": 379.97,
+          "p90": 486.774,
+          "p99": 560.074
+        },
+        "rps": 299.942,
+        "saturated": false
+      },
+      "lumewarp": {
+        "cpu": {
+          "avg_mem_mb": 181.5,
+          "avg_pct": 14.51,
+          "max_mem_mb": 181.5,
+          "max_pct": 17.93
+        },
+        "error_rate": 0.0,
+        "latency_ms": {
+          "p50": 51.509,
+          "p90": 52.083,
+          "p99": 52.512
+        },
+        "mem_kind": "pss",
+        "overhead_comparable": true,
+        "overhead_ms": {
+          "p50": 0.108,
+          "p90": 0.094,
+          "p99": 0.077
+        },
+        "rps": 300.037,
+        "saturated": false
+      }
+    },
+    "5000": {
+      "direct": {
+        "cpu": {
+          "avg_mem_mb": 104.8,
+          "avg_pct": 16.43,
+          "max_mem_mb": 104.8,
+          "max_pct": 20.91
+        },
+        "error_rate": 0.0,
+        "latency_ms": {
+          "p50": 51.246,
+          "p90": 51.834,
+          "p99": 52.302
+        },
+        "mem_kind": "pss",
+        "overhead_comparable": true,
+        "overhead_ms": {
+          "p50": 0.0,
+          "p90": 0.0,
+          "p99": 0.0
+        },
+        "rps": 4995.303,
+        "saturated": false
+      },
+      "litellm": {
+        "cpu": {
+          "avg_mem_mb": 5079.7,
+          "avg_pct": 391.79,
+          "max_mem_mb": 5085.8,
+          "max_pct": 395.06
+        },
+        "error_rate": 0.06358,
+        "latency_ms": {
+          "p50": 18519.98,
+          "p90": 26506.441,
+          "p99": 28289.49
+        },
+        "mem_kind": "cgroup_anon",
+        "overhead_comparable": false,
+        "overhead_ms": {
+          "p50": 18468.734,
+          "p90": 26454.616,
+          "p99": 28237.188
+        },
+        "rps": 304.166,
+        "saturated": true
+      },
+      "lumewarp": {
+        "cpu": {
+          "avg_mem_mb": 178.0,
+          "avg_pct": 64.25,
+          "max_mem_mb": 178.1,
+          "max_pct": 69.67
+        },
+        "error_rate": 0.0,
+        "latency_ms": {
+          "p50": 51.398,
+          "p90": 51.936,
+          "p99": 52.328
+        },
+        "mem_kind": "pss",
+        "overhead_comparable": true,
+        "overhead_ms": {
+          "p50": 0.152,
+          "p90": 0.033,
+          "p99": 0.026
+        },
+        "rps": 4997.15,
+        "saturated": false
+      }
+    }
+  },
+  "p50": {
+    "duration_secs": 600,
+    "latencies": {
+      "0": {
+        "direct": {
+          "cpu": {
+            "avg_mem_mb": 4.1,
+            "avg_pct": 3.67,
+            "max_mem_mb": 4.1,
+            "max_pct": 5.99
+          },
+          "error_rate": 0.0,
+          "latency_ms": {
+            "p50": 0.567,
+            "p90": 0.89,
+            "p99": 1.351
+          },
+          "mem_kind": "pss",
+          "overhead_comparable": true,
+          "overhead_ms": {
+            "p50": 0.0,
+            "p90": 0.0,
+            "p99": 0.0
+          },
+          "rps": 100.004,
+          "saturated": false
+        },
+        "litellm": {
+          "cpu": {
+            "avg_mem_mb": 2021.2,
+            "avg_pct": 86.25,
+            "max_mem_mb": 2021.3,
+            "max_pct": 101.7
+          },
+          "error_rate": 0.0,
+          "latency_ms": {
+            "p50": 7.779,
+            "p90": 8.804,
+            "p99": 10.579
+          },
+          "mem_kind": "pss",
+          "overhead_comparable": true,
+          "overhead_ms": {
+            "p50": 7.224,
+            "p90": 7.93,
+            "p99": 9.262
+          },
+          "rps": 100.005,
+          "saturated": false
+        },
+        "lumewarp": {
+          "cpu": {
+            "avg_mem_mb": 11.7,
+            "avg_pct": 7.3,
+            "max_mem_mb": 11.7,
+            "max_pct": 10.93
+          },
+          "error_rate": 0.0,
+          "latency_ms": {
+            "p50": 1.074,
+            "p90": 1.625,
+            "p99": 2.237
+          },
+          "mem_kind": "pss",
+          "overhead_comparable": true,
+          "overhead_ms": {
+            "p50": 0.519,
+            "p90": 0.727,
+            "p99": 0.886
+          },
+          "rps": 100.003,
+          "saturated": false
+        }
+      },
+      "50": {
+        "direct": {
+          "cpu": {
+            "avg_mem_mb": 4.2,
+            "avg_pct": 3.83,
+            "max_mem_mb": 4.2,
+            "max_pct": 5.99
+          },
+          "error_rate": 0.0,
+          "latency_ms": {
+            "p50": 51.639,
+            "p90": 52.327,
+            "p99": 52.852
+          },
+          "mem_kind": "pss",
+          "overhead_comparable": true,
+          "overhead_ms": {
+            "p50": 0.0,
+            "p90": 0.0,
+            "p99": 0.0
+          },
+          "rps": 100.002,
+          "saturated": false
+        },
+        "litellm": {
+          "cpu": {
+            "avg_mem_mb": 2021.6,
+            "avg_pct": 89.33,
+            "max_mem_mb": 2021.7,
+            "max_pct": 102.64
+          },
+          "error_rate": 0.0,
+          "latency_ms": {
+            "p50": 59.497,
+            "p90": 62.253,
+            "p99": 67.362
+          },
+          "mem_kind": "pss",
+          "overhead_comparable": true,
+          "overhead_ms": {
+            "p50": 7.844,
+            "p90": 9.926,
+            "p99": 14.558
+          },
+          "rps": 100.002,
+          "saturated": false
+        },
+        "lumewarp": {
+          "cpu": {
+            "avg_mem_mb": 12.4,
+            "avg_pct": 6.83,
+            "max_mem_mb": 12.4,
+            "max_pct": 9.98
+          },
+          "error_rate": 0.0,
+          "latency_ms": {
+            "p50": 52.078,
+            "p90": 52.922,
+            "p99": 53.537
+          },
+          "mem_kind": "pss",
+          "overhead_comparable": true,
+          "overhead_ms": {
+            "p50": 0.441,
+            "p90": 0.572,
+            "p99": 0.678
+          },
+          "rps": 100.003,
+          "saturated": false
+        }
+      }
+    },
+    "rate": 100,
+    "repetitions": 3
+  },
+  "soak": {
+    "duration_secs": 3600,
+    "error_rate": 0.0,
+    "memory": {
+      "end_mb": 27.8,
+      "flag": false,
+      "kind": "pss",
+      "max_mb": 28.3,
+      "slope_last_75pct_mb_h": 3.399,
+      "slope_mb_h": 4.267,
+      "start_mb": 8.6,
+      "threshold_mb_h": 5.0
+    },
+    "rate": 1000,
+    "responses": 3599951,
+    "rps": 999.998,
+    "series": [
+      [
+        0.0,
+        8.6
+      ],
+      [
+        0.5,
+        24.22
+      ],
+      [
+        1.0,
+        24.34
+      ],
+      [
+        1.5,
+        24.44
+      ],
+      [
+        2.01,
+        24.5
+      ],
+      [
+        2.51,
+        24.64
+      ],
+      [
+        2.99,
+        24.72
+      ],
+      [
+        3.49,
+        24.71
+      ],
+      [
+        4.0,
+        24.66
+      ],
+      [
+        4.5,
+        24.82
+      ],
+      [
+        5.0,
+        24.77
+      ],
+      [
+        5.5,
+        24.79
+      ],
+      [
+        6.0,
+        24.86
+      ],
+      [
+        6.5,
+        24.8
+      ],
+      [
+        7.0,
+        24.91
+      ],
+      [
+        7.51,
+        24.93
+      ],
+      [
+        8.01,
+        24.99
+      ],
+      [
+        8.49,
+        25.12
+      ],
+      [
+        8.99,
+        25.32
+      ],
+      [
+        9.49,
+        25.35
+      ],
+      [
+        10.0,
+        25.46
+      ],
+      [
+        10.5,
+        25.4
+      ],
+      [
+        11.0,
+        25.37
+      ],
+      [
+        11.5,
+        25.39
+      ],
+      [
+        12.0,
+        25.42
+      ],
+      [
+        12.5,
+        25.3
+      ],
+      [
+        13.01,
+        25.31
+      ],
+      [
+        13.51,
+        25.32
+      ],
+      [
+        14.01,
+        25.32
+      ],
+      [
+        14.49,
+        25.32
+      ],
+      [
+        14.99,
+        25.33
+      ],
+      [
+        15.5,
+        25.34
+      ],
+      [
+        16.0,
+        25.36
+      ],
+      [
+        16.5,
+        25.35
+      ],
+      [
+        17.0,
+        25.37
+      ],
+      [
+        17.5,
+        25.92
+      ],
+      [
+        18.0,
+        26.52
+      ],
+      [
+        18.5,
+        26.65
+      ],
+      [
+        19.01,
+        26.6
+      ],
+      [
+        19.51,
+        26.74
+      ],
+      [
+        19.99,
+        26.56
+      ],
+      [
+        20.49,
+        26.58
+      ],
+      [
+        21.0,
+        26.59
+      ],
+      [
+        21.5,
+        26.6
+      ],
+      [
+        22.0,
+        26.62
+      ],
+      [
+        22.5,
+        26.64
+      ],
+      [
+        23.0,
+        26.64
+      ],
+      [
+        23.5,
+        26.65
+      ],
+      [
+        24.0,
+        26.65
+      ],
+      [
+        24.51,
+        26.66
+      ],
+      [
+        25.01,
+        26.66
+      ],
+      [
+        25.49,
+        26.64
+      ],
+      [
+        25.99,
+        26.66
+      ],
+      [
+        26.5,
+        26.67
+      ],
+      [
+        27.0,
+        26.69
+      ],
+      [
+        27.5,
+        26.69
+      ],
+      [
+        28.0,
+        26.71
+      ],
+      [
+        28.5,
+        26.71
+      ],
+      [
+        29.0,
+        26.71
+      ],
+      [
+        29.5,
+        26.71
+      ],
+      [
+        30.01,
+        26.71
+      ],
+      [
+        30.51,
+        26.72
+      ],
+      [
+        30.99,
+        26.72
+      ],
+      [
+        31.49,
+        26.72
+      ],
+      [
+        32.0,
+        26.72
+      ],
+      [
+        32.5,
+        26.72
+      ],
+      [
+        33.0,
+        26.73
+      ],
+      [
+        33.5,
+        26.75
+      ],
+      [
+        34.0,
+        26.73
+      ],
+      [
+        34.5,
+        26.73
+      ],
+      [
+        35.0,
+        27.85
+      ],
+      [
+        35.51,
+        28.02
+      ],
+      [
+        36.01,
+        28.02
+      ],
+      [
+        36.49,
+        28.03
+      ],
+      [
+        36.99,
+        28.03
+      ],
+      [
+        37.5,
+        28.03
+      ],
+      [
+        38.0,
+        28.04
+      ],
+      [
+        38.5,
+        28.04
+      ],
+      [
+        39.0,
+        28.04
+      ],
+      [
+        39.5,
+        28.04
+      ],
+      [
+        40.0,
+        28.04
+      ],
+      [
+        40.51,
+        28.05
+      ],
+      [
+        41.01,
+        28.05
+      ],
+      [
+        41.51,
+        28.05
+      ],
+      [
+        41.99,
+        28.05
+      ],
+      [
+        42.49,
+        28.05
+      ],
+      [
+        43.0,
+        28.05
+      ],
+      [
+        43.5,
+        28.05
+      ],
+      [
+        44.0,
+        28.05
+      ],
+      [
+        44.5,
+        28.05
+      ],
+      [
+        45.0,
+        28.06
+      ],
+      [
+        45.5,
+        28.06
+      ],
+      [
+        46.0,
+        28.06
+      ],
+      [
+        46.51,
+        28.06
+      ],
+      [
+        47.01,
+        28.06
+      ],
+      [
+        47.49,
+        28.06
+      ],
+      [
+        47.99,
+        28.07
+      ],
+      [
+        48.5,
+        28.07
+      ],
+      [
+        49.0,
+        28.07
+      ],
+      [
+        49.5,
+        28.07
+      ],
+      [
+        50.0,
+        28.07
+      ],
+      [
+        50.5,
+        28.08
+      ],
+      [
+        51.0,
+        28.09
+      ],
+      [
+        51.51,
+        28.12
+      ],
+      [
+        52.01,
+        28.12
+      ],
+      [
+        52.51,
+        28.12
+      ],
+      [
+        52.99,
+        28.12
+      ],
+      [
+        53.49,
+        28.12
+      ],
+      [
+        54.0,
+        28.12
+      ],
+      [
+        54.5,
+        28.12
+      ],
+      [
+        55.0,
+        28.12
+      ],
+      [
+        55.5,
+        28.12
+      ],
+      [
+        56.0,
+        28.12
+      ],
+      [
+        56.5,
+        28.12
+      ],
+      [
+        57.01,
+        28.12
+      ],
+      [
+        57.51,
+        28.12
+      ],
+      [
+        58.01,
+        28.12
+      ],
+      [
+        58.49,
+        28.12
+      ],
+      [
+        58.99,
+        28.13
+      ],
+      [
+        59.5,
+        28.13
+      ],
+      [
+        60.0,
+        28.13
+      ],
+      [
+        60.01,
+        27.84
+      ]
+    ]
+  },
+  "stream": {
+    "100": {
+      "direct": {
+        "cpu": {
+          "avg_mem_mb": 115.8,
+          "avg_pct": 6.08,
+          "max_mem_mb": 115.9,
+          "max_pct": 7.97
+        },
+        "error_rate": 0.0,
+        "mem_kind": "pss",
+        "overhead_comparable": true,
+        "overhead_ms": {
+          "total_p50": 0.0,
+          "total_p99": 0.0,
+          "ttft_p50": 0.0,
+          "ttft_p99": 0.0
+        },
+        "rps": 376.884,
+        "saturated": false,
+        "ttft_ms": {
+          "p50": 51.327,
+          "p90": 51.935,
+          "p99": 52.319
+        }
+      },
+      "litellm": {
+        "cpu": {
+          "avg_mem_mb": 5084.2,
+          "avg_pct": 386.65,
+          "max_mem_mb": 5110.6,
+          "max_pct": 394.22
+        },
+        "error_rate": 0.0,
+        "mem_kind": "cgroup_anon",
+        "overhead_comparable": true,
+        "overhead_ms": {
+          "total_p50": 480.512,
+          "total_p99": 5979.392,
+          "ttft_p50": 388.992,
+          "ttft_p99": 5870.432
+        },
+        "rps": 110.789,
+        "saturated": false,
+        "ttft_ms": {
+          "p50": 440.319,
+          "p90": 551.423,
+          "p99": 5922.815
+        }
+      },
+      "lumewarp": {
+        "cpu": {
+          "avg_mem_mb": 189.6,
+          "avg_pct": 31.0,
+          "max_mem_mb": 189.6,
+          "max_pct": 35.86
+        },
+        "error_rate": 0.0,
+        "mem_kind": "pss",
+        "overhead_comparable": true,
+        "overhead_ms": {
+          "total_p50": 0.0,
+          "total_p99": 1.024,
+          "ttft_p50": 0.16,
+          "ttft_p99": 0.192
+        },
+        "rps": 378.514,
+        "saturated": false,
+        "ttft_ms": {
+          "p50": 51.487,
+          "p90": 52.127,
+          "p99": 52.543
+        }
+      }
+    },
+    "1000": {
+      "direct": {
+        "cpu": {
+          "avg_mem_mb": 115.8,
+          "avg_pct": 40.36,
+          "max_mem_mb": 115.9,
+          "max_pct": 44.83
+        },
+        "error_rate": 0.0,
+        "mem_kind": "pss",
+        "overhead_comparable": true,
+        "overhead_ms": {
+          "total_p50": 0.0,
+          "total_p99": 0.0,
+          "ttft_p50": 0.0,
+          "ttft_p99": 0.0
+        },
+        "rps": 3716.515,
+        "saturated": false,
+        "ttft_ms": {
+          "p50": 51.519,
+          "p90": 52.159,
+          "p99": 53.183
+        }
+      },
+      "litellm": {
+        "cpu": {
+          "avg_mem_mb": 5058.5,
+          "avg_pct": 379.73,
+          "max_mem_mb": 5097.4,
+          "max_pct": 389.42
+        },
+        "error_rate": 0.014675,
+        "mem_kind": "cgroup_anon",
+        "overhead_comparable": false,
+        "overhead_ms": {
+          "total_p50": 7445.76,
+          "total_p99": 17371.136,
+          "ttft_p50": 868.064,
+          "ttft_p99": 9883.584
+        },
+        "rps": 135.755,
+        "saturated": true,
+        "ttft_ms": {
+          "p50": 919.551,
+          "p90": 3446.783,
+          "p99": 9936.895
+        }
+      },
+      "lumewarp": {
+        "cpu": {
+          "avg_mem_mb": 186.3,
+          "avg_pct": 130.58,
+          "max_mem_mb": 186.4,
+          "max_pct": 144.3
+        },
+        "error_rate": 0.0,
+        "mem_kind": "pss",
+        "overhead_comparable": true,
+        "overhead_ms": {
+          "total_p50": 0.256,
+          "total_p99": 1.792,
+          "ttft_p50": 0.256,
+          "ttft_p99": 1.472
+        },
+        "rps": 3705.054,
+        "saturated": false,
+        "ttft_ms": {
+          "p50": 51.775,
+          "p90": 52.575,
+          "p99": 54.495
+        }
+      }
+    }
+  }
+}

@@ -41,6 +41,20 @@ cd docs && pnpm install && pnpm dev
 [`docs/architecture.md`](docs/architecture.md) (in Traditional Chinese) is the design and
 the list of what is implemented and what is deferred.
 
+## Performance
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/public/charts/overhead-p99-dark.svg">
+  <img src="docs/public/charts/overhead-p99-light.svg" alt="p99 latency overhead from 300 to 10,000 RPS: Lumewarp stays at or below 0.36 ms, while LiteLLM is 560 ms at 300 RPS and saturates at 20.5 to 28.6 s from 1,000 RPS on" width="688">
+</picture>
+
+On the v0.5.0 baseline (one 20-thread i7-12700 workstation under WSL2; not a target
+for other hardware), at 10,000 RPS Lumewarp adds 0.36 ms at p99 with 0 errors on four
+cores, while LiteLLM 1.111.0 on the same four cores tops out near 461 rps; at 100 RPS
+the p50 overhead is 0.52 ms against 7.22 ms. See the
+[benchmark page](https://lumewarp.github.io/lumewarp/operations/benchmarks) for the
+other profiles and [bench/README.md](bench/README.md) for how to run them.
+
 ## Quick start
 
 Standalone mode reads one YAML file and needs no control plane or database. With the

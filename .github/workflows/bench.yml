@@ -22,6 +22,11 @@ on:
         description: "Repetitions per scenario"
         type: string
         default: "1"
+      runtime:
+        description: "Runtime (host or fully containerized docker)"
+        type: choice
+        options: [host, docker]
+        default: host
 
 permissions:
   contents: read
@@ -43,26 +48,34 @@ env:
   LITELLM_WORKERS: "4"
   PROFILE: ${{ inputs.profile || 'quick' }}
   REPEAT: ${{ inputs.repeat || '1' }}
-  # Deterministic run directory: bench/results/${RUN_ID}.
+  # Deterministic run directory: bench/results/${RUN_ID} (host); Docker mode
+  # keeps it under BENCH_SHARED_DIR/results/${RUN_ID} on the host.
   RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
   OHA_VERSION: "1.16.0"
+  RUNTIME: ${{ inputs.runtime || 'host' }}
+  # Must stay in sync with the default in bench/scripts/docker-bench.sh.
+  BENCH_SHARED_DIR: /var/tmp/lumewarp-bench
+  BENCH_RESULTS_DIR: ${{ (inputs.runtime || 'host') == 'docker' && '/var/tmp/lumewarp-bench/results' || 'bench/results' }}
 
 jobs:
   bench:
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ inputs.profile == 'full' && 100 || 35 }}
+    timeout-minutes: ${{ inputs.profile == 'full' && 100 || (inputs.runtime == 'docker' && 60 || 35) }}
     steps:
       - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@stable
+        if: env.RUNTIME != 'docker'
 
       - uses: Swatinem/rust-cache@v2
+        if: env.RUNTIME != 'docker'
         with:
           workspaces: |
             gateway
             bench/mock-upstream
 
       - name: Install oha 1.16 (prebuilt, sha256-verified)
+        if: env.RUNTIME != 'docker'
         run: |
           # sha256 of the pinned oha-linux-amd64 release asset (v1.16.0).
           OHA_SHA256="620bb9e16fb53eabc9a3fc45f88bdb41fefa3fee5c05e75892011ce320391716"
@@ -75,10 +88,12 @@ jobs:
           test "$(oha --version)" = "oha ${OHA_VERSION}"
 
       - uses: astral-sh/setup-uv@v6
+        if: env.RUNTIME != 'docker'
         with:
           enable-cache: false
 
       - name: Cache uv (warm LiteLLM install)
+        if: env.RUNTIME != 'docker'
         uses: actions/cache@v4
         with:
           path: ~/.cache/uv
@@ -89,12 +104,20 @@ jobs:
       - name: Run benchmark
         id: bench
         run: |
-          # Each run step is a new shell, so raise the fd limit here: 10k RPS
-          # wants ~5000 connections.
-          ulimit -n 65536
-          echo "ulimit -n: $(ulimit -n)"
-          echo "profile: ${PROFILE}, REPEAT=${REPEAT}, LITELLM_WORKERS=${LITELLM_WORKERS}, RUN_ID=${RUN_ID}"
-          ./bench/scripts/run.sh "--${PROFILE}"
+          echo "profile: ${PROFILE}, runtime: ${RUNTIME}, REPEAT=${REPEAT}, LITELLM_WORKERS=${LITELLM_WORKERS}, RUN_ID=${RUN_ID}"
+          if [[ "${RUNTIME}" == "docker" ]]; then
+            # Builds the gateway, control-plane and runner images from this tree
+            # and pulls the pinned LiteLLM/Postgres images; run.sh then executes
+            # in the runner container and writes to $BENCH_SHARED_DIR/results.
+            bash bench/scripts/docker-bench.sh prepare
+            bash bench/scripts/docker-bench.sh run "--${PROFILE}"
+          else
+            # Each run step is a new shell, so raise the fd limit here: 10k RPS
+            # wants ~5000 connections.
+            ulimit -n 65536
+            echo "ulimit -n: $(ulimit -n)"
+            ./bench/scripts/run.sh "--${PROFILE}"
+          fi
 
       - name: Check results
         if: always()
@@ -102,13 +125,13 @@ jobs:
           RUN_OUTCOME: ${{ steps.bench.outcome }}
         run: |
           python3 -I bench/scripts/ci_check.py \
-            --results-dir "bench/results/${RUN_ID}" \
+            --results-dir "${BENCH_RESULTS_DIR}/${RUN_ID}" \
             --run-outcome "${RUN_OUTCOME}" \
             --cpus "$(nproc)"
 
       - name: Locust smoke (mixed workload, response checks)
         id: locust
-        if: always() && steps.bench.outcome != 'cancelled'
+        if: always() && env.RUNTIME != 'docker' && steps.bench.outcome != 'cancelled'
         env:
           # Short step load on the 4-vCPU runner; the full suite is local-only.
           QUICK_STEPS: "20 50"
@@ -131,7 +154,7 @@ jobs:
       - name: Publish summary
         if: always()
         run: |
-          run_dir="bench/results/${RUN_ID}"
+          run_dir="${BENCH_RESULTS_DIR}/${RUN_ID}"
           {
             echo "## Bench summary"
             echo ""
@@ -147,6 +170,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: bench-results-${{ env.RUN_ID }}
-          path: bench/results/
+          path: ${{ env.BENCH_RESULTS_DIR }}/
           if-no-files-found: warn
           retention-days: 14

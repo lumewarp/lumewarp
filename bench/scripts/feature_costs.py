@@ -34,7 +34,8 @@ records `runtime` and the image digests.
 CPU sets come from BENCH_CPUSET_GATEWAY / _UPSTREAM / _LOAD / _DB / _CP when
 set (the bench driver exports them). The WASM plugin is built with
 gateway/plugins/build.sh when cheapest-first.wasm is missing; oha is taken from
-OHA_BIN, PATH, or a sha256-verified /tmp or downloaded copy.
+OHA_BIN, PATH, or a sha256-verified /tmp or release download for the host
+architecture (amd64 or arm64).
 """
 
 from __future__ import annotations
@@ -43,6 +44,7 @@ import argparse
 import hashlib
 import json
 import os
+import platform
 import resource
 import secrets
 import shutil
@@ -77,8 +79,33 @@ SAMPLER = Path(__file__).resolve().parent / "proc_sampler.py"
 CGROUP_SAMPLER = Path(__file__).resolve().parent / "cgroup_sampler.py"
 MOCK_BIN = Path(os.environ.get("MOCK_BIN", BENCH_DIR / "mock-upstream/target/release/mock-upstream"))
 GATEWAY_BIN = Path(os.environ.get("LUMEWARP_BIN", ROOT / "gateway/target/release/lumewarp"))
-OHA_SHA256 = "620bb9e16fb53eabc9a3fc45f88bdb41fefa3fee5c05e75892011ce320391716"
-OHA_URL = "https://github.com/hatoo/oha/releases/download/v1.16.0/oha-linux-amd64"
+OHA_VERSION = "v1.16.0"
+OHA_RELEASE_URL = f"https://github.com/hatoo/oha/releases/download/{OHA_VERSION}"
+OHA_SHA256_BY_ARCH = {
+    "amd64": "620bb9e16fb53eabc9a3fc45f88bdb41fefa3fee5c05e75892011ce320391716",
+    "arm64": "99a790eb8c3e0feaca974bd6b32f0f8d4426a0c5b289f39e833e5b2c7529cd39",
+}
+OHA_ARCH_ALIASES = {
+    "x86_64": "amd64",
+    "amd64": "amd64",
+    "aarch64": "arm64",
+    "arm64": "arm64",
+}
+
+
+def oha_release(machine: str | None = None) -> tuple[str, str]:
+    """The pinned oha download URL and sha256 for the host architecture."""
+    raw = platform.machine() if machine is None else machine
+    arch = OHA_ARCH_ALIASES.get(raw.lower())
+    if arch is None:
+        raise RuntimeError(
+            f"unsupported architecture {raw!r} for the pinned oha {OHA_VERSION} build; "
+            "set OHA_BIN to an oha binary"
+        )
+    asset = f"oha-linux-{arch}"
+    return f"{OHA_RELEASE_URL}/{asset}", OHA_SHA256_BY_ARCH[arch]
+
+
 VARIANTS = (
     "baseline",
     "native-router",
@@ -330,26 +357,27 @@ class FeatureCosts:
         from_path = shutil.which("oha")
         if from_path:
             return Path(from_path)
+        url, expected_sha = oha_release()
         tmp_candidate = Path("/tmp/lw-bench-tools/oha")
         if tmp_candidate.is_file() and os.access(tmp_candidate, os.X_OK):
             actual = _sha256(tmp_candidate)
-            if actual == OHA_SHA256:
+            if actual == expected_sha:
                 return tmp_candidate
             print(
-                f"feature_costs: ignoring {tmp_candidate}: sha256 {actual} != {OHA_SHA256}",
+                f"feature_costs: ignoring {tmp_candidate}: sha256 {actual} != {expected_sha}",
                 file=sys.stderr,
             )
         dest = self.out_dir / "bin" / "oha"
         dest.parent.mkdir(parents=True, exist_ok=True)
         digest = hashlib.sha256()
-        with urllib.request.urlopen(OHA_URL, timeout=120) as response, dest.open("wb") as out:
+        with urllib.request.urlopen(url, timeout=120) as response, dest.open("wb") as out:
             for chunk in iter(lambda: response.read(1 << 20), b""):
                 digest.update(chunk)
                 out.write(chunk)
         actual = digest.hexdigest()
-        if actual != OHA_SHA256:
+        if actual != expected_sha:
             dest.unlink(missing_ok=True)
-            raise RuntimeError(f"oha sha256 mismatch: {actual} != {OHA_SHA256}")
+            raise RuntimeError(f"oha sha256 mismatch: {actual} != {expected_sha}")
         dest.chmod(0o755)
         return dest
 

@@ -12,11 +12,19 @@ LiteLLM records its mode, image reference and resolved digest, and both
 gateways record the CPU set they ran on. `sse50k` is its own profile with its
 own config block.
 
-`schema_version` 3 adds `config.runtime` (`host` or `container`). In the
-container runtime the Lumewarp gateway and control-plane image references and
+`schema_version` 3 adds `config.runtime` (`host`, `container` or `docker`,
+where `docker` is the fully containerized bench runner). In the container and
+docker runtimes the Lumewarp gateway and control-plane image references and
 digests are recorded under `config` and `versions`, and `binaries.lumewarp` is
 omitted (the gateway binary lives in the image). The runtime is not part of the
 machine fingerprint; compare.py refuses mixed runtimes on its own.
+
+`machine.nproc` is the host CPU count (`/proc/cpuinfo` `processor` lines, then
+`os.cpu_count()`), while `machine.affinity_cpus` is this process's affinity
+count (`os.sched_getaffinity`, then `os.cpu_count()`). They are equal on a host
+run; inside a container with a restricted cpuset they differ. Git info comes
+from `BENCH_GIT_SHA`/`BENCH_GIT_DESCRIBE`/`BENCH_GIT_DIRTY` when they are set,
+otherwise from `git` (nulls when git fails).
 """
 
 from __future__ import annotations
@@ -55,6 +63,30 @@ def _read_text(path: str) -> str:
 def _cpu_model() -> str:
     model = _read_first("/proc/cpuinfo", "model name")
     return model or platform.processor() or "unknown"
+
+
+def _cpuinfo_processors(path: str = "/proc/cpuinfo") -> int | None:
+    try:
+        with open(path, encoding="utf-8") as fh:
+            count = sum(1 for line in fh if line.startswith("processor"))
+    except OSError:
+        return None
+    return count or None
+
+
+def _host_cpu_count() -> int:
+    """Host CPU count: /proc/cpuinfo still lists host CPUs inside a cpuset container."""
+    return _cpuinfo_processors() or os.cpu_count() or 1
+
+
+def _affinity_cpus() -> int:
+    getter = getattr(os, "sched_getaffinity", None)
+    if getter is not None:
+        try:
+            return len(getter(0))
+        except OSError:
+            pass
+    return os.cpu_count() or 1
 
 
 def _mem_total_mb() -> int | None:
@@ -135,6 +167,15 @@ def _run(args: list[str], cwd: Path | None = None) -> str:
 
 
 def _git_info(repo: Path) -> dict[str, object]:
+    if any(
+        key in os.environ for key in ("BENCH_GIT_SHA", "BENCH_GIT_DESCRIBE", "BENCH_GIT_DIRTY")
+    ):
+        # The docker runner image has no .git; its build passes the git info in.
+        return {
+            "sha": os.environ.get("BENCH_GIT_SHA") or None,
+            "describe": os.environ.get("BENCH_GIT_DESCRIBE") or None,
+            "dirty": os.environ.get("BENCH_GIT_DIRTY", "").strip() == "1",
+        }
     sha = _run(["git", "rev-parse", "--short", "HEAD"], repo)
     describe = _run(["git", "describe", "--always", "--dirty"], repo)
     dirty = bool(_run(["git", "status", "--porcelain"], repo))
@@ -279,16 +320,18 @@ def main(argv: list[str]) -> int:
         "--lumewarp-bin",
         type=Path,
         default=None,
-        help="gateway binary (required in host runtime; unused in container runtime)",
+        help="gateway binary (required in host runtime; unused in container/docker runtime)",
     )
     parser.add_argument(
         "--runtime",
-        choices=("host", "container"),
+        choices=("host", "container", "docker"),
         default="host",
-        help="whether the gateways ran as host processes or containers",
+        help="whether the gateways ran as host processes, containers or the docker runner",
     )
     parser.add_argument(
-        "--lumewarp-gateway-image", default="", help="gateway image reference (container runtime)"
+        "--lumewarp-gateway-image",
+        default="",
+        help="gateway image reference (container/docker runtime)",
     )
     parser.add_argument(
         "--lumewarp-gateway-image-digest",
@@ -296,7 +339,9 @@ def main(argv: list[str]) -> int:
         help="repo@sha256 digest (or image id) of the gateway image",
     )
     parser.add_argument(
-        "--lumewarp-cp-image", default="", help="control-plane image reference (container runtime)"
+        "--lumewarp-cp-image",
+        default="",
+        help="control-plane image reference (container/docker runtime)",
     )
     parser.add_argument(
         "--lumewarp-cp-image-digest",
@@ -317,7 +362,8 @@ def main(argv: list[str]) -> int:
         "cp": args.cpuset_cp or None,
     }
     machine: dict[str, object] = {
-        "nproc": len(os.sched_getaffinity(0)),
+        "nproc": _host_cpu_count(),
+        "affinity_cpus": _affinity_cpus(),
         "cpu_model": _cpu_model(),
         "kernel": kernel,
         "kernel_major_minor": _kernel_major_minor(kernel),
@@ -360,7 +406,7 @@ def main(argv: list[str]) -> int:
         "embed_rates": _parse_list(args.embed_rates) if args.embed_bytes else [],
     }
     image_fields: dict[str, object] = {}
-    if args.runtime == "container":
+    if args.runtime in ("container", "docker"):
         image_fields = {
             "lumewarp_gateway_image": args.lumewarp_gateway_image or None,
             "lumewarp_gateway_image_digest": args.lumewarp_gateway_image_digest or None,

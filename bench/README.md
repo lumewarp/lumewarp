@@ -5,6 +5,10 @@ gate: Lumewarp p99 overhead clearly below LiteLLM's).
 
 - `mock-upstream/` — Rust mock upstream with fixed latency and SSE streaming,
   plus `sse-bench` (concurrent SSE clients).
+- `Dockerfile` — runner image for Docker mode: mock-upstream, sse-bench, oha
+  1.16, python3, the Docker CLI and the bench scripts.
+- `scripts/docker-bench.sh` — host-side wrapper for Docker mode (`prepare`,
+  `run`, `pack`, `shell`); needs only bash, git and Docker Engine on Linux.
 - `scripts/run.sh` — the benchmark driver: builds release binaries (or, with
   `BENCH_RUNTIME=container`, the gateway and control-plane images), starts mock /
   Lumewarp / LiteLLM, runs the load, samples CPU and memory, aggregates results.
@@ -17,6 +21,8 @@ gate: Lumewarp p99 overhead clearly below LiteLLM's).
   container from its cgroup v2 files.
 - `scripts/ci_check.py` — CI gate over the latest `results.json` (used by the
   `bench` workflow).
+- `scripts/charts.py` — extract the compact chart data and render the light and
+  dark SVGs (`docs/public/charts/`).
 - `lumewarp/config.yaml` — standalone gateway config for the no-DB mode (open
   by default; `BENCH_AUTH=1` templates a per-run key into `server.api_keys`).
 - `lumewarp/config-sse50k.yaml` — standalone config for `--sse50k`: four
@@ -85,6 +91,11 @@ gateway and control-plane image and digest instead of `binaries.lumewarp`.
 container results are not comparable (a different memory measure, and a
 different way of running the same code): `compare.py` refuses runs of different runtimes
 unless `--force` is passed, and `ab.sh` refuses `BENCH_RUNTIME=container`.
+
+The third runtime, `docker`, runs the whole bench in containers through
+`bench/scripts/docker-bench.sh` (see [Docker mode](#docker-mode) below) and
+records `config.runtime = docker`; its results are not comparable with `host` or
+`container` runs either.
 
 ```sh
 # Lumewarp and nodb LiteLLM in containers, images built from the tree
@@ -187,6 +198,33 @@ send headers immediately and only then wait `MOCK_LATENCY_MS` before the first
 event, matching vLLM/OpenAI prefill-after-headers behavior. This is useful when
 validating gateway TTFT/overhead metrics; it does not affect non-stream or
 embedding responses. Default off.
+
+## Docker mode
+
+`bench/scripts/docker-bench.sh` runs the whole bench in containers; the host
+needs only bash, git and Docker Engine on Linux with cgroup v2 (Docker Desktop,
+OrbStack, Rancher Desktop, Colima and remote daemons are refused). It builds
+`gateway`, `control-plane` and `runner` images locally from the tree, pulls
+LiteLLM 1.111.0 and `postgres:16`, and never publishes anything.
+
+```sh
+bench/scripts/docker-bench.sh prepare [--check] [--with-plugins]
+bench/scripts/docker-bench.sh run --quick        # any run.sh arguments
+bench/scripts/docker-bench.sh pack [RUN_ID]
+bench/scripts/docker-bench.sh shell              # debugging shell in the runner
+```
+
+Results land under `$BENCH_SHARED_DIR/results/<RUN_ID>` (default
+`/var/tmp/lumewarp-bench`), which must be mounted at the same path on host and
+runner; `run.sh` checks a `.host-marker` nonce written by the wrapper. `run`
+starts the runner with `--network host --pid host --cgroupns host`, the Docker
+socket and `/sys/fs/cgroup:ro`, so it effectively has root on the host: use a
+dedicated bench machine. `meta.json` records `config.runtime = docker`; those
+results are not comparable with `host` or `container` runs. `--with-plugins`
+builds the `cheapest-first` router WASM into the runner image (needed for
+`BENCH_POLICY=cheapest-first`). The first `prepare` builds three images and
+takes a while. See the [benchmarks page](https://lumewarp.github.io/lumewarp/operations/benchmarks#docker-mode)
+for details.
 
 ## 50,000 concurrent streams (`--sse50k`)
 
@@ -379,6 +417,10 @@ from `run.sh` pin the processes when set. This is not an A6 run; A6 remains
 
 ## Prerequisites
 
+These are for a local checkout. Docker mode needs only bash, git and Docker
+Engine on Linux (cgroup v2), with no Rust, uv, oha or Python on the host; see
+[Docker mode](#docker-mode).
+
 - Rust toolchain (asdf) for release builds.
 - `oha` 1.16 (`oha --version`; uses `--output-format json` and
   `--latency-correction`).
@@ -397,7 +439,8 @@ from `run.sh` pin the processes when set. This is not an A6 run; A6 remains
   cpuset layout (4 gateway + 2 upstream + 1 db + 1 cp + 2 load). On smaller
   machines pinning is disabled with a warning; the 4-vCPU CI runner runs
   unpinned.
-- `python3` (stdlib only) for `/proc` sampling and aggregation. No `jq` needed.
+- Python ≥ 3.10 (stdlib only) for the bench scripts (`/proc` and cgroup
+  sampling, aggregation, `charts.py`, `feature_costs.py`). No `jq` needed.
 - Free TCP ports unless overridden: 9000 (mock), 4000 (Lumewarp), 4001
   (LiteLLM), a startup-picked free port for the throwaway LiteLLM Postgres
   (`LITELLM_PG_PORT` pins it), and 9001–9003 for `--sse50k`. The latter also
@@ -416,6 +459,7 @@ ulimit -n 1048576 SSE50K_CONCURRENCY=10000 \
   bench/scripts/run.sh --sse50k     # held-stream profile (see above)
 BENCH_RUNTIME=container bench/scripts/run.sh --quick   # Lumewarp from images
 bench/scripts/run.sh --help         # all environment overrides
+bench/scripts/docker-bench.sh run --quick   # fully containerized, see Docker mode
 ```
 
 Release binaries are rebuilt with `cargo build --release` on every run unless
@@ -481,7 +525,8 @@ not meaningful.
 bench/results/<UTC timestamp>/
   meta.json                  schema v3: runtime, machine, cpusets, fingerprint,
                              git sha, versions, LiteLLM mode/image/digest,
-                             Lumewarp images/digests (container runtime), knobs
+                             Lumewarp images/digests (container and docker
+                             runtimes), knobs
   results.json               per target/scenario medians + overhead + flags
   summary.md                 markdown tables + machine info
   scenarios.jsonl            manifest consumed by the aggregator
@@ -543,6 +588,28 @@ multi-repetition medians and an "all 404 must fail A6" case):
 ```sh
 python3 -I bench/scripts/aggregate.py --selftest
 ```
+
+## Charts
+
+`scripts/charts.py` (Python ≥ 3.10, stdlib only) extracts the compact data
+behind the charts in the manual from three run directories and renders the
+deterministic light and dark SVGs:
+
+```sh
+python3 bench/scripts/charts.py extract \
+  --full bench/results/p0-host-full \
+  --p50 bench/results/p0-host-p50-litellm \
+  --soak bench/results/p0-host-soak
+python3 bench/scripts/charts.py render
+python3 bench/scripts/charts.py render --check
+python3 bench/scripts/charts.py --selftest
+```
+
+`docs/public/charts/data/bench.json` is the committed data (from the v0.5.0
+baseline runs) and `docs/public/charts/<name>-{light,dark}.svg` are generated
+from it for `overhead-p99`, `throughput`, `low-load`, `resources` and
+`soak-memory`. `render --check` exits non-zero when a committed SVG is missing
+or out of date.
 
 ## Locust suite
 
@@ -760,7 +827,8 @@ isolates snapshot size, Redis vs key-limit isolates shared-limit counting, and
 wasm-guardrail vs cp-1key isolates the WASM request hook. Repetitions are
 not interleaved, so Δ is a difference of medians, not a paired difference. A
 non-zero `lumewarp_shared_limits_fallback` after the load flags the shared
-limits row; oha candidates outside `OHA_BIN`/`PATH` are sha256-verified.
+limits row; oha candidates outside `OHA_BIN`/`PATH` are sha256-verified for the
+host architecture (amd64 or arm64).
 It honours `BENCH_RUNTIME` and the image variables: in the container runtime the
 standalone variants run the gateway image (each with its own config mounted),
 the CP variants run `cp_harness.py up --runtime container`, the gateways are
@@ -786,15 +854,21 @@ AB_REPEAT=1 bench/scripts/ab.sh main . --quick
 ## CI
 
 - The `ci` workflow's `bench-crate` job runs `cargo fmt/clippy/test` for
-  `bench/mock-upstream` and `bash -n bench/scripts/run.sh` plus the
-  `aggregate.py` and `ci_check.py` self-tests when `bench/` changes. Its
+  `bench/mock-upstream`, `bash -n` on the bench shell scripts, the
+  `aggregate.py`, `ci_check.py`, `compare.py` and `charts.py` self-tests, the
+  `bench/scripts/tests` unit tests on Python 3.12 and `charts.py render --check`
+  when `bench/` or `docs/public/charts/` changes. Its `bench-image` job runs
+  `docker-bench.sh prepare --check`, builds `bench/Dockerfile` (never pushed)
+  and runs the unit tests and self-tests inside the image. Its
   `control-plane` job also runs the `tests/load` helper unit tests; a manual
   `workflow_dispatch` of that workflow runs `load-e2e` (and every other job with
   `full`).
 - The `bench` workflow runs `bench/scripts/run.sh --quick` and the Locust smoke
   on every release and by hand, not on push: run `bench/` locally for a change on
-  the request path. A `workflow_dispatch` run can choose `profile` (`quick` or `full`) and `repeat`
-  (repetitions; default 1). It pins `LITELLM_VERSION=1.111.0`, raises
+  the request path. A `workflow_dispatch` run can choose `profile` (`quick` or `full`), `repeat`
+  (repetitions; default 1) and `runtime` (`host`, or `docker` to run
+  `docker-bench.sh prepare` and `run`, with results under
+  `/var/tmp/lumewarp-bench/results/${RUN_ID}`). It pins `LITELLM_VERSION=1.111.0`, raises
   `ulimit -n`, installs prebuilt, sha256-verified oha 1.16 and caches the
   uv/LiteLLM cache. CI uses the host runtime and sets `BENCH_LITELLM_MODE=nodb`, so it does not pull the
   LiteLLM image or start the throwaway Postgres containers; the runner has 4

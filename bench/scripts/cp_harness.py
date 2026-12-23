@@ -46,6 +46,7 @@ import math
 import os
 import re
 import secrets
+import shutil
 import signal
 import socket
 import statistics
@@ -255,6 +256,16 @@ def default_runtime(env: dict[str, str] | None = None) -> str:
     """`BENCH_RUNTIME` from the environment, else `host` (validated later)."""
     env = os.environ if env is None else env
     return (env.get("BENCH_RUNTIME") or "").strip() or "host"
+
+
+def host_uid_gid(env: dict[str, str] | None = None) -> tuple[int, int]:
+    """Host uid/gid for sibling gateway containers (honours BENCH_HOST_UID/GID)."""
+    env = os.environ if env is None else env
+    uid_raw = (env.get("BENCH_HOST_UID") or "").strip()
+    gid_raw = (env.get("BENCH_HOST_GID") or "").strip()
+    uid = int(uid_raw) if uid_raw.isdigit() else os.getuid()
+    gid = int(gid_raw) if gid_raw.isdigit() else os.getgid()
+    return uid, gid
 
 
 def env_flags(names) -> list[str]:
@@ -1233,17 +1244,28 @@ COMMIT;
 
     def _start_gateway_container(self) -> None:
         # Created by the caller (not dockerd) so it stays owned by the host user.
-        (self.state_dir / "gateway-state").mkdir(parents=True, exist_ok=True)
+        state_path = self.state_dir / "gateway-state"
+        state_path.mkdir(parents=True, exist_ok=True)
+        uid, gid = host_uid_gid()
+        if os.getuid() == 0 and (uid != 0 or gid != 0):
+            os.chown(state_path, uid, gid)
+        llm_middleware_mount = self.llm_middleware_dir
+        if os.environ.get("BENCH_IN_DOCKER") == "1" and llm_middleware_mount is not None:
+            # Stage under state_dir (on the host-shared mount) so sibling
+            # containers can bind-mount it when the runner runs in Docker.
+            staged = self.state_dir / "llm-middleware"
+            shutil.copytree(llm_middleware_mount, staged, dirs_exist_ok=True)
+            llm_middleware_mount = staged
         argv = docker_gateway_argv(
             image=self.gateway_image,
             name=self.gateway_container_name,
-            uid=os.getuid(),
-            gid=os.getgid(),
+            uid=uid,
+            gid=gid,
             cpuset=self.args.cpuset_gateway,
             state_dir=self.state_dir,
             grpc_port=self.grpc_port,
             shared_limits_url=self.shared_limits_url,
-            llm_middleware_dir=self.llm_middleware_dir,
+            llm_middleware_dir=llm_middleware_mount,
         )
         self._run_detached(argv, self.gateway_env, self.gateway_container_name, "gateway", "gateway.log")
         wait_http(

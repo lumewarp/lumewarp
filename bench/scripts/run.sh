@@ -267,12 +267,55 @@ BENCH_SOAK_DURATION="${BENCH_SOAK_DURATION:-3600}"
 BENCH_SOAK_MAX_SLOPE_MB_H="${BENCH_SOAK_MAX_SLOPE_MB_H:-5}"
 HEALTH_TIMEOUT_SECS="${HEALTH_TIMEOUT_SECS:-180}"
 SETTLE_SECS="${SETTLE_SECS:-10}"
-RESULTS_DIR="${RESULTS_DIR:-$BENCH_DIR/results}"
-BENCH_RUNTIME="${BENCH_RUNTIME:-host}"
-case "$BENCH_RUNTIME" in
-  host | container) ;;
-  *) die "BENCH_RUNTIME must be host or container (got: $BENCH_RUNTIME)" ;;
+RESULTS_DIR="${RESULTS_DIR:-}"
+BENCH_IN_DOCKER="${BENCH_IN_DOCKER:-0}"
+case "$BENCH_IN_DOCKER" in
+  0 | 1) ;;
+  *) die "BENCH_IN_DOCKER must be 0 or 1 (got: $BENCH_IN_DOCKER)" ;;
 esac
+BENCH_SHARED_DIR="${BENCH_SHARED_DIR:-/var/tmp/lumewarp-bench}"
+BENCH_HOST_MARKER="${BENCH_HOST_MARKER:-}"
+BENCH_HOST_NPROC="${BENCH_HOST_NPROC:-}"
+BENCH_HOST_CPU_SPEC="${BENCH_HOST_CPU_SPEC:-}"
+BENCH_HOST_UID="${BENCH_HOST_UID:-}"
+BENCH_HOST_GID="${BENCH_HOST_GID:-}"
+BENCH_RUNTIME="${BENCH_RUNTIME:-host}"
+if [[ "$BENCH_IN_DOCKER" == "1" ]]; then
+  BENCH_RUNTIME="container"
+  BUILD=0
+  META_RUNTIME="docker"
+  if [[ -z "$RESULTS_DIR" ]]; then
+    RESULTS_DIR="$BENCH_SHARED_DIR/results"
+  fi
+else
+  case "$BENCH_RUNTIME" in
+    host | container) ;;
+    *) die "BENCH_RUNTIME must be host or container (got: $BENCH_RUNTIME)" ;;
+  esac
+  META_RUNTIME="$BENCH_RUNTIME"
+  if [[ -z "$RESULTS_DIR" ]]; then
+    RESULTS_DIR="$BENCH_DIR/results"
+  fi
+fi
+if [[ "$BENCH_IN_DOCKER" == "1" ]]; then
+  [[ -n "$BENCH_SHARED_DIR" && "$BENCH_SHARED_DIR" == /* ]] ||
+    die "in docker mode (BENCH_IN_DOCKER=1), BENCH_SHARED_DIR must be an absolute path (got: ${BENCH_SHARED_DIR:-<empty>})"
+  RESOLVED_SHARED_DIR="$(python3 -I -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$BENCH_SHARED_DIR")"
+  RESOLVED_RESULTS_DIR="$(python3 -I -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$RESULTS_DIR")"
+  if [[ "$RESOLVED_RESULTS_DIR" != "$RESOLVED_SHARED_DIR" && "$RESOLVED_RESULTS_DIR" != "$RESOLVED_SHARED_DIR/"* ]]; then
+    die "in docker mode (BENCH_IN_DOCKER=1), RESULTS_DIR ($RESULTS_DIR) must be inside BENCH_SHARED_DIR ($BENCH_SHARED_DIR) so sibling containers can bind-mount run files"
+  fi
+  [[ -d "$RESOLVED_SHARED_DIR" ]] ||
+    die "in docker mode (BENCH_IN_DOCKER=1), BENCH_SHARED_DIR ($BENCH_SHARED_DIR) does not exist; bind-mount it at the identical path on host and container"
+  HOST_MARKER_FILE="$RESOLVED_SHARED_DIR/.host-marker"
+  if [[ ! -f "$HOST_MARKER_FILE" || -z "$BENCH_HOST_MARKER" ]]; then
+    die "BENCH_SHARED_DIR ($BENCH_SHARED_DIR) is not verified as a host-shared mount (missing .host-marker or BENCH_HOST_MARKER; run via bench/scripts/docker-bench.sh run)"
+  fi
+  ACTUAL_HOST_MARKER="$(tr -d '\r\n' <"$HOST_MARKER_FILE")"
+  if [[ "$ACTUAL_HOST_MARKER" != "$BENCH_HOST_MARKER" ]]; then
+    die "BENCH_SHARED_DIR ($BENCH_SHARED_DIR) host marker mismatch (is $BENCH_SHARED_DIR bind-mounted from the host at the identical path?)"
+  fi
+fi
 LUMEWARP_IMAGE_VERSION="${LUMEWARP_IMAGE_VERSION:-}"
 LUMEWARP_GATEWAY_IMAGE="${LUMEWARP_GATEWAY_IMAGE:-}"
 LUMEWARP_CP_IMAGE="${LUMEWARP_CP_IMAGE:-}"
@@ -358,12 +401,32 @@ cpuset_slice() {
 
 AVAILABLE_CPUS=()
 AVAILABLE_CPU_SPEC=""
+RUNNER_CPUS=()
+RUNNER_CPU_SPEC=""
 read_available_cpus() {
-  local spec=""
+  local runner_spec="" spec=""
   if command -v taskset >/dev/null 2>&1; then
-    spec="$(taskset -pc $$ 2>/dev/null | sed 's/^.*: //')" || spec=""
+    runner_spec="$(taskset -pc $$ 2>/dev/null | sed 's/^.*: //')" || runner_spec=""
   fi
-  [[ -n "$spec" ]] || spec="0-$(( $(nproc) - 1 ))"
+  [[ -n "$runner_spec" ]] || runner_spec="0-$(( $(nproc) - 1 ))"
+  RUNNER_CPU_SPEC="$runner_spec"
+  mapfile -t RUNNER_CPUS < <(cpuset_expand "$runner_spec") ||
+    die "cannot parse the CPU affinity list: $runner_spec"
+  (( ${#RUNNER_CPUS[@]} > 0 )) || die "no usable CPUs in the affinity list: $runner_spec"
+
+  if [[ "$BENCH_IN_DOCKER" == "1" ]]; then
+    if [[ -n "$BENCH_HOST_CPU_SPEC" ]]; then
+      spec="$BENCH_HOST_CPU_SPEC"
+    elif [[ -n "$BENCH_HOST_NPROC" ]]; then
+      [[ "$BENCH_HOST_NPROC" =~ ^[1-9][0-9]*$ ]] ||
+        die "BENCH_HOST_NPROC must be a positive integer (got: $BENCH_HOST_NPROC)"
+      spec="0-$((BENCH_HOST_NPROC - 1))"
+    else
+      spec="$runner_spec"
+    fi
+  else
+    spec="$runner_spec"
+  fi
   AVAILABLE_CPU_SPEC="$spec"
   mapfile -t AVAILABLE_CPUS < <(cpuset_expand "$spec") ||
     die "cannot parse the CPU affinity list: $spec"
@@ -381,6 +444,10 @@ validate_cpuset() {
   for cpu in "${cpus[@]}"; do
     [[ " ${AVAILABLE_CPUS[*]} " == *" $cpu "* ]] ||
       die "BENCH_CPUSET_$role uses CPU $cpu, outside the available affinity list ($AVAILABLE_CPU_SPEC)"
+    if [[ "$BENCH_IN_DOCKER" == "1" && ("$role" == "UPSTREAM" || "$role" == "LOAD") ]]; then
+      [[ " ${RUNNER_CPUS[*]} " == *" $cpu "* ]] ||
+        die "BENCH_CPUSET_$role uses CPU $cpu, outside the runner container's affinity ($RUNNER_CPU_SPEC)"
+    fi
     owner="${CPUSET_OWNER[$cpu]:-}"
     if [[ -n "$owner" && "$owner" != "$role" ]]; then
       die "BENCH_CPUSET_$role ($spec) overlaps BENCH_CPUSET_$owner"
@@ -457,7 +524,7 @@ export BENCH_CPUSET_GATEWAY BENCH_CPUSET_UPSTREAM BENCH_CPUSET_LOAD BENCH_CPUSET
 if [[ "$CPUSET_MODE" == "on" ]]; then
   LITELLM_WORKERS="${LITELLM_WORKERS:-$(cpuset_count "$BENCH_CPUSET_GATEWAY")}"
 else
-  LITELLM_WORKERS="${LITELLM_WORKERS:-$(nproc)}"
+  LITELLM_WORKERS="${LITELLM_WORKERS:-${BENCH_HOST_NPROC:-$(nproc)}}"
 fi
 
 P50_RATE=100
@@ -753,8 +820,12 @@ if [[ "$BENCH_POLICY" == "cheapest-first" ]]; then
     log "building the router plugin components"
     bash "$REPO_ROOT/gateway/plugins/build.sh"
   fi
-  [[ -f "$LUMEWARP_ROUTER_PLUGIN_DIR/cheapest-first.wasm" ]] ||
+  if [[ ! -f "$LUMEWARP_ROUTER_PLUGIN_DIR/cheapest-first.wasm" ]]; then
+    if [[ "$BENCH_IN_DOCKER" == "1" ]]; then
+      die "cheapest-first.wasm not found in $LUMEWARP_ROUTER_PLUGIN_DIR; rebuild the runner image with WITH_PLUGINS=1 (e.g. WITH_PLUGINS=1 bench/scripts/docker-bench.sh prepare) or mount/set LUMEWARP_ROUTER_PLUGIN_DIR"
+    fi
     die "cheapest-first.wasm not found in $LUMEWARP_ROUTER_PLUGIN_DIR (build it with bash gateway/plugins/build.sh, or set LUMEWARP_ROUTER_PLUGIN_DIR)"
+  fi
 fi
 
 [[ -x "$MOCK_BIN" ]] || die "mock-upstream binary not found: $MOCK_BIN"
@@ -812,7 +883,7 @@ mkdir -p "$RUN_DIR/logs" "$RUN_DIR/configs" "$RUN_DIR/nonstream" "$RUN_DIR/strea
 : > "$RUN_DIR/scenarios.jsonl"
 
 log "run directory: $RUN_DIR"
-log "profile: $PROFILE, runtime: $BENCH_RUNTIME, auth: $AUTH_MODE, rewrite: $BENCH_REWRITE, embeddings bytes: $BENCH_EMBED_BYTES, litellm: $BENCH_LITELLM, lumewarp mode: $LUMEWARP_MODE, litellm mode: $BENCH_LITELLM_MODE, policy: $BENCH_POLICY, repetitions: $REPEAT"
+log "profile: $PROFILE, runtime: $META_RUNTIME, auth: $AUTH_MODE, rewrite: $BENCH_REWRITE, embeddings bytes: $BENCH_EMBED_BYTES, litellm: $BENCH_LITELLM, lumewarp mode: $LUMEWARP_MODE, litellm mode: $BENCH_LITELLM_MODE, policy: $BENCH_POLICY, repetitions: $REPEAT"
 
 # --------------------------------------------------------------------------- #
 # Cleanup
@@ -895,6 +966,11 @@ cleanup() {
       docker rm -f "$leftover" >/dev/null 2>&1 || true
     done
   fi
+  # When running as root inside the runner container, hand the run directory
+  # back to the invoking host user so pack/cleanup work without root.
+  if [[ "$BENCH_IN_DOCKER" == "1" && -n "$BENCH_HOST_UID" && -n "$BENCH_HOST_GID" && "$(id -u)" == "0" && -d "${RUN_DIR:-}" ]]; then
+    chown -R "${BENCH_HOST_UID}:${BENCH_HOST_GID}" "$RUN_DIR" 2>/dev/null || true
+  fi
   wait 2>/dev/null || true
   exit "$status"
 }
@@ -910,7 +986,7 @@ require_port_free() {
   local port="$1" deadline=$((SECONDS + 30))
   while (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; do
     if (( SECONDS >= deadline )); then
-      die "port $port is already in use; free it or override MOCK_PORT/LUMEWARP_PORT/LITELLM_PORT"
+      die "port $port is already in use; free it (leftover bench containers: docker ps -a --filter label=lumewarp-bench=1) or override MOCK_PORT/LUMEWARP_PORT/LITELLM_PORT"
     fi
     sleep 1
   done
@@ -978,6 +1054,29 @@ image_digest() {
 # --no-build that tag must already exist.
 resolve_lumewarp_images() {
   local sha tag role var dockerfile name image digest
+  if [[ "$BENCH_IN_DOCKER" == "1" ]]; then
+    for role in gateway cp; do
+      if [[ "$role" == "gateway" ]]; then
+        var=LUMEWARP_GATEWAY_IMAGE name=gateway
+      else
+        var=LUMEWARP_CP_IMAGE name=control-plane
+      fi
+      image="${!var}"
+      [[ -n "$image" ]] ||
+        die "in docker mode (BENCH_IN_DOCKER=1), $var must be set (run 'bench/scripts/docker-bench.sh prepare' first)"
+      docker image inspect "$image" >/dev/null 2>&1 ||
+        die "in docker mode (BENCH_IN_DOCKER=1), image $image ($var) is not present locally (run 'bench/scripts/docker-bench.sh prepare' first)"
+      digest="$(image_digest "$image")" || digest=""
+      [[ -n "$digest" ]] || die "cannot resolve the digest of $image"
+      if [[ "$role" == "gateway" ]]; then
+        LUMEWARP_GATEWAY_IMAGE_DIGEST="$digest"
+      else
+        LUMEWARP_CP_IMAGE_DIGEST="$digest"
+      fi
+      log "lumewarp $name image: $image ($digest)"
+    done
+    return 0
+  fi
   sha="$(git -C "$REPO_ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)"
   tag="$sha"
   # A dirty tree (tracked changes or untracked, non-ignored files) gets a tag
@@ -1385,7 +1484,7 @@ start_mock "$MOCK_LATENCY_START"
 LUMEWARP_CP_GATEWAY_CONTAINER=""
 start_lumewarp_container() {
   local -a docker_env=() docker_args=() env_assign=()
-  local assignment
+  local assignment gateway_uid gateway_gid plugin_mount
   LUMEWARP_CONTAINER="lw-bench-gw-$RUN_ID"
   docker rm -f "$LUMEWARP_CONTAINER" >/dev/null 2>&1 || true
   for assignment in ${LUMEWARP_OTEL_ENV[@]+"${LUMEWARP_OTEL_ENV[@]}"}; do
@@ -1395,16 +1494,26 @@ start_lumewarp_container() {
   if [[ "$BENCH_POLICY" == "cheapest-first" ]]; then
     # The router names the WASM strategy; the gateway refuses the config (and
     # exits) when the plugin is not loaded, so a successful startup proves it.
-    docker_args+=(-v "$LUMEWARP_ROUTER_PLUGIN_DIR:/plugins/router:ro")
+    if [[ "$BENCH_IN_DOCKER" == "1" ]]; then
+      plugin_mount="$RUN_DIR/plugins/router"
+      mkdir -p "$plugin_mount"
+      cp -R "$LUMEWARP_ROUTER_PLUGIN_DIR/." "$plugin_mount/"
+      chmod -R a+rX "$plugin_mount"
+    else
+      plugin_mount="$LUMEWARP_ROUTER_PLUGIN_DIR"
+    fi
+    docker_args+=(-v "$plugin_mount:/plugins/router:ro")
     env_assign+=("LUMEWARP_ROUTER_PLUGIN_DIR=/plugins/router")
     docker_env+=(-e LUMEWARP_ROUTER_PLUGIN_DIR)
   fi
+  gateway_uid="${BENCH_HOST_UID:-$(id -u)}"
+  gateway_gid="${BENCH_HOST_GID:-$(id -g)}"
   log "starting lumewarp (standalone container $LUMEWARP_GATEWAY_IMAGE) on 127.0.0.1:$LUMEWARP_PORT"
   # shellcheck disable=SC2046 # docker_cpuset_args is intentionally word-split
   env ${env_assign[@]+"${env_assign[@]}"} docker run -d --name "$LUMEWARP_CONTAINER" \
     --network host \
     --label lumewarp-bench=1 \
-    --user "$(id -u):$(id -g)" \
+    --user "${gateway_uid}:${gateway_gid}" \
     --ulimit "nofile=$CONTAINER_NOFILE:$CONTAINER_NOFILE" \
     $(docker_cpuset_args gateway) \
     -v "$LUMEWARP_CONFIG:/etc/lumewarp/config.yaml:ro" \
@@ -1748,8 +1857,16 @@ print(json.load(sys.stdin)["key"])
       mkdir -p "$LITELLM_POLICY_DIR"
       chmod 0777 "$LITELLM_POLICY_DIR"
       LITELLM_POLICY_MARKER="$LITELLM_POLICY_DIR/litellm-policy-used.txt"
+      if [[ "$BENCH_IN_DOCKER" == "1" ]]; then
+        LITELLM_STRATEGY_MOUNT="$RUN_DIR/litellm-strategy"
+        mkdir -p "$LITELLM_STRATEGY_MOUNT"
+        cp -R "$BENCH_DIR/litellm/." "$LITELLM_STRATEGY_MOUNT/"
+        chmod -R a+rX "$LITELLM_STRATEGY_MOUNT"
+      else
+        LITELLM_STRATEGY_MOUNT="$BENCH_DIR/litellm"
+      fi
       LITELLM_CONTAINER_ARGS+=(
-        -v "$BENCH_DIR/litellm:/bench-litellm:ro"
+        -v "$LITELLM_STRATEGY_MOUNT:/bench-litellm:ro"
         -v "$LITELLM_POLICY_DIR:/bench-policy"
       )
       LITELLM_CONTAINER_ENV+=(
@@ -2476,7 +2593,7 @@ with open(path, "w", encoding="utf-8") as fh:
     fh.write("\n")
 ' "$RUN_DIR/litellm-run.json" "$BENCH_LITELLM_MODE" "$LITELLM_IMAGE_FOR_META" \
   "$LITELLM_IMAGE_DIGEST" "$LITELLM_SPEND_LOGS" "$BENCH_CPUSET_GATEWAY" "$LITELLM_WORKERS" \
-  "$BENCH_LITELLM" "$BENCH_RUNTIME"
+  "$BENCH_LITELLM" "$META_RUNTIME"
 python3 -I -c '
 import json, sys
 path, mode, cp_url, zone, keys, usage, cpuset, runtime = sys.argv[1:9]
@@ -2498,12 +2615,12 @@ with open(path, "w", encoding="utf-8") as fh:
     json.dump(doc, fh, indent=2)
     fh.write("\n")
 ' "$RUN_DIR/lumewarp-run.json" "$LUMEWARP_MODE" "${CP_URL:-}" "${LUMEWARP_ZONE:-}" \
-  "$LUMEWARP_KEY_COUNT" "$LUMEWARP_USAGE_EVENTS" "$BENCH_CPUSET_GATEWAY" "$BENCH_RUNTIME" \
+  "$LUMEWARP_KEY_COUNT" "$LUMEWARP_USAGE_EVENTS" "$BENCH_CPUSET_GATEWAY" "$META_RUNTIME" \
   "$LUMEWARP_GATEWAY_IMAGE" "$LUMEWARP_GATEWAY_IMAGE_DIGEST" "$LUMEWARP_CP_IMAGE" \
   "$LUMEWARP_CP_IMAGE_DIGEST"
 
-# Container runtime: the images (and digests) that ran instead of a binary.
-WRITE_META_RUNTIME_ARGS=(--runtime "$BENCH_RUNTIME")
+# Container/docker runtime: the images (and digests) that ran instead of a binary.
+WRITE_META_RUNTIME_ARGS=(--runtime "$META_RUNTIME")
 if [[ "$BENCH_RUNTIME" == "container" ]]; then
   WRITE_META_RUNTIME_ARGS+=(
     --lumewarp-gateway-image "$LUMEWARP_GATEWAY_IMAGE"

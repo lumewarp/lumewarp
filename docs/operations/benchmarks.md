@@ -22,6 +22,8 @@ From the v0.5.0 baseline on the 20-thread WSL2 workstation described under [Base
 | Config propagation p99, small / 10k keys | 242 / 799 ms |
 | Overhead p50 at 100 RPS, mock 0 / 50 ms | 0.52 / 0.44 ms (the 0.1 ms gate is not met on this host) |
 
+<BenchChart name="overhead-p99" alt="p99 latency overhead from 300 to 10,000 RPS: Lumewarp stays at or below 0.36 ms, while LiteLLM is 560 ms at 300 RPS and saturates at 20.5 to 28.6 s from 1,000 RPS on." caption="p99 latency overhead above the direct mock at 300–10,000 RPS (median of three repetitions). Values at or below 0.01 ms are clamped to the 0.01 ms floor; saturated LiteLLM points are marked." />
+
 The rest of this page explains each profile, how to run it, and how to read and compare
 results.
 
@@ -42,10 +44,11 @@ non-stream load (pinned 1.16 in the scripts); the stream profiles use `sse-bench
 Every run writes `bench/results/<RUN_ID>/` with `results.json`, `summary.md` and
 `meta.json`.
 
-## Host or container runtime
+## Host, container or Docker runtime
 
-`BENCH_RUNTIME` selects how Lumewarp runs. It is `host` by default, and CI uses
-`host`.
+`BENCH_RUNTIME` selects how Lumewarp runs in a local checkout: `host` (the
+default, and what CI uses) or `container`. Docker mode runs the whole bench in
+containers; its results record `config.runtime = docker`.
 
 - **`host`**: the release binary (`LUMEWARP_BIN`), standalone or through
   `cp_harness.py` with the control plane run by `uv`; nodb LiteLLM runs from
@@ -56,8 +59,12 @@ Every run writes `bench/results/<RUN_ID>/` with `results.json`, `summary.md` and
   through `cp_harness.py --runtime container --gateway-image --cp-image`; nodb
   LiteLLM runs the pinned LiteLLM image without a database. The mock and the
   load generators stay on the host.
+- **`docker`**: the fully containerized bench started by `docker-bench.sh`: the
+  runner container runs `run.sh`, the mock, `oha`, `sse-bench` and the samplers,
+  and starts the gateway, control plane, LiteLLM and Postgres as sibling
+  containers. See [Docker mode](#docker-mode).
 
-LiteLLM quickstart is a container in both runtimes. Every container target is
+LiteLLM quickstart is a container in all three runtimes. Every container target is
 sampled by `cgroup_sampler.py` from its cgroup v2 files: CPU from `cpu.stat`
 and memory as `anon` from `memory.stat`, the processes' memory without page
 cache. `memory.current` is recorded in the CSV as well. There is no fd count
@@ -86,11 +93,62 @@ The container runtime needs Linux with cgroup v2 and a reachable Docker daemon.
 `feature_costs.py` reads the same variables (it pulls but never builds), and
 `ab.sh` refuses `BENCH_RUNTIME=container`.
 
-Host and container results are not comparable: PSS and `anon` count different
-memory, and the processes run differently. `meta.json` (schema 3) records
-`config.runtime`, and in the container runtime the gateway and control-plane
-images with their digests in place of `binaries.lumewarp`. `compare.py`
-refuses runs of different runtimes unless `--force` is passed.
+Host, container and Docker results are not comparable: PSS and `anon` count
+different memory, and the processes run differently. `meta.json` (schema 3)
+records `config.runtime`, and in the container and Docker runtimes the gateway
+and control-plane images with their digests in place of `binaries.lumewarp`.
+`compare.py` refuses runs of different runtimes unless `--force` is passed.
+
+## Docker mode
+
+Docker mode runs the whole bench in containers. The host needs only bash, git
+and Docker Engine on Linux (cgroup v2); Rust, uv, `oha` and Python stay inside
+the images. Nothing is published: the images are built locally from the clone.
+
+`bench/scripts/docker-bench.sh prepare` runs the preflight and builds three
+images from the tree: `lumewarp-bench/gateway:<tag>`,
+`lumewarp-bench/control-plane:<tag>` and `lumewarp-bench/runner:<tag>`, where
+`<tag>` is the short commit sha, with `-dirty-<hash>` when the working tree has
+changes. It pulls the pinned LiteLLM 1.111.0 image and `postgres:16` as well.
+The first `prepare` takes a while (the Rust gateway and control plane compile
+inside their images). `prepare --check` runs only the preflight, and
+`--with-plugins` (or `WITH_PLUGINS=1`) builds the `cheapest-first` router WASM
+plugin into the runner image, which `BENCH_POLICY=cheapest-first` needs.
+
+The preflight refuses anything except native Docker Engine on Linux with cgroup
+v2: macOS and Windows, Docker Desktop, OrbStack, Rancher Desktop, Colima, a
+remote daemon, and a daemon whose container cgroups are not visible under
+`/sys/fs/cgroup` (it starts a short-lived probe container to check).
+
+The three commands are:
+
+```bash
+bench/scripts/docker-bench.sh prepare [--check] [--with-plugins]
+bench/scripts/docker-bench.sh run [run.sh args...]      # e.g. run --quick
+bench/scripts/docker-bench.sh pack [RUN_ID]             # tar.gz of the run dir
+```
+
+`run` starts the runner image with `--network host --pid host --cgroupns host`,
+the Docker socket, `/sys/fs/cgroup` read-only and a shared directory mounted at
+the identical path on host and runner (`BENCH_SHARED_DIR`, default
+`/var/tmp/lumewarp-bench`). The identical path is required because sibling
+containers started through the host Docker daemon resolve bind mounts on the
+host. The wrapper writes a `.host-marker` nonce and `run.sh` checks it, so a run
+whose shared directory is not the host mount stops at startup. `run.sh` forces
+`BENCH_RUNTIME=container` internally, uses the images built by `prepare` (it
+does not build anything inside the runner), takes the host CPU count and CPU
+sets from the wrapper, and records `config.runtime = docker` in `meta.json`.
+Results land under `$BENCH_SHARED_DIR/results/<RUN_ID>`; `pack` archives one
+run directory into `lumewarp-bench-<RUN_ID>.tar.gz` in the current directory.
+`shell` opens a shell in the runner image for debugging.
+
+The runner container has the host's Docker socket, host PID namespace, host
+cgroup filesystem and host network: it can control the host Docker daemon and is
+effectively root on the host. Run it only on a dedicated bench machine.
+
+Docker mode is a separate runtime: its numbers are not comparable with `host` or
+`container` runs (the mock, `oha` and the load generator run in a container
+too), and `compare.py` refuses to mix the runtimes.
 
 ## Same resources for both gateways
 
@@ -149,10 +207,12 @@ controlled-machine measurements.
 
 ## Running
 
-Prerequisites are a Rust toolchain, `oha` 1.16 (or `OHA_BIN`), the built
+Prerequisites for a local checkout are Python ≥ 3.10 (stdlib only, for the
+bench scripts), a Rust toolchain, `oha` 1.16 (or `OHA_BIN`), the built
 `bench/mock-upstream` binary, and Docker plus `uv` for `quickstart`, the
 control-plane harness and the feature-cost comparison. The container runtime
-needs Docker and cgroup v2 instead of `uv`. `--sse50k` additionally
+needs Docker and cgroup v2 instead of `uv`; Docker mode needs only bash, git and
+Docker Engine on Linux (see [Docker mode](#docker-mode)). `--sse50k` additionally
 needs a raised open-file limit (`2 × concurrency + 8192`, at least 1,048,576 in
 practice), a wide `net.ipv4.ip_local_port_range` and `somaxconn` of at least
 4096; the profile refuses or warns when those are wrong. In the container
@@ -174,6 +234,11 @@ python3 bench/scripts/feature_costs.py --duration 15 --repeat 1
 BENCH_RUNTIME=container BENCH_LITELLM_MODE=nodb bench/scripts/run.sh --quick
 # Container runtime with released images
 BENCH_RUNTIME=container LUMEWARP_IMAGE_VERSION=0.5.0 bench/scripts/run.sh --quick
+
+# Docker mode: every process in containers, host needs only Linux Docker Engine
+bench/scripts/docker-bench.sh prepare
+bench/scripts/docker-bench.sh run --quick
+bench/scripts/docker-bench.sh pack
 ```
 
 `run.sh` builds the release gateway and mock by default (in the container
@@ -220,9 +285,42 @@ python3 bench/scripts/ci_check.py --results-dir bench/results/<RUN_ID>
   `lumewarp_shared_limits_fallback` read after the load flags the shared-limits
   row.
 - **meta** (`meta.json`): `schema_version`, `config.runtime`, cpusets,
-  `machine_fingerprint`, governor, nofile, port range, kernel, and binary
-  hashes or, in the container runtime, image digests. Compare it before
-  comparing numbers.
+  `machine_fingerprint`, governor, nofile, port range, kernel, `machine.nproc`
+  (the host CPU count; `machine.affinity_cpus` equals it on a host and is smaller
+  inside a cpuset-restricted container), git info, and binary hashes or, in the
+  container and Docker runtimes, image digests. Compare it before comparing
+  numbers.
+
+## Charts
+
+The charts on this page are generated from the committed data file
+`docs/public/charts/data/bench.json`, which holds the numbers extracted from the
+three v0.5.0 baseline runs (`p0-host-full`, `p0-host-p50-litellm`,
+`p0-host-soak`; the run directories themselves are local, under the gitignored
+`bench/results/`). `bench/scripts/charts.py` (Python ≥ 3.10, stdlib only) writes
+the data and renders each chart as a light and a dark SVG under
+`docs/public/charts/` (`<name>-light.svg`, `<name>-dark.svg`).
+
+```bash
+# Extract the compact data from the run directories
+python3 bench/scripts/charts.py extract \
+  --full bench/results/p0-host-full \
+  --p50 bench/results/p0-host-p50-litellm \
+  --soak bench/results/p0-host-soak
+# Render the light and dark SVGs from bench.json
+python3 bench/scripts/charts.py render
+# Verify the committed SVGs match bench.json without writing
+python3 bench/scripts/charts.py render --check
+# Self-test on synthetic fixture data
+python3 bench/scripts/charts.py --selftest
+```
+
+`render` is deterministic; `render --check` exits non-zero when a committed SVG
+is missing or differs from the freshly rendered output. CI runs
+`charts.py --selftest` and `charts.py render --check`, so a change to `bench.json`
+or the renderer needs the re-rendered SVGs committed with it. The manual embeds
+the charts with the `BenchChart` component, which selects the dark or light file
+from the site theme and resolves the path with `withBase`.
 
 ## A/B two refs
 
@@ -289,6 +387,12 @@ LiteLLM cannot hold that rate on four cores. The p50 gate (< 0.1 ms at
 of 0.02 to 0.19 ms between 1000 and 10000 RPS, and the low-load cause has not
 been established yet.
 
+<BenchChart name="throughput" alt="Achieved throughput vs offered load from 300 to 10,000 RPS: Lumewarp reaches 9,990 RPS with 0 errors at 10,000 RPS, while LiteLLM reaches 461 RPS with 38.6% errors." caption="Achieved RPS against offered load. Lumewarp holds the offered rate through 10,000 RPS; LiteLLM saturates above 300 RPS and serves 304–461 RPS at the higher offered rates." />
+
+<BenchChart name="low-load" alt="Low-load latency overhead at 100 RPS: with a 0 ms mock, Lumewarp p50 0.52 ms and p99 0.89 ms against LiteLLM p50 7.22 ms and p99 9.26 ms; with a 50 ms mock, Lumewarp p50 0.44 ms and p99 0.68 ms against LiteLLM p50 7.84 ms and p99 14.56 ms." caption="Latency overhead at 100 RPS over 600 s with mock latency 0 ms and 50 ms. The p50 gate (0.1 ms) is not met on this host." />
+
+<BenchChart name="resources" alt="Resource usage at peak sustained load: Lumewarp 98.4% of one core and 195 MiB PSS at 10,000 RPS; LiteLLM 394.4% of one core and 5,107 MiB anon at 300 RPS." caption="Gateway CPU (average percent of one core) and peak memory at each gateway's highest sustained offered load: Lumewarp at 10,000 RPS, LiteLLM at 300 RPS. Container memory is the cgroup's anon; host memory is PSS." />
+
 ### Lumewarp only
 
 These profiles have no LiteLLM counterpart: `--sse50k` and `--soak` run
@@ -307,3 +411,5 @@ In the feature-cost runs, the control-plane variants (key auth and usage)
 raise gateway CPU from about 18% to about 29% of one core at 1000 RPS with no
 measurable latency difference, and the WASM router adds about 20 MiB of
 memory.
+
+<BenchChart name="soak-memory" alt="Lumewarp PSS memory over a 60-minute soak at 1,000 RPS: 8.6 MiB at start, 27.8 MiB at end, maximum 28.3 MiB, last-75% slope 3.40 MB/h." caption="Lumewarp PSS across the 60-minute soak at 1,000 RPS, downsampled to 30 s; last-75% slope 3.40 MB/h against the 5 MB/h gate, with 0% errors." />
