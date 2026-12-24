@@ -65,6 +65,9 @@ pub struct Code {
 /// and are not listed here.
 pub const CODES: &[Code] = &[
     code(400, "invalid_request", Scope::Llm, "The body is not a JSON object (or valid multipart form) with exactly one string `model`, `stream` is not a boolean or null, or the body could not be read."),
+    code(400, "invalid_body", Scope::Llm, "A model's body rules or router reasoning default could not parse the request body (or a nested object being merged) as a JSON object."),
+    code(400, "max_output_tokens", Scope::Llm, "The requested output token limit (`max_tokens`, `max_completion_tokens`, or `max_output_tokens`) exceeds the model's `max_output_tokens`."),
+    code(400, "reasoning_effort", Scope::Llm, "The requested `reasoning_effort` (or `reasoning.effort` on `/v1/responses`) is not a string or is not mapped by the model."),
     code(400, "model_type_mismatch", Scope::Llm, "The called name is of another model type than the endpoint serves."),
     guardrail(400, "content_policy_violation", Scope::Llm, "A guardrail denied the request (enforce mode); `message` is the guardrail's own text."),
     code(401, "invalid_api_key", Scope::Any, "The key is missing, sent more than once, unknown, revoked, suspended or expired."),

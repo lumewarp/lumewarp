@@ -51,6 +51,7 @@ the control plane is a single pod with the Recreate strategy.
 
 ## Dependencies and releases
 
-`charts/` is not committed (`helm dependency build` fills it); `Chart.lock` is. The release job
-points the `lumewarp` dependency at `oci://ghcr.io/lumewarp/charts` and publishes this chart to
-the same registry.
+`charts/` is not committed (`helm dependency build` fills it); `Chart.lock` is. This chart is
+not published to a registry, and its `lumewarp` dependency is the sibling chart
+(`file://../lumewarp`): install it from a checkout of the release tag after
+`helm dependency build`.

@@ -27,7 +27,7 @@ async def list_plugins(
     settings: SettingsDep,
     kind: Annotated[
         PluginKind | None,
-        Query(description="Only this kind; omitted lists all three."),
+        Query(description="Only this kind; omitted lists all four."),
     ] = None,
     zone: Annotated[str | None, Query(description="Config zone to inspect.")] = None,
 ) -> Page[PluginOut]:

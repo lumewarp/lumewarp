@@ -50,7 +50,7 @@ a gateway keeps serving while the control plane is down.
 
 ## Images and chart
 
-Each release publishes the images below; `<version>` is that release (the latest is v0.5.0):
+Each release publishes the images below; `<version>` is that release (the latest is v0.6.1):
 
 - `ghcr.io/lumewarp/lumewarp-gateway:<version>` and
   `ghcr.io/lumewarp/lumewarp-control-plane:<version>` (stable releases also `X.Y` and

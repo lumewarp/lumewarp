@@ -360,7 +360,7 @@ class Action(StrEnum):
     # Upstreams, models, aliases, routers, strategies: prices and routing details.
     ROUTING_READ = "routing.read"
     GATEWAY_MANAGE = "gateway.manage"  # delete a disconnected gateway row
-    ZONE_MANAGE = "zone.manage"  # create, edit, archive zones
+    ZONE_MANAGE = "zone.manage"  # edit settings, archive zones
     GATEWAY_READ = "gateway.read"
     CONFIG_READ = "config.read"  # config versions
     CONFIG_ROLLBACK = "config.rollback"

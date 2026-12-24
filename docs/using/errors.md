@@ -28,7 +28,7 @@ upstream's error is wrapped in that envelope with its message kept.
 
 | You get | Meaning | Client action |
 | --- | --- | --- |
-| 400 | The request is malformed, or the name is of another model type than the endpoint. | Fix the request. |
+| 400 | The request is malformed, the name is of another model type than the endpoint, or the body breaks the model's body rules (`max_output_tokens`, `reasoning_effort`, `invalid_body`). | Fix the request. |
 | 400 `content_policy_violation` | A guardrail in `enforce` mode denied the request; its message is the guardrail's text. | Do not retry the same request. Change it, or ask the operator which content it refuses. |
 | 401 `invalid_api_key` | The key is missing, unknown, expired, suspended or revoked. | Check the key in **My keys** on Home. Do not retry. |
 | 403 `model_not_allowed` | The name exists but your key is not granted it. | Ask a team admin. `GET /v1/models` lists what you may call. |

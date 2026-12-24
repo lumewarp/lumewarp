@@ -26,7 +26,7 @@ The stack is for evaluation and small installs. For production, use the
 
 ## Install
 
-`VERSION` is the release to install; the latest release is v0.5.0.
+`VERSION` is the release to install; the latest release is v0.6.1.
 
 ```sh
 VERSION=<version>

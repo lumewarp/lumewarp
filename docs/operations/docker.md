@@ -168,7 +168,7 @@ docker run -d --name lumewarp-gateway --restart unless-stopped \
   ghcr.io/lumewarp/lumewarp-gateway:<version> --config /etc/lumewarp/lumewarp.yaml
 ```
 
-`<version>` is the release to run; the latest release is v0.5.0.
+`<version>` is the release to run; the latest release is v0.6.1.
 
 The YAML is read once at startup: restart the container to apply a change. Generate the
 client key and its hash as in [Gateway YAML](../reference/gateway-yaml.md#server).
