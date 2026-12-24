@@ -1150,6 +1150,36 @@ class Harness:
                 {"upstream_id": upstream["id"], "upstream_model": "mock-embedding"},
             )
             embedding_id = embedding["id"]
+        messages_id = None
+        messages_model = getattr(self.args, "messages_model", None)
+        if messages_model:
+            # /v1/messages passes through natively only to a `vllm` upstream (an
+            # `openai_compatible` one would translate it to /chat/completions).
+            # Called name == upstream_model, so the response is not rewritten.
+            vllm = self.session.post(
+                "/upstreams",
+                {
+                    "name": "mock-vllm",
+                    "kind": "vllm",
+                    "base_url": self.args.mock_url,
+                    "api_key": "sk-mock",
+                    "zone": ZONE,
+                },
+            )
+            messages = self.session.post(
+                "/models",
+                {
+                    "name": messages_model,
+                    "model_type": "llm",
+                    "price_input_nano_usd_per_mtok": 1_000_000_000,
+                    "price_output_nano_usd_per_mtok": 2_000_000_000,
+                },
+            )
+            self.session.put(
+                f"/models/{messages['id']}/deployments/{ZONE}",
+                {"upstream_id": vllm["id"], "upstream_model": messages_model},
+            )
+            messages_id = messages["id"]
         service_account = self.session.post(
             f"/teams/{team['id']}/service-accounts", {"name": "bench"}
         )
@@ -1173,6 +1203,7 @@ class Harness:
             "upstream_id": upstream["id"],
             "llm_model_id": llm["id"],
             "embedding_model_id": embedding_id,
+            "messages_model_id": messages_id,
             "service_account_id": service_account["id"],
             "key_ids": [key["id"] for key in keys],
             "keys": keys,
@@ -1473,6 +1504,11 @@ def build_parser() -> argparse.ArgumentParser:
     up.add_argument("--pg-port", type=int, default=None)
     up.add_argument("--keys", type=int, default=0)
     up.add_argument("--embedding", action="store_true")
+    up.add_argument(
+        "--messages-model",
+        default=None,
+        help="also seed this llm model on a `vllm` upstream for /v1/messages",
+    )
     up.add_argument("--auth-keys", type=int, default=1)
     up.add_argument(
         "--runtime",

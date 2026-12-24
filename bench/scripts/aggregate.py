@@ -35,7 +35,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-TARGETS = ("direct", "lumewarp", "lumewarp-rewrite", "litellm")
+TARGETS = ("direct", "lumewarp", "lumewarp-rewrite", "litellm", "litellm-rust")
 LATENCY_KEYS = ("p50", "p90", "p99", "mean", "max")
 
 
@@ -460,6 +460,7 @@ def _finalize_stream(
     rep_lists: dict[str, list[dict[str, Any]]],
     concurrency: int,
     flags: list[dict[str, Any]],
+    kind: str = "stream",
 ) -> None:
     # First pass: saturation state.
     for target in TARGETS:
@@ -471,7 +472,7 @@ def _finalize_stream(
         scenario["saturated_repetitions"] = saturated_reps
         scenario["saturation_reasons"] = reasons
         if saturated:
-            flags.append({"scenario": f"stream/{concurrency}/{target}", "reasons": reasons})
+            flags.append({"scenario": f"{kind}/{concurrency}/{target}", "reasons": reasons})
 
     direct = group.get("direct")
     direct_ok = bool(direct is not None and (direct["error_rate"] or 0) <= 0.01)
@@ -512,6 +513,8 @@ def build_results(run_dir: Path, meta: dict[str, Any], manifest: list[dict[str, 
     nonstream_reps: dict[int, dict[str, list[dict[str, Any]]]] = {}
     stream_reps: dict[int, dict[str, list[dict[str, Any]]]] = {}
     embeddings_reps: dict[int, dict[str, list[dict[str, Any]]]] = {}
+    messages_nonstream_reps: dict[int, dict[str, list[dict[str, Any]]]] = {}
+    messages_stream_reps: dict[int, dict[str, list[dict[str, Any]]]] = {}
     p50_reps: dict[int, dict[str, list[dict[str, Any]]]] = {}
     soak_entries: list[dict[str, Any]] = []
     sse50k_entry: dict[str, Any] | None = None
@@ -529,7 +532,7 @@ def build_results(run_dir: Path, meta: dict[str, Any], manifest: list[dict[str, 
         doc = _load_json(raw)
         repetition = int(entry.get("repetition", 1))
 
-        if entry["kind"] in ("nonstream", "embeddings"):
+        if entry["kind"] in ("nonstream", "embeddings", "messages_nonstream"):
             rate = int(entry["rate"])
             scenario = summarize_oha(doc)
             scenario.update(
@@ -543,9 +546,13 @@ def build_results(run_dir: Path, meta: dict[str, Any], manifest: list[dict[str, 
                     "raw": entry["raw"],
                 }
             )
-            by_kind = nonstream_reps if entry["kind"] == "nonstream" else embeddings_reps
+            by_kind = {
+                "nonstream": nonstream_reps,
+                "embeddings": embeddings_reps,
+                "messages_nonstream": messages_nonstream_reps,
+            }[entry["kind"]]
             by_kind.setdefault(rate, {}).setdefault(target, []).append(scenario)
-        elif entry["kind"] == "stream":
+        elif entry["kind"] in ("stream", "messages_stream"):
             concurrency = int(entry["concurrency"])
             scenario = summarize_sse(doc)
             scenario.update(
@@ -558,7 +565,8 @@ def build_results(run_dir: Path, meta: dict[str, Any], manifest: list[dict[str, 
                     "raw": entry["raw"],
                 }
             )
-            stream_reps.setdefault(concurrency, {}).setdefault(target, []).append(scenario)
+            by_stream = stream_reps if entry["kind"] == "stream" else messages_stream_reps
+            by_stream.setdefault(concurrency, {}).setdefault(target, []).append(scenario)
         elif entry["kind"] == "p50":
             latency = int(entry["mock_latency_ms"])
             rate = int(entry["rate"])
@@ -633,6 +641,30 @@ def build_results(run_dir: Path, meta: dict[str, Any], manifest: list[dict[str, 
         _finalize_nonstream(group, per_target, rate, flags, "embeddings")
         embeddings[rate] = group
 
+    messages_nonstream: dict[int, dict[str, dict[str, Any]]] = {}
+    for rate, per_target in sorted(messages_nonstream_reps.items()):
+        group = {}
+        for target in TARGETS:
+            reps = per_target.get(target)
+            if not reps:
+                continue
+            reps.sort(key=lambda r: r["repetition"])
+            group[target] = _median_scenario(reps, "nonstream", rate)
+        _finalize_nonstream(group, per_target, rate, flags, "messages-nonstream")
+        messages_nonstream[rate] = group
+
+    messages_stream: dict[int, dict[str, dict[str, Any]]] = {}
+    for concurrency, per_target in sorted(messages_stream_reps.items()):
+        group = {}
+        for target in TARGETS:
+            reps = per_target.get(target)
+            if not reps:
+                continue
+            reps.sort(key=lambda r: r["repetition"])
+            group[target] = _median_scenario(reps, "stream", concurrency)
+        _finalize_stream(group, per_target, concurrency, flags, "messages-stream")
+        messages_stream[concurrency] = group
+
     p50 = _p50(p50_reps, flags)
     soak = _soak(run_dir, soak_entries, meta, flags)
     sse50k = _sse50k(run_dir, sse50k_entry, flags)
@@ -642,6 +674,9 @@ def build_results(run_dir: Path, meta: dict[str, Any], manifest: list[dict[str, 
         "nonstream": {str(k): v for k, v in sorted(nonstream.items())},
         "stream": {str(k): v for k, v in sorted(stream.items())},
         "embeddings": {str(k): v for k, v in sorted(embeddings.items())},
+        "messages_nonstream": {str(k): v for k, v in sorted(messages_nonstream.items())},
+        "messages_stream": {str(k): v for k, v in sorted(messages_stream.items())},
+        "messages": _sidecar(run_dir, "messages-run.json"),
         "p50": p50,
         "soak": soak,
         "sse50k": sse50k,
@@ -1105,6 +1140,18 @@ def render_summary(results: dict[str, Any]) -> str:
             f"- litellm resources: cpuset `{litellm_info.get('cpuset') or 'shared'}` "
             f"with {litellm_info.get('workers', '?')} workers"
         )
+    rust_info = (results.get("messages") or {}).get("litellm_rust") or {}
+    if rust_info:
+        rust_line = (
+            f"- litellm-rust: `{versions.get('litellm', '?')}` with "
+            f"`{rust_info.get('env', 'LITELLM_RUST_FIRST=true')}` "
+            f"(`{rust_info.get('config', '?')}`, verified `x-litellm-gateway: "
+            f"{rust_info.get('gateway_header', '?')}` before and after the load"
+        )
+        if rust_info.get("spend_logs") is not None:
+            rust_line += f", {rust_info['spend_logs']} spend rows"
+        rust_line += ")"
+        add(rust_line)
     if lumewarp_info:
         lumewarp_line = f"- lumewarp mode: {lumewarp_info.get('mode', '?')}"
         if lumewarp_info.get("usage_events") is not None:
@@ -1122,8 +1169,8 @@ def render_summary(results: dict[str, Any]) -> str:
             f"- CPU split: gateway {cpusets.get('gateway') or '–'}, "
             f"upstream {cpusets.get('upstream') or '–'}, db {cpusets.get('db') or '–'}, "
             f"cp {cpusets.get('cp') or '–'}, load {cpusets.get('load') or '–'}; the control "
-            "plane has its own core, both Postgres instances share the db core, and LiteLLM "
-            "is paused while another target is measured."
+            "plane has its own core, both Postgres instances share the db core, and every "
+            "LiteLLM container is paused while another target is measured."
         )
     add(f"- oha: `{versions.get('oha', '?')}`")
     p50_config = config.get("p50") or {}
@@ -1235,6 +1282,66 @@ def render_summary(results: dict[str, Any]) -> str:
                     f"{_fmt(s.get('rps'), 0)} | {_fmt((s.get('error_rate') or 0) * 100, 2)} | "
                     f"{_cmp_text(s, target)} | {_fmt(ovh.get('p50'))} | "
                     f"{_fmt_range(ovh.get('p99'), s.get('overhead_p99_min'), s.get('overhead_p99_max'))} | "
+                    f"{_fmt(cpu.get('avg_pct'), 1)}/{_fmt(cpu.get('max_pct'), 1)} | "
+                    f"{_mem_cell(cpu, s.get('mem_kind'))} | {_flag_text(s)} |"
+                )
+        add("")
+
+    messages_info = results.get("messages") or {}
+    if results.get("messages_nonstream") or results.get("messages_stream"):
+        model = messages_info.get("model") or "?"
+        add(f"## Messages non-stream (`POST /v1/messages`, model `{model}`, informational)")
+        add("")
+        add("The Anthropic Messages endpoint, where LiteLLM's Rust gateway answers")
+        add("(`litellm-rust`, `LITELLM_RUST_FIRST=true`). Lumewarp passes it through to a")
+        add("`vllm` upstream; `litellm` is the same image on Python. Not part of the A6 gate.")
+        add("")
+        add(
+            "| rate | target | p50 ms | p90 ms | p99 ms | rps | err % | cmp | "
+            "ovh p50 ms | ovh p99 ms | cpu avg/max % | PSS max MiB | flags |"
+        )
+        add("|---:|---|---:|---:|---:|---:|---:|---|---:|---:|---:|---:|---|")
+        for rate, group in (results.get("messages_nonstream") or {}).items():
+            for target in TARGETS:
+                s = group.get(target)
+                if not s:
+                    continue
+                lat = s.get("latency_ms") or {}
+                ovh = s.get("overhead_ms") or {}
+                cpu = s.get("cpu") or {}
+                add(
+                    f"| {rate} | {target} | {_fmt(lat.get('p50'))} | {_fmt(lat.get('p90'))} | "
+                    f"{_fmt(lat.get('p99'))} | {_fmt(s.get('rps'), 0)} | "
+                    f"{_fmt((s.get('error_rate') or 0) * 100, 2)} | "
+                    f"{_cmp_text(s, target)} | {_fmt(ovh.get('p50'))} | "
+                    f"{_fmt_range(ovh.get('p99'), s.get('overhead_p99_min'), s.get('overhead_p99_max'))} | "
+                    f"{_fmt(cpu.get('avg_pct'), 1)}/{_fmt(cpu.get('max_pct'), 1)} | "
+                    f"{_mem_cell(cpu, s.get('mem_kind'))} | {_flag_text(s)} |"
+                )
+        add("")
+        add(f"## Messages stream (`POST /v1/messages`, SSE, model `{model}`, informational)")
+        add("")
+        add("TTFT is the first non-empty `content_block_delta`; the stream ends at `message_stop`.")
+        add("")
+        add(
+            "| conc | target | rps | ttft p50 ms | ttft p99 ms | total p50 ms | total p99 ms | "
+            "err % | ttft ovh p50 | ttft ovh p99 | cpu avg/max % | PSS max MiB | flags |"
+        )
+        add("|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|")
+        for concurrency, group in (results.get("messages_stream") or {}).items():
+            for target in TARGETS:
+                s = group.get(target)
+                if not s:
+                    continue
+                ttft = s.get("ttft_ms") or {}
+                total = s.get("total_ms") or {}
+                ovh = s.get("overhead_ms") or {}
+                cpu = s.get("cpu") or {}
+                add(
+                    f"| {concurrency} | {target} | {_fmt(s.get('rps'), 0)} | {_fmt(ttft.get('p50'))} | "
+                    f"{_fmt(ttft.get('p99'))} | {_fmt(total.get('p50'))} | {_fmt(total.get('p99'))} | "
+                    f"{_fmt((s.get('error_rate') or 0) * 100, 2)} | {_fmt(ovh.get('ttft_p50'))} | "
+                    f"{_fmt_range(ovh.get('ttft_p99'), s.get('overhead_ttft_p99_min'), s.get('overhead_ttft_p99_max'))} | "
                     f"{_fmt(cpu.get('avg_pct'), 1)}/{_fmt(cpu.get('max_pct'), 1)} | "
                     f"{_mem_cell(cpu, s.get('mem_kind'))} | {_flag_text(s)} |"
                 )
@@ -1559,7 +1666,7 @@ def _write_case(
             "raw": case["raw"],
             "cpu": case["cpu"],
         }
-        if case["kind"] == "nonstream":
+        if case["kind"] in ("nonstream", "messages_nonstream"):
             entry["rate"] = case["key"]
             entry["connections"] = case.get("connections", 64)
         else:
@@ -1763,6 +1870,91 @@ def _selftest_main_case() -> int:
             "| 1000 | gate |",
         ):
             check(needle in summary, f"summary contains {needle!r}")
+    return assertions
+
+
+def _selftest_messages() -> int:
+    """Messages kinds: four targets, own sections, no effect on A6."""
+    assertions = 0
+
+    def check(condition: bool, label: str) -> None:
+        nonlocal assertions
+        assert condition, label
+        assertions += 1
+
+    with tempfile.TemporaryDirectory(prefix="lumewarp-bench-selftest-messages-") as tmp:
+        run_dir = Path(tmp)
+        nonstream_p99 = {"direct": 51.0, "lumewarp": 51.3, "litellm": 900.0, "litellm-rust": 52.8}
+        nonstream_rps = {"direct": 1000.0, "lumewarp": 1000.0, "litellm": 300.0, "litellm-rust": 1000.0}
+        ttft_p99 = {"direct": 52.0, "lumewarp": 52.2, "litellm": 400.0, "litellm-rust": 53.5}
+        cases: list[dict[str, Any]] = []
+        for target in ("direct", "lumewarp", "litellm", "litellm-rust"):
+            cases.append(
+                {
+                    "kind": "messages_nonstream",
+                    "target": target,
+                    "key": 1000,
+                    "repetition": 1,
+                    "raw": f"messages-nonstream/{target}/rate-1000.rep1.json",
+                    "cpu": f"messages-nonstream/{target}/rate-1000.rep1.cpu.csv",
+                    "doc": _oha_doc(50.0, 50.5, nonstream_p99[target], nonstream_rps[target], {"200": 15000}),
+                    "cpu_values": [10.0, 12.0],
+                    "pss_kb": 40 * 1024,
+                }
+            )
+            cases.append(
+                {
+                    "kind": "messages_stream",
+                    "target": target,
+                    "key": 100,
+                    "repetition": 1,
+                    "raw": f"messages-stream/{target}/c100.rep1.json",
+                    "cpu": f"messages-stream/{target}/c100.rep1.cpu.csv",
+                    "doc": _sse_doc(51.0, ttft_p99[target], 260.0, 270.0, 370.0, 5000, 0),
+                    "cpu_values": [10.0, 12.0],
+                    "pss_kb": 40 * 1024,
+                }
+            )
+        manifest = _write_case(run_dir, cases)
+        (run_dir / "messages-run.json").write_text(
+            json.dumps(
+                {
+                    "ran": True,
+                    "model": "claude-sonnet-4-5",
+                    "rates": [1000],
+                    "stream_concurrencies": [100],
+                    "litellm_rust": {
+                        "env": "LITELLM_RUST_FIRST=true",
+                        "config": "bench/litellm/config-rust.yaml",
+                        "spend_logs": 20000,
+                        "gateway_header": "rust",
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        results = build_results(
+            run_dir,
+            {**SELFTEST_META, "config": {**SELFTEST_META["config"], "repetitions": 1}},
+            manifest,
+        )
+        group = results["messages_nonstream"]["1000"]
+        check(set(group) == {"direct", "lumewarp", "litellm", "litellm-rust"}, "four messages targets")
+        check(group["litellm-rust"]["overhead_ms"]["p99"] == 1.8, "litellm-rust overhead p99")
+        check(group["litellm-rust"]["overhead_comparable"] is True, "litellm-rust comparable")
+        check(group["litellm"]["overhead_comparable"] is False, "saturated litellm not comparable")
+        check(
+            any(f["scenario"] == "messages-nonstream/1000/litellm" for f in results["flags"]),
+            "messages saturation flag is labelled",
+        )
+        stream = results["messages_stream"]["100"]
+        check(stream["litellm-rust"]["overhead_ms"]["ttft_p99"] == 1.5, "litellm-rust ttft overhead")
+        check(results["nonstream"] == {} and results["a6"] == {}, "messages rows stay out of A6")
+        summary = render_summary(results)
+        check("## Messages non-stream (`POST /v1/messages`" in summary, "messages section")
+        check("| 1000 | litellm-rust |" in summary, "litellm-rust row")
+        check("## Messages stream" in summary, "messages stream section")
+        check("`LITELLM_RUST_FIRST=true`" in summary and "20000 spend rows" in summary, "rust header line")
     return assertions
 
 
@@ -2372,6 +2564,7 @@ def run_selftest() -> int:
     assertions = (
         _selftest_main_case()
         + _selftest_a6_404()
+        + _selftest_messages()
         + _selftest_rewrite()
         + _selftest_p50_soak()
         + _selftest_sse50k()

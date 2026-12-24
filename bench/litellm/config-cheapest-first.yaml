@@ -1,6 +1,6 @@
 # LiteLLM proxy config for `bench/scripts/run.sh --policy cheapest-first`.
 # This policy comparison runs in BENCH_LITELLM_MODE=nodb (pinned litellm[proxy]
-# 1.111.0); the quickstart mode does not use it.
+# 1.115.0); the quickstart mode does not use it.
 #
 # The five deployments of `bench/lumewarp/config-cheapest-first.yaml` with the
 # same prices (nano-USD per million input tokens there, USD per input token

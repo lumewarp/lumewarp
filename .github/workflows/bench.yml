@@ -37,7 +37,7 @@ concurrency:
 
 env:
   # Must match the pin in bench/scripts/run.sh and bench/litellm/config.yaml.
-  LITELLM_VERSION: "1.111.0"
+  LITELLM_VERSION: "1.115.0"
   # CI keeps the no-database comparison; the quickstart setup is run locally
   # (see bench/README.md).
   BENCH_LITELLM_MODE: nodb

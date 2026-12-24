@@ -42,7 +42,8 @@ with the same request body:
 |----------|-----------|--------|
 | `direct` | :9000     | mock upstream (baseline) |
 | `lumewarp` | :4000   | `gateway/target/release/lumewarp`, or the gateway image with `BENCH_RUNTIME=container` (standalone, or CP mode via `cp_harness.py`) |
-| `litellm` | :4001   | `litellm[proxy]==1.111.0` via `uvx` (nodb), the pinned Docker image without a database (nodb with `BENCH_RUNTIME=container`), or that image with Postgres (quickstart) |
+| `litellm` | :4001   | `litellm[proxy]==1.115.0` via `uvx` (nodb), the pinned Docker image without a database (nodb with `BENCH_RUNTIME=container`), or that image with Postgres (quickstart) |
+| `litellm-rust` | :4002 | the quickstart image with `LITELLM_RUST_FIRST=true`, `/v1/messages` scenarios only (see [Messages and LiteLLM's Rust gateway](#messages-and-litellms-rust-gateway-bench_messages)) |
 
 ### Host or container runtime
 
@@ -112,7 +113,7 @@ BENCH_RUNTIME=container LUMEWARP_IMAGE_VERSION=0.5.0 \
 
 - **`quickstart` (default when LiteLLM runs)** follows the LiteLLM Docker
   quickstart: the pinned
-  `docker.litellm.ai/berriai/litellm:v1.111.0` image with a throwaway
+  `docker.litellm.ai/berriai/litellm:v1.115.0` image with a throwaway
   `postgres:16`, random `LITELLM_MASTER_KEY` / `LITELLM_SALT_KEY`,
   `STORE_MODEL_IN_DB=True`, spend logs **on**, and one virtual key created with
   `POST /key/generate` that every LiteLLM request uses. The run records the
@@ -132,7 +133,7 @@ BENCH_RUNTIME=container LUMEWARP_IMAGE_VERSION=0.5.0 \
   so its spend drain and periodic jobs do not run on the gateway cores during
   Lumewarp's measurement. Its CPU and memory come from its cgroup
   (`cgroup_sampler.py`); the memory is `anon`, shown as `(anon)`, not PSS.
-- **`nodb`** is the previous comparison: `uvx litellm[proxy]==1.111.0` with no
+- **`nodb`** is the previous comparison: `uvx litellm[proxy]==1.115.0` with no
   database, no spend logging and no client auth unless `BENCH_AUTH=1`, against
   the standalone Lumewarp YAML. With `BENCH_RUNTIME=container`, LiteLLM is the
   pinned image without `DATABASE_URL` instead (`--num_workers` as above), named
@@ -205,7 +206,7 @@ embedding responses. Default off.
 needs only bash, git and Docker Engine on Linux with cgroup v2 (Docker Desktop,
 OrbStack, Rancher Desktop, Colima and remote daemons are refused). It builds
 `gateway`, `control-plane` and `runner` images locally from the tree, pulls
-LiteLLM 1.111.0 and `postgres:16`, and never publishes anything.
+LiteLLM 1.115.0 and `postgres:16`, and never publishes anything.
 
 ```sh
 bench/scripts/docker-bench.sh prepare [--check] [--with-plugins]
@@ -279,7 +280,7 @@ pointing at the same mock upstream model, priced 1..5 nano-USD per million input
 tokens. The cheapest member (`m0`) therefore serves every request on both sides,
 so the run compares the gateways, not the policies.
 
-| | Lumewarp | LiteLLM 1.111.0 |
+| | Lumewarp | LiteLLM 1.115.0 |
 | --- | --- | --- |
 | router | `gateway/plugins/router/cheapest-first` (WASM), loaded from `LUMEWARP_ROUTER_PLUGIN_DIR` | `CustomRoutingStrategyBase.async_get_available_deployment` in `bench/litellm/cheapest_first_strategy.py` |
 | config | `bench/lumewarp/config-cheapest-first.yaml` (`strategy: cheapest_first`, per-member `input_price_nano_usd_per_mtok`) | `bench/litellm/config-cheapest-first.yaml` (five deployments, `model_info.input_cost_per_token`) |
@@ -313,7 +314,7 @@ BENCH_LITELLM=0 bench/scripts/run.sh --quick
 Self-test of the LiteLLM side (no proxy, no network):
 
 ```sh
-uvx --from 'litellm[proxy]==1.111.0' python -I \
+uvx --from 'litellm[proxy]==1.115.0' python -I \
   bench/litellm/cheapest_first_strategy.py --selftest
 ```
 
@@ -373,6 +374,47 @@ The standalone YAML expresses the scopes with `keys[].scopes` (explicit ids and 
 which replaces the `teams[].rate_limits` / `keys[].rate_limits` shorthand for that key;
 the control plane emits the same `RateLimitScope`s.
 
+## Messages and LiteLLM's Rust gateway (`BENCH_MESSAGES`)
+
+LiteLLM 1.113 and later put a Rust gateway in front of the proxy with
+`LITELLM_RUST_FIRST=true`. In 1.115.0 it answers only `POST /v1/messages` for
+Claude models on the Anthropic provider; every other request, `/chat/completions`
+included, goes to the Python workers unchanged. The chat scenarios above therefore
+cannot show it, so `run.sh` adds a `/v1/messages` pair of scenarios with a fourth
+target:
+
+| target | listens on | server |
+| --- | --- | --- |
+| `direct` | `MOCK_PORT` | mock `/v1/messages` |
+| `lumewarp` | `LUMEWARP_PORT` | the CP-mode gateway; the harness seeds `claude-sonnet-4-5` on a `vllm` upstream, which receives `/v1/messages` unchanged |
+| `litellm` | `LITELLM_PORT` | the quickstart container (Python), `bench/litellm/config-quickstart.yaml` |
+| `litellm-rust` | `LITELLM_RUST_PORT` (4002) | the same image with `LITELLM_RUST_FIRST=true` and `bench/litellm/config-rust.yaml`, its own database in the same throwaway Postgres, its own virtual key |
+
+Every target is called with model `claude-sonnet-4-5` (a name in LiteLLM's cost
+map: its Rust spend writer refuses a model it cannot price; the mock answers any
+name). `config-rust.yaml` leaves out `turn_off_message_logging` and
+`disable_error_logs` and sets `num_retries` under `router_settings`, because each
+of those, as the quickstart config has them, sends every request to Python
+(`x-litellm-gateway: python; reason=settings`). Before measuring and after the
+last scenario, `run.sh` sends one request to `litellm-rust` and stops the run
+unless the response carries `x-litellm-gateway: rust`; it also waits for its spend
+rows, as for `litellm`. Both LiteLLM containers use the gateway cpuset and
+`LITELLM_WORKERS`, and each is paused while any other target is measured.
+
+The scenarios are `messages-nonstream` (oha at `MESSAGES_RATES`, default
+`RATES`) and `messages-stream` (`sse-bench --endpoint messages` at
+`MESSAGES_STREAM_CONCURRENCIES`, default `STREAM_CONCURRENCIES`; TTFT is the
+first non-empty `content_block_delta`, the end is `message_stop`). They run after
+the chat scenarios of each repetition, with the same rotation, and `summary.md`
+reports them in two sections of their own with the usual `cmp` and saturation
+flags. They are informational: A6 and `ci_check.py` read only the chat rows.
+
+`BENCH_MESSAGES` defaults to 1 for `--quick` and `--full` in quickstart mode
+with LiteLLM running and to 0 otherwise (CI runs nodb, so it is off there);
+`BENCH_MESSAGES=1` with nodb is refused. `BENCH_MESSAGES=0` drops the scenarios
+and the fourth container. `messages-run.json` in the run directory records the
+model, the loads and the `litellm-rust` image, port and spend rows.
+
 ## Anthropic Messages overhead (`/v1/messages`)
 
 `bench/scripts/messages_overhead.py` measures the Messages endpoint against the
@@ -425,7 +467,7 @@ Engine on Linux (cgroup v2), with no Rust, uv, oha or Python on the host; see
 - `oha` 1.16 (`oha --version`; uses `--output-format json` and
   `--latency-correction`).
 - Docker (daemon reachable) for the default quickstart mode: it pulls
-  `docker.litellm.ai/berriai/litellm:v1.111.0` (about 2.3 GB) and
+  `docker.litellm.ai/berriai/litellm:v1.115.0` (about 2.3 GB) and
   `postgres:16` on the first run, and starts the CP harness's own Postgres.
   `BENCH_LITELLM_MODE=nodb` in the host runtime needs no Docker.
 - For `BENCH_RUNTIME=container`: Linux with cgroup v2 (`stat -fc %T
@@ -433,7 +475,7 @@ Engine on Linux (cgroup v2), with no Rust, uv, oha or Python on the host; see
   container's cgroup directory and stops the run if it cannot.
 - `uv`/`uvx` for nodb mode and for the control plane inside `cp_harness.py`, in
   the host runtime.
-  LiteLLM is pinned to 1.111.0 (`LITELLM_VERSION` in `run.sh`, documented in
+  LiteLLM is pinned to 1.115.0 (`LITELLM_VERSION` in `run.sh`, documented in
   `litellm/config*.yaml`). First run downloads the wheel.
 - `taskset` (util-linux) and at least 10 available CPUs for the default
   cpuset layout (4 gateway + 2 upstream + 1 db + 1 cp + 2 load). On smaller
@@ -868,7 +910,7 @@ AB_REPEAT=1 bench/scripts/ab.sh main . --quick
   the request path. A `workflow_dispatch` run can choose `profile` (`quick` or `full`), `repeat`
   (repetitions; default 1) and `runtime` (`host`, or `docker` to run
   `docker-bench.sh prepare` and `run`, with results under
-  `/var/tmp/lumewarp-bench/results/${RUN_ID}`). It pins `LITELLM_VERSION=1.111.0`, raises
+  `/var/tmp/lumewarp-bench/results/${RUN_ID}`). It pins `LITELLM_VERSION=1.115.0`, raises
   `ulimit -n`, installs prebuilt, sha256-verified oha 1.16 and caches the
   uv/LiteLLM cache. CI uses the host runtime and sets `BENCH_LITELLM_MODE=nodb`, so it does not pull the
   LiteLLM image or start the throwaway Postgres containers; the runner has 4

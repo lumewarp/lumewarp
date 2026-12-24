@@ -33,6 +33,7 @@ results.
 | --- | --- | --- |
 | Does a change regress the request path? | `run.sh --quick` / `--full` | A6 at 1000 RPS non-stream; `--full` adds 300/1k/5k/10k RPS and stream c=100/1000 |
 | Is the fixed low-load cost small? | `run.sh --p50` | 100 RPS for 600 s, 3 repetitions, mock latency 0 and 50 ms; overhead p50 gate 0.1 ms |
+| How does LiteLLM's Rust gateway compare? | `run.sh --quick` / `--full` (quickstart, `BENCH_MESSAGES=1` by default) | `POST /v1/messages` non-stream and stream on direct, Lumewarp, LiteLLM and LiteLLM with `LITELLM_RUST_FIRST=true`; reported, not gated |
 | Does it hold 50,000 long SSE streams? | `run.sh --sse50k` | 50,000 streams over a 120 s ramp, held 600 s, four loopback source addresses |
 | Does it leak? | `run.sh --soak` | 1000 RPS for 1 h; memory (PSS, or `anon` for a container) and fd count at 1 Hz, last-75 % slope |
 | How fast does a config version reach a gateway? | `config_propagation.py` | API write → compiler publish → gateway apply, 100 runs on small and 10k-key snapshots; p99 gate 2 s |
@@ -109,7 +110,7 @@ the images. Nothing is published: the images are built locally from the clone.
 images from the tree: `lumewarp-bench/gateway:<tag>`,
 `lumewarp-bench/control-plane:<tag>` and `lumewarp-bench/runner:<tag>`, where
 `<tag>` is the short commit sha, with `-dirty-<hash>` when the working tree has
-changes. It pulls the pinned LiteLLM 1.111.0 image and `postgres:16` as well.
+changes. It pulls the pinned LiteLLM 1.115.0 image and `postgres:16` as well.
 The first `prepare` takes a while (the Rust gateway and control plane compile
 inside their images). `prepare --check` runs only the preflight, and
 `--with-plugins` (or `WITH_PLUGINS=1`) builds the `cheapest-first` router WASM
@@ -197,6 +198,31 @@ A comparison is only meaningful when both sides ran on the same resources.
   client auth (unless `BENCH_AUTH=1`) against the standalone Lumewarp YAML. `--sse50k` is always standalone/no-DB; `--p50`, `--soak` and any run
   with `BENCH_LITELLM=0` default to nodb/standalone unless quickstart is set
   explicitly. The mode is printed in `summary.md`.
+
+### LiteLLM's Rust gateway
+
+With `LITELLM_RUST_FIRST=true`, LiteLLM 1.115.0 answers `POST /v1/messages` for
+Claude models on the Anthropic provider in Rust and forwards everything else,
+`/chat/completions` included, to its Python workers. In quickstart mode `--quick`
+and `--full` therefore add `/v1/messages` scenarios (`BENCH_MESSAGES`, on by
+default there, off in nodb) with a fourth target, `litellm-rust`: the same image
+and quickstart setup on `LITELLM_RUST_PORT` (4002) with
+`bench/litellm/config-rust.yaml`, its own database and virtual key. Lumewarp
+serves the same model name from a `vllm` upstream, which receives `/v1/messages`
+unchanged.
+
+The Rust config differs from the quickstart one only where LiteLLM requires it:
+without `turn_off_message_logging` and `disable_error_logs`, and with
+`num_retries` under `router_settings`; each of those settings otherwise sends
+every request to Python. The run stops unless `litellm-rust` answers with
+`x-litellm-gateway: rust` before the load and after it. Its spend rows are
+counted like LiteLLM's, and it is paused while any other target is measured.
+
+`summary.md` reports the scenarios in their own "Messages non-stream" and
+"Messages stream" sections (rates and concurrencies follow `RATES` and
+`STREAM_CONCURRENCIES` unless `MESSAGES_RATES` or
+`MESSAGES_STREAM_CONCURRENCIES` are set). They are informational: A6 and the
+CI gate read only the chat rows.
 
 CI runs only the existing quick benchmark, in the host runtime and **nodb** mode: it sets
 `BENCH_LITELLM_MODE=nodb`, so the 4-vCPU runner does not pull the LiteLLM image

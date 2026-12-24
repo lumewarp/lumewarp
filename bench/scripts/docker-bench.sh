@@ -19,7 +19,7 @@ BENCH_SHARED_DIR="${BENCH_SHARED_DIR:-/var/tmp/lumewarp-bench}"
 BENCH_CGROUP_ROOT="${BENCH_CGROUP_ROOT:-/sys/fs/cgroup}"
 BENCH_PROC_ROOT="${BENCH_PROC_ROOT:-/proc}"
 BENCH_PROBE_IMAGE="${BENCH_PROBE_IMAGE:-busybox:1.37.0-musl}"
-LITELLM_VERSION="${LITELLM_VERSION:-1.111.0}"
+LITELLM_VERSION="${LITELLM_VERSION:-1.115.0}"
 LITELLM_IMAGE="${LITELLM_IMAGE:-docker.litellm.ai/berriai/litellm:v${LITELLM_VERSION}}"
 LITELLM_PG_IMAGE="${LITELLM_PG_IMAGE:-postgres:16}"
 WITH_PLUGINS="${WITH_PLUGINS:-0}"
@@ -45,7 +45,7 @@ Usage:
 
   bench/scripts/docker-bench.sh run [run.sh args...]
       Run bench/scripts/run.sh inside the runner container (e.g. --quick, --full).
-      Forwards BENCH_*, LITELLM_*, LUMEWARP_*, MOCK_*, SSE50K_*, REPEAT, RUN_ID,
+      Forwards BENCH_*, LITELLM_*, LUMEWARP_*, MOCK_*, SSE50K_*, MESSAGES_*, REPEAT, RUN_ID,
       RATES, DURATION_SECS, etc. from the environment.
 
   bench/scripts/docker-bench.sh pack [RUN_ID]
@@ -345,6 +345,7 @@ collect_forwarded_env() {
     case "$name" in
       BENCH_* | LITELLM_* | LUMEWARP_* | MOCK_* | SSE50K_* | \
       OTLP_SINK_PORT | EMBED_RATES | RATES | STREAM_CONCURRENCIES | \
+      MESSAGES_RATES | MESSAGES_STREAM_CONCURRENCIES | \
       DURATION_SECS | WARMUP_SECS | REPEAT | SETTLE_SECS | \
       HEALTH_TIMEOUT_SECS | RESULTS_DIR | RUN_ID)
         printf '%s\n' "$name"

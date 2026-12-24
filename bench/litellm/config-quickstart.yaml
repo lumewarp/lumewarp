@@ -9,7 +9,7 @@
 # Unlike config.yaml (the no-database, quiet comparison), nothing here disables
 # spend logging: one LiteLLM_SpendLogs row per request is the point of this mode.
 #
-# Pinned version: docker.litellm.ai/berriai/litellm:v1.111.0 (LITELLM_VERSION
+# Pinned version: docker.litellm.ai/berriai/litellm:v1.115.0 (LITELLM_VERSION
 # in bench/scripts/run.sh; update both together).
 model_list:
   - model_name: mock
@@ -21,6 +21,14 @@ model_list:
     litellm_params:
       model: openai/mock-embedding
       api_base: http://127.0.0.1:9000/v1
+      api_key: sk-mock
+  # BENCH_MESSAGES=1: POST /v1/messages on the Anthropic provider, the same
+  # model as config-rust.yaml (Python here; LITELLM_RUST_FIRST is not set).
+  # The Anthropic api_base has no /v1: the provider appends /v1/messages.
+  - model_name: claude-sonnet-4-5
+    litellm_params:
+      model: anthropic/claude-sonnet-4-5
+      api_base: http://127.0.0.1:9000
       api_key: sk-mock
 
 litellm_settings:

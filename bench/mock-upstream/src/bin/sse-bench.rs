@@ -19,10 +19,65 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[derive(Clone, Copy, ValueEnum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 enum Endpoint {
     Chat,
     Completions,
+    /// Anthropic Messages (`/v1/messages`): content is a `content_block_delta`
+    /// with non-empty `delta.text`, the end is the `message_stop` event.
+    Messages,
+}
+
+/// What one SSE `data:` payload means for the stream it belongs to.
+#[derive(Debug, PartialEq, Eq)]
+enum Frame {
+    /// A non-empty content token (the TTFT moment on its first occurrence).
+    Content,
+    /// The end of the stream: `[DONE]` (OpenAI) or `message_stop` (Anthropic).
+    Done,
+    Other,
+}
+
+fn classify(endpoint: Endpoint, data: &str) -> Result<Frame, ErrorKind> {
+    if endpoint != Endpoint::Messages && data == "[DONE]" {
+        return Ok(Frame::Done);
+    }
+    let value: Value = serde_json::from_str(data).map_err(|_| ErrorKind::Body)?;
+    if endpoint == Endpoint::Messages {
+        let kind = value
+            .get("type")
+            .and_then(Value::as_str)
+            .ok_or(ErrorKind::Body)?;
+        return Ok(match kind {
+            "message_stop" => Frame::Done,
+            "error" => return Err(ErrorKind::Body),
+            "content_block_delta"
+                if value
+                    .pointer("/delta/text")
+                    .and_then(Value::as_str)
+                    .is_some_and(|text| !text.is_empty()) =>
+            {
+                Frame::Content
+            }
+            _ => Frame::Other,
+        });
+    }
+    let choices = value
+        .get("choices")
+        .and_then(Value::as_array)
+        .ok_or(ErrorKind::Body)?;
+    let content = choices.iter().any(|choice| {
+        choice
+            .pointer("/delta/content")
+            .or_else(|| choice.get("text"))
+            .and_then(Value::as_str)
+            .is_some_and(|text| !text.is_empty())
+    });
+    Ok(if content {
+        Frame::Content
+    } else {
+        Frame::Other
+    })
 }
 
 #[derive(Parser)]
@@ -211,6 +266,7 @@ fn is_event_stream(response: &reqwest::Response) -> bool {
 
 async fn request(
     client: &reqwest::Client,
+    endpoint: Endpoint,
     url: &str,
     body: &Value,
     key: Option<&str>,
@@ -244,25 +300,10 @@ async fn request(
             if done.is_some() {
                 return Err(ErrorKind::Body);
             }
-            if data == "[DONE]" {
-                done = Some(micros(start.elapsed()));
-                continue;
-            }
-            let value: Value = serde_json::from_str(&data).map_err(|_| ErrorKind::Body)?;
-            let choices = value
-                .get("choices")
-                .and_then(Value::as_array)
-                .ok_or(ErrorKind::Body)?;
-            if ttft.is_none()
-                && choices.iter().any(|choice| {
-                    choice
-                        .pointer("/delta/content")
-                        .or_else(|| choice.get("text"))
-                        .and_then(Value::as_str)
-                        .is_some_and(|text| !text.is_empty())
-                })
-            {
-                ttft = Some(micros(start.elapsed()));
+            match classify(endpoint, &data)? {
+                Frame::Done => done = Some(micros(start.elapsed())),
+                Frame::Content if ttft.is_none() => ttft = Some(micros(start.elapsed())),
+                Frame::Content | Frame::Other => {}
             }
         }
     }
@@ -279,6 +320,7 @@ async fn request(
 /// concurrency, not throughput.
 async fn probe_request(
     client: &reqwest::Client,
+    endpoint: Endpoint,
     url: &str,
     body: &Value,
     key: Option<&str>,
@@ -300,22 +342,10 @@ async fn probe_request(
     while let Some(frame) = stream.next().await {
         let frame = frame.map_err(|_| ErrorKind::Body)?;
         for data in decoder.feed(&frame).map_err(|_| ErrorKind::Body)? {
-            if data == "[DONE]" {
-                return Err(ErrorKind::Body);
-            }
-            let value: Value = serde_json::from_str(&data).map_err(|_| ErrorKind::Body)?;
-            let choices = value
-                .get("choices")
-                .and_then(Value::as_array)
-                .ok_or(ErrorKind::Body)?;
-            if choices.iter().any(|choice| {
-                choice
-                    .pointer("/delta/content")
-                    .or_else(|| choice.get("text"))
-                    .and_then(Value::as_str)
-                    .is_some_and(|text| !text.is_empty())
-            }) {
-                return Ok(micros(start.elapsed()));
+            match classify(endpoint, &data)? {
+                Frame::Done => return Err(ErrorKind::Body),
+                Frame::Content => return Ok(micros(start.elapsed())),
+                Frame::Other => {}
             }
         }
     }
@@ -551,6 +581,7 @@ impl Drop for OpenStream<'_> {
 }
 
 struct Ctx {
+    endpoint: Endpoint,
     urls: Vec<String>,
     body: Value,
     api_key: Option<String>,
@@ -611,6 +642,7 @@ async fn slot_loop(slot: u32, ctx: Arc<Ctx>) {
         ctx.stats.started(phase);
         let result = request(
             client,
+            ctx.endpoint,
             url,
             &ctx.body,
             ctx.api_key.as_deref(),
@@ -672,8 +704,9 @@ async fn probe_loop(ctx: Arc<Ctx>, rps: u32) {
         let body = ctx.body.clone();
         let key = ctx.api_key.clone();
         let stats = ctx.stats.clone();
+        let endpoint = ctx.endpoint;
         tasks.spawn(async move {
-            match probe_request(&client, &url, &body, key.as_deref()).await {
+            match probe_request(&client, endpoint, &url, &body, key.as_deref()).await {
                 Ok(ttft) => stats.probe_ok(ttft),
                 Err(kind) => stats.probe_error(kind),
             }
@@ -686,7 +719,7 @@ async fn probe_loop(ctx: Arc<Ctx>, rps: u32) {
 
 fn endpoint_url(raw: &str, suffix: &str) -> String {
     let base = raw.trim_end_matches('/');
-    if base.ends_with("/completions") {
+    if base.ends_with("/completions") || base.ends_with("/messages") {
         base.to_owned()
     } else if base.ends_with("/v1") {
         format!("{base}{suffix}")
@@ -714,6 +747,7 @@ async fn run(options: Arc<Options>) -> Result<Report, Box<dyn std::error::Error>
     let suffix = match options.endpoint {
         Endpoint::Chat => "/chat/completions",
         Endpoint::Completions => "/completions",
+        Endpoint::Messages => "/messages",
     };
     let urls: Vec<String> = options
         .url
@@ -725,6 +759,12 @@ async fn run(options: Arc<Options>) -> Result<Report, Box<dyn std::error::Error>
             json!({"model":options.model,"stream":true,"messages":[{"role":"user","content":"hi"}]})
         }
         Endpoint::Completions => json!({"model":options.model,"stream":true,"prompt":"hi"}),
+        Endpoint::Messages => json!({
+            "model":options.model,
+            "stream":true,
+            "max_tokens":16,
+            "messages":[{"role":"user","content":"hi"}]
+        }),
     };
     let timeout = Duration::from_secs(options.timeout_secs);
     let clients = if options.source_ip.is_empty() {
@@ -743,6 +783,7 @@ async fn run(options: Arc<Options>) -> Result<Report, Box<dyn std::error::Error>
     let start = Instant::now();
     let ramp = Duration::from_secs(options.ramp_secs);
     let ctx = Arc::new(Ctx {
+        endpoint: options.endpoint,
         urls,
         body,
         api_key: options.api_key.clone(),
@@ -1053,6 +1094,7 @@ mod tests {
             assert_eq!(
                 request(
                     &reqwest::Client::new(),
+                    Endpoint::Chat,
                     &url,
                     &json!({}),
                     None,
@@ -1064,6 +1106,103 @@ mod tests {
             );
             server.abort();
         }
+    }
+
+    #[test]
+    fn classifies_chat_and_messages_frames() {
+        assert_eq!(classify(Endpoint::Chat, "[DONE]"), Ok(Frame::Done));
+        assert_eq!(
+            classify(
+                Endpoint::Chat,
+                r#"{"choices":[{"delta":{"content":"hi"}}]}"#
+            ),
+            Ok(Frame::Content)
+        );
+        assert_eq!(
+            classify(
+                Endpoint::Chat,
+                r#"{"choices":[{"delta":{"role":"assistant"}}]}"#
+            ),
+            Ok(Frame::Other)
+        );
+        assert_eq!(
+            classify(Endpoint::Chat, r#"{"type":"ping"}"#),
+            Err(ErrorKind::Body)
+        );
+        assert_eq!(
+            classify(
+                Endpoint::Messages,
+                r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi"}}"#
+            ),
+            Ok(Frame::Content)
+        );
+        assert_eq!(
+            classify(
+                Endpoint::Messages,
+                r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":""}}"#
+            ),
+            Ok(Frame::Other)
+        );
+        assert_eq!(
+            classify(Endpoint::Messages, r#"{"type":"ping"}"#),
+            Ok(Frame::Other)
+        );
+        assert_eq!(
+            classify(Endpoint::Messages, r#"{"type":"message_stop"}"#),
+            Ok(Frame::Done)
+        );
+        assert_eq!(
+            classify(Endpoint::Messages, r#"{"type":"error","error":{}}"#),
+            Err(ErrorKind::Body)
+        );
+        assert_eq!(classify(Endpoint::Messages, "[DONE]"), Err(ErrorKind::Body));
+        assert_eq!(
+            endpoint_url("http://127.0.0.1:4100", "/messages"),
+            "http://127.0.0.1:4100/v1/messages"
+        );
+        assert_eq!(
+            endpoint_url("http://127.0.0.1:4100/v1/messages", "/messages"),
+            "http://127.0.0.1:4100/v1/messages"
+        );
+    }
+
+    #[tokio::test]
+    async fn measures_mock_messages_stream() {
+        use clap::Parser;
+        let options = mock_upstream::Options::parse_from([
+            "mock",
+            "--latency-ms",
+            "0",
+            "--stream-chunks",
+            "2",
+            "--chunk-interval-ms",
+            "10",
+        ]);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1/messages", listener.local_addr().unwrap());
+        let server = tokio::spawn(mock_upstream::serve(
+            listener,
+            mock_upstream::App::new(options),
+        ));
+        let body = json!({
+            "model":"mock",
+            "stream":true,
+            "max_tokens":16,
+            "messages":[{"role":"user","content":"hi"}]
+        });
+        let (ttft, total) = request(
+            &reqwest::Client::new(),
+            Endpoint::Messages,
+            &url,
+            &body,
+            None,
+            &Stats::new(1),
+            Phase::Ramp,
+        )
+        .await
+        .unwrap();
+        assert!(total > ttft);
+        server.abort();
     }
 
     #[tokio::test]
@@ -1091,9 +1230,17 @@ mod tests {
         let body = json!({"stream":true,"model":"mock"});
         let stats = Stats::new(1);
         for _ in 0..2 {
-            let (ttft, total) = request(&client, &url, &body, None, &stats, Phase::Ramp)
-                .await
-                .unwrap();
+            let (ttft, total) = request(
+                &client,
+                Endpoint::Chat,
+                &url,
+                &body,
+                None,
+                &stats,
+                Phase::Ramp,
+            )
+            .await
+            .unwrap();
             assert!(total > ttft);
         }
         server.abort();
@@ -1177,6 +1324,7 @@ mod tests {
             async move {
                 request(
                     &reqwest::Client::new(),
+                    Endpoint::Chat,
                     &url,
                     &json!({}),
                     None,
