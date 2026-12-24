@@ -400,7 +400,10 @@ def free_port() -> int:
 
 
 def port_free(port: int) -> bool:
+    # SO_REUSEADDR, as the gateway's own listener uses: only a live listener
+    # makes the port busy, not TIME_WAIT sockets a stopped run left behind.
     with socket.socket() as sock:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             sock.bind(("127.0.0.1", port))
         except OSError:
