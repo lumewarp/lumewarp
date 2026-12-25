@@ -805,12 +805,21 @@ def _render_overhead_p99(
                 )
                 continue
             # A LiteLLM near the top: put value above if room, else below
-            if y - 14.0 >= py0 + 8.0:
-                ly = y - 10.0
-                sat_y = y + 16.0
-            else:
-                ly = y + 18.0
-                sat_y = y + 30.0
+            def default_place(py: float) -> tuple[float, float]:
+                if py - 14.0 >= py0 + 8.0:
+                    return py - 10.0, py + 16.0
+                return py + 18.0, py + 30.0
+
+            ly, sat_y = default_place(y)
+            if twin is not None and twin[2] < y and ly < y:
+                # The twin sits higher: if a label above this marker would run
+                # into the twin's marker or the labels under it, go below.
+                t_ly, t_sat = default_place(twin[2])
+                twin_bottom = twin[2] + 4.0
+                if t_ly > twin[2]:
+                    twin_bottom = max(twin_bottom, (t_sat if twin[4] else t_ly) + 3.0)
+                if ly - 12.0 < twin_bottom:
+                    ly, sat_y = y + 18.0, y + 30.0
             lines.append(
                 f'  <text x="{_fmt(x)}" y="{_fmt(ly)}" text-anchor="middle" '
                 f'class="data-label" fill="{color}">{escape(val_lbl)}</text>'

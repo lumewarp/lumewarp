@@ -299,6 +299,25 @@ class ChartsTest(unittest.TestCase):
             # Rust on top of Lumewarp at 1000 RPS is not labelled twice.
             self.assertEqual(svgs["messages-throughput-light.svg"].count(">1,000<"), 1)
 
+    def test_rust_label_goes_below_when_python_labels_sit_above_it(self) -> None:
+        # Rust at ~1 s, Python saturated at ~24 s: a label above the Rust marker
+        # would run into Python's value and "saturated" notes under its marker.
+        with tempfile.TemporaryDirectory(prefix="lumewarp-charts-rustlabel-") as tmp:
+            full_dir, p50_dir, soak_dir = _write_synthetic_run_dirs(Path(tmp), messages=True)
+            data = charts.extract_bench_data(full_dir, p50_dir, soak_dir)
+            rust = data["messages_nonstream"]["1000"]["litellm-rust"]
+            rust["overhead_ms"]["p99"] = 1123.55
+            root = ET.fromstring(charts.render_all(data)["messages-overhead-p99-light.svg"])
+            texts = {"".join(t.itertext()): t for t in root.iter("{http://www.w3.org/2000/svg}text")}
+            marker_y = None
+            for poly in root.iter("{http://www.w3.org/2000/svg}polygon"):
+                ys = [float(pt.split(",")[1]) for pt in poly.get("points", "").split()]
+                xs = [float(pt.split(",")[0]) for pt in poly.get("points", "").split()]
+                if abs(sum(xs) / len(xs) - float(texts["1.1 s"].get("x"))) < 0.5:
+                    marker_y = sum(ys) / len(ys)
+            self.assertIsNotNone(marker_y)
+            self.assertGreater(float(texts["1.1 s"].get("y")), marker_y)
+
     def test_runs_without_messages_keep_their_shape(self) -> None:
         with tempfile.TemporaryDirectory(prefix="lumewarp-charts-nomessages-") as tmp:
             full_dir, p50_dir, soak_dir = _write_synthetic_run_dirs(Path(tmp))
