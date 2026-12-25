@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="688" height="360" viewBox="0 0 688 360" role="img" aria-labelledby="resources-dark-title resources-dark-desc">
   <title id="resources-dark-title">Resource Usage at Peak Sustained Load</title>
-  <desc id="resources-dark-desc">Resource usage at highest sustained offered load. CPU (avg % of one core): Lumewarp 98.4% at 10k RPS, LiteLLM 394.4% at 300 RPS (4-core cap = 400%). Peak memory: Lumewarp 195 MiB (PSS), LiteLLM 5107 MiB (anon).</desc>
+  <desc id="resources-dark-desc">Resource usage at highest sustained offered load. CPU (avg % of one core): Lumewarp 84.8% at 10k RPS, LiteLLM 391.3% at 300 RPS (4-core cap = 400%). Peak memory: Lumewarp 200 MiB (anon), LiteLLM 4185 MiB (anon).</desc>
   <style>
     text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
     .title { font-size: 14px; font-weight: 600; fill: #dfdfd6; }
@@ -38,12 +38,12 @@
   <text x="68" y="88.57" text-anchor="start" class="note">4-core cap</text>
   <line x1="64" y1="264" x2="312" y2="264" stroke="#98989f" stroke-width="1"/>
   <line x1="64" y1="72" x2="64" y2="264" stroke="#98989f" stroke-width="1"/>
-  <rect x="112" y="221.85" width="56" height="42.15" rx="2" fill="#5c73e7"/>
-  <text x="140" y="215.85" text-anchor="middle" class="data-label" fill="#5c73e7">98.4%</text>
+  <rect x="112" y="227.65" width="56" height="36.35" rx="2" fill="#5c73e7"/>
+  <text x="140" y="221.65" text-anchor="middle" class="data-label" fill="#5c73e7">84.8%</text>
   <text x="140" y="280" text-anchor="middle" class="tick">Lumewarp</text>
   <text x="140" y="294" text-anchor="middle" class="note">@ 10k RPS</text>
-  <rect x="208" y="94.97" width="56" height="169.03" rx="2" fill="url(#ll-hatch-res-dark)" stroke="#ffb547" stroke-width="1.25"/>
-  <text x="236" y="88.97" text-anchor="middle" class="data-label" fill="#ffb547">394.4%</text>
+  <rect x="208" y="96.29" width="56" height="167.71" rx="2" fill="url(#ll-hatch-res-dark)" stroke="#ffb547" stroke-width="1.25"/>
+  <text x="236" y="90.29" text-anchor="middle" class="data-label" fill="#ffb547">391.3%</text>
   <text x="236" y="280" text-anchor="middle" class="tick">LiteLLM</text>
   <text x="236" y="294" text-anchor="middle" class="note">@ 300 RPS</text>
   <text x="532" y="56" text-anchor="middle" class="axis-label">Peak Memory (MiB)</text>
@@ -57,14 +57,14 @@
   <text x="400" y="76" text-anchor="end" class="tick">6k</text>
   <line x1="408" y1="264" x2="656" y2="264" stroke="#98989f" stroke-width="1"/>
   <line x1="408" y1="72" x2="408" y2="264" stroke="#98989f" stroke-width="1"/>
-  <rect x="456" y="257.77" width="56" height="6.23" rx="2" fill="#5c73e7"/>
-  <text x="484" y="251.77" text-anchor="middle" class="data-label" fill="#5c73e7">195 MiB</text>
+  <rect x="456" y="257.6" width="56" height="6.4" rx="2" fill="#5c73e7"/>
+  <text x="484" y="251.6" text-anchor="middle" class="data-label" fill="#5c73e7">200 MiB</text>
   <text x="484" y="280" text-anchor="middle" class="tick">Lumewarp</text>
-  <text x="484" y="294" text-anchor="middle" class="note">PSS</text>
-  <rect x="552" y="100.57" width="56" height="163.43" rx="2" fill="url(#ll-hatch-res-dark)" stroke="#ffb547" stroke-width="1.25"/>
-  <text x="580" y="94.57" text-anchor="middle" class="data-label" fill="#ffb547">5,107 MiB</text>
+  <text x="484" y="294" text-anchor="middle" class="note">anon</text>
+  <rect x="552" y="130.09" width="56" height="133.91" rx="2" fill="url(#ll-hatch-res-dark)" stroke="#ffb547" stroke-width="1.25"/>
+  <text x="580" y="124.09" text-anchor="middle" class="data-label" fill="#ffb547">4,185 MiB</text>
   <text x="580" y="280" text-anchor="middle" class="tick">LiteLLM</text>
   <text x="580" y="294" text-anchor="middle" class="note">anon</text>
   <text x="24" y="328" class="note">CPU is avg % of one core; memory is peak MiB at each gateway&apos;s highest sustained offered load.</text>
-  <text x="24" y="346" class="footer">v0.5.0 · LiteLLM 1.111.0 · 2026-11-30 · 12th Gen Intel(R) Core(TM) i7-12700, 4 gateway cores</text>
+  <text x="24" y="346" class="footer">v0.6.1 · LiteLLM 1.115.0 · 2026-12-25 · AMD Ryzen 5 5500GT with Radeon Graphics, 4 gateway cores</text>
 </svg>

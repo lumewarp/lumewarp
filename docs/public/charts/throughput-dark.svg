@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="688" height="368" viewBox="0 0 688 368" role="img" aria-labelledby="throughput-dark-title throughput-dark-desc">
   <title id="throughput-dark-title">Achieved Throughput vs. Offered Load</title>
-  <desc id="throughput-dark-desc">Achieved throughput vs. offered load from 300 to 10000 RPS. At 10000 RPS, Lumewarp achieves 9,990 RPS (0.0% errors) while LiteLLM achieves 461 RPS (38.6% errors).</desc>
+  <desc id="throughput-dark-desc">Achieved throughput vs. offered load from 300 to 10000 RPS. At 10000 RPS, Lumewarp achieves 9,990 RPS (0.0% errors) while LiteLLM achieves 309 RPS (29.2% errors).</desc>
   <style>
     text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
     .title { font-size: 14px; font-weight: 600; fill: #dfdfd6; }
@@ -46,26 +46,26 @@
   <text x="364" y="308" text-anchor="middle" class="axis-label">Offered load (RPS)</text>
   <text x="20" y="164" text-anchor="middle" class="axis-label" transform="rotate(-90 20 164)">Achieved throughput (RPS)</text>
   <polyline fill="none" stroke="#6a6a71" stroke-width="1.5" stroke-dasharray="4 4" points="120,265.52 282.67,250.4 445.33,164 608,56"/>
-  <polyline fill="none" stroke="#5c73e7" stroke-width="1.5" points="120,265.52 282.67,250.4 445.33,164.06 608,56.22"/>
+  <polyline fill="none" stroke="#5c73e7" stroke-width="1.5" points="120,265.52 282.67,250.4 445.33,164.05 608,56.21"/>
   <circle cx="120" cy="265.52" r="4" fill="#5c73e7" stroke="#5c73e7" stroke-width="1.5"/>
   <text x="120" y="255.52" text-anchor="middle" class="data-label" fill="#5c73e7">300</text>
   <circle cx="282.67" cy="250.4" r="4" fill="#5c73e7" stroke="#5c73e7" stroke-width="1.5"/>
   <text x="276.67" y="240.4" text-anchor="middle" class="data-label" fill="#5c73e7">1,000</text>
-  <circle cx="445.33" cy="164.06" r="4" fill="#5c73e7" stroke="#5c73e7" stroke-width="1.5"/>
-  <text x="439.33" y="154.06" text-anchor="middle" class="data-label" fill="#5c73e7">4,997</text>
-  <circle cx="608" cy="56.22" r="4" fill="#5c73e7" stroke="#5c73e7" stroke-width="1.5"/>
-  <text x="602" y="46.22" text-anchor="end" class="data-label" fill="#5c73e7">9,990</text>
-  <polyline fill="none" stroke="#ffb547" stroke-width="1.5" stroke-dasharray="6 3" points="120,265.52 282.67,264.93 445.33,265.43 608,262.03"/>
-  <rect x="116" y="261.52" width="8" height="8" fill="#ffb547" stroke="#ffb547" stroke-width="1.5"/>
-  <text x="112" y="269.52" text-anchor="end" class="data-label" fill="#ffb547" stroke="#1b1b1f" stroke-width="3" paint-order="stroke">300</text>
-  <rect x="278.67" y="260.93" width="8" height="8" fill="#1b1b1f" stroke="#ffb547" stroke-width="1.5"/>
-  <text x="290.67" y="268.93" text-anchor="start" class="data-label" fill="#ffb547" stroke="#1b1b1f" stroke-width="3" paint-order="stroke">327</text>
-  <rect x="441.33" y="261.43" width="8" height="8" fill="#1b1b1f" stroke="#ffb547" stroke-width="1.5"/>
-  <text x="445.33" y="253.43" text-anchor="middle" class="data-label" fill="#ffb547" stroke="#1b1b1f" stroke-width="3" paint-order="stroke">304</text>
-  <text x="445.33" y="240.43" text-anchor="middle" class="note" fill="#f66f81">6.4% err</text>
-  <rect x="604" y="258.03" width="8" height="8" fill="#1b1b1f" stroke="#ffb547" stroke-width="1.5"/>
-  <text x="608" y="250.03" text-anchor="middle" class="data-label" fill="#ffb547" stroke="#1b1b1f" stroke-width="3" paint-order="stroke">461</text>
-  <text x="608" y="237.03" text-anchor="middle" class="note" fill="#f66f81">38.6% err</text>
+  <circle cx="445.33" cy="164.05" r="4" fill="#5c73e7" stroke="#5c73e7" stroke-width="1.5"/>
+  <text x="439.33" y="154.05" text-anchor="middle" class="data-label" fill="#5c73e7">4,998</text>
+  <circle cx="608" cy="56.21" r="4" fill="#5c73e7" stroke="#5c73e7" stroke-width="1.5"/>
+  <text x="602" y="46.21" text-anchor="end" class="data-label" fill="#5c73e7">9,990</text>
+  <polyline fill="none" stroke="#ffb547" stroke-width="1.5" stroke-dasharray="6 3" points="120,267.58 282.67,267.25 445.33,267.79 608,265.32"/>
+  <rect x="116" y="263.58" width="8" height="8" fill="#1b1b1f" stroke="#ffb547" stroke-width="1.5"/>
+  <text x="112" y="271.58" text-anchor="end" class="data-label" fill="#ffb547" stroke="#1b1b1f" stroke-width="3" paint-order="stroke">205</text>
+  <rect x="278.67" y="263.25" width="8" height="8" fill="#1b1b1f" stroke="#ffb547" stroke-width="1.5"/>
+  <text x="290.67" y="271.25" text-anchor="start" class="data-label" fill="#ffb547" stroke="#1b1b1f" stroke-width="3" paint-order="stroke">220</text>
+  <rect x="441.33" y="263.79" width="8" height="8" fill="#1b1b1f" stroke="#ffb547" stroke-width="1.5"/>
+  <text x="445.33" y="255.79" text-anchor="middle" class="data-label" fill="#ffb547" stroke="#1b1b1f" stroke-width="3" paint-order="stroke">195</text>
+  <text x="445.33" y="242.79" text-anchor="middle" class="note" fill="#f66f81">8.8% err</text>
+  <rect x="604" y="261.32" width="8" height="8" fill="#1b1b1f" stroke="#ffb547" stroke-width="1.5"/>
+  <text x="608" y="253.32" text-anchor="middle" class="data-label" fill="#ffb547" stroke="#1b1b1f" stroke-width="3" paint-order="stroke">309</text>
+  <text x="608" y="240.32" text-anchor="middle" class="note" fill="#f66f81">29.2% err</text>
   <text x="24" y="336" class="note">Hollow markers indicate saturated runs; error rates shown where &gt; 1%.</text>
-  <text x="24" y="354" class="footer">v0.5.0 · LiteLLM 1.111.0 · 2026-11-30 · 12th Gen Intel(R) Core(TM) i7-12700, 4 gateway cores</text>
+  <text x="24" y="354" class="footer">v0.6.1 · LiteLLM 1.115.0 · 2026-12-25 · AMD Ryzen 5 5500GT with Radeon Graphics, 4 gateway cores</text>
 </svg>

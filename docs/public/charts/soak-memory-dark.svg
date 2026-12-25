@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="688" height="360" viewBox="0 0 688 360" role="img" aria-labelledby="soak-memory-dark-title soak-memory-dark-desc">
   <title id="soak-memory-dark-title">Lumewarp Memory Stability (60-Min Soak, 1k RPS)</title>
-  <desc id="soak-memory-dark-desc">Lumewarp PSS memory over a 60-minute soak at 1k RPS: 8.6 MiB at start to 27.8 MiB at end (max 28.3 MiB), last-75% slope 3.40 MB/h (gate &lt; 5 MB/h).</desc>
+  <desc id="soak-memory-dark-desc">Lumewarp anon memory over a 60-minute soak at 1k RPS: 14.0 MiB at start to 21.0 MiB at end (max 21.4 MiB), last-75% slope 4.76 MB/h (gate &lt; 5 MB/h).</desc>
   <style>
     text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
     .title { font-size: 14px; font-weight: 600; fill: #dfdfd6; }
@@ -14,19 +14,17 @@
   <rect x="0" y="0" width="688" height="360" rx="8" fill="#1b1b1f"/>
   <text x="24" y="28" class="title">Lumewarp Memory Stability (60-Min Soak, 1k RPS)</text>
   <line x1="428" y1="24" x2="448" y2="24" stroke="#5c73e7" stroke-width="1.5"/>
-  <text x="454" y="28" class="legend">Lumewarp (PSS)</text>
+  <text x="454" y="28" class="legend">Lumewarp (anon)</text>
   <line x1="558" y1="24" x2="578" y2="24" stroke="#6a6a71" stroke-width="1.5" stroke-dasharray="4 3"/>
   <text x="584" y="28" class="legend">75% window</text>
   <line x1="72" y1="264" x2="656" y2="264" stroke="#2e2e32" stroke-width="1"/>
   <text x="64" y="268" text-anchor="end" class="tick">0</text>
-  <line x1="72" y1="212" x2="656" y2="212" stroke="#2e2e32" stroke-width="1"/>
-  <text x="64" y="216" text-anchor="end" class="tick">10</text>
-  <line x1="72" y1="160" x2="656" y2="160" stroke="#2e2e32" stroke-width="1"/>
-  <text x="64" y="164" text-anchor="end" class="tick">20</text>
-  <line x1="72" y1="108" x2="656" y2="108" stroke="#2e2e32" stroke-width="1"/>
-  <text x="64" y="112" text-anchor="end" class="tick">30</text>
+  <line x1="72" y1="194.67" x2="656" y2="194.67" stroke="#2e2e32" stroke-width="1"/>
+  <text x="64" y="198.67" text-anchor="end" class="tick">10</text>
+  <line x1="72" y1="125.33" x2="656" y2="125.33" stroke="#2e2e32" stroke-width="1"/>
+  <text x="64" y="129.33" text-anchor="end" class="tick">20</text>
   <line x1="72" y1="56" x2="656" y2="56" stroke="#2e2e32" stroke-width="1"/>
-  <text x="64" y="60" text-anchor="end" class="tick">40</text>
+  <text x="64" y="60" text-anchor="end" class="tick">30</text>
   <line x1="218" y1="56" x2="218" y2="264" stroke="#6a6a71" stroke-width="1.25" stroke-dasharray="4 3"/>
   <line x1="72" y1="264" x2="656" y2="264" stroke="#98989f" stroke-width="1"/>
   <line x1="72" y1="56" x2="72" y2="264" stroke="#98989f" stroke-width="1"/>
@@ -45,13 +43,13 @@
   <line x1="656" y1="264" x2="656" y2="268" stroke="#98989f" stroke-width="1"/>
   <text x="656" y="282" text-anchor="middle" class="tick">60</text>
   <text x="364" y="300" text-anchor="middle" class="axis-label">Elapsed time (minutes)</text>
-  <text x="20" y="160" text-anchor="middle" class="axis-label" transform="rotate(-90 20 160)">Memory (MiB, PSS)</text>
-  <polyline fill="none" stroke="#5c73e7" stroke-width="1.5" points="72,219.28 76.87,138.06 81.73,137.43 86.6,136.91 91.56,136.6 96.43,135.87 101.1,135.46 105.97,135.51 110.93,135.77 115.8,134.94 120.67,135.2 125.53,135.09 130.4,134.73 135.27,135.04 140.13,134.47 145.1,134.36 149.96,134.05 154.64,133.38 159.5,132.34 164.37,132.18 169.33,131.61 174.2,131.92 179.07,132.08 183.93,131.97 188.8,131.82 193.67,132.44 198.63,132.39 203.5,132.34 208.36,132.34 213.04,132.34 217.9,132.28 222.87,132.23 227.73,132.13 232.6,132.18 237.47,132.08 242.33,129.22 247.2,126.1 252.07,125.42 257.03,125.68 261.9,124.95 266.57,125.89 271.44,125.78 276.4,125.73 281.27,125.68 286.13,125.58 291,125.47 295.87,125.47 300.73,125.42 305.6,125.42 310.56,125.37 315.43,125.37 320.1,125.47 324.97,125.37 329.93,125.32 334.8,125.21 339.67,125.21 344.53,125.11 349.4,125.11 354.27,125.11 359.13,125.11 364.1,125.11 368.96,125.06 373.64,125.06 378.5,125.06 383.47,125.06 388.33,125.06 393.2,125 398.07,124.9 402.93,125 407.8,125 412.67,119.18 417.63,118.3 422.5,118.3 427.17,118.24 432.04,118.24 437,118.24 441.87,118.19 446.73,118.19 451.6,118.19 456.47,118.19 461.33,118.19 466.3,118.14 471.16,118.14 476.03,118.14 480.7,118.14 485.57,118.14 490.53,118.14 495.4,118.14 500.27,118.14 505.13,118.14 510,118.09 514.87,118.09 519.73,118.09 524.7,118.09 529.56,118.09 534.24,118.09 539.1,118.04 544.07,118.04 548.93,118.04 553.8,118.04 558.67,118.04 563.53,117.98 568.4,117.93 573.36,117.78 578.23,117.78 583.1,117.78 587.77,117.78 592.64,117.78 597.6,117.78 602.47,117.78 607.33,117.78 612.2,117.78 617.07,117.78 621.93,117.78 626.9,117.78 631.76,117.78 636.63,117.78 641.3,117.78 646.17,117.72 651.13,117.72 656,117.72 656,119.23"/>
-  <circle cx="72" cy="219.28" r="3.5" fill="#5c73e7"/>
-  <text x="80" y="223.28" text-anchor="start" class="data-label" fill="#5c73e7">8.6 MiB</text>
-  <circle cx="656" cy="119.23" r="3.5" fill="#5c73e7"/>
-  <text x="650" y="109.23" text-anchor="end" class="data-label" fill="#5c73e7">27.8 MiB</text>
-  <text x="226" y="72" text-anchor="start" class="data-label" fill="#dfdfd6">Last-75% slope: +3.40 MB/h (gate &lt; 5 MB/h)</text>
-  <text x="24" y="328" class="note">Downsampled to 30 s intervals; 0% errors across 3,599,951 requests.</text>
-  <text x="24" y="346" class="footer">v0.5.0 · LiteLLM 1.111.0 · 2026-11-30 · 12th Gen Intel(R) Core(TM) i7-12700, 4 gateway cores</text>
+  <text x="20" y="160" text-anchor="middle" class="axis-label" transform="rotate(-90 20 160)">Memory (MiB, anon)</text>
+  <polyline fill="none" stroke="#5c73e7" stroke-width="1.5" points="72.19,167.07 76.87,146.48 81.73,144.05 86.6,143.29 91.47,140.93 96.33,140.24 101.2,139.96 106.07,139.62 110.93,139.48 115.8,139.2 120.67,139.06 125.53,138.92 130.4,138.65 135.27,138.44 140.13,138.37 145,138.37 149.87,138.02 154.73,137.95 159.6,137.81 164.47,137.47 169.33,137.33 174.2,137.12 179.07,137.05 183.93,136.91 188.8,136.57 193.67,136.5 198.63,136.29 203.5,136.08 208.36,135.87 213.23,135.73 218.1,135.66 222.96,135.59 227.83,135.46 232.7,135.46 237.56,135.39 242.43,135.11 247.3,135.11 252.16,134.9 257.03,134.83 261.9,134.97 266.76,134.9 271.63,134.9 276.5,134.62 281.36,134.49 286.04,134.35 290.9,134.28 295.77,134.28 300.64,134.21 305.5,134.14 310.37,134.14 315.24,134.14 320.1,134.14 324.97,134 329.84,134 334.7,133.93 339.57,133.93 344.44,133.93 349.3,133.93 354.17,133.93 359.04,133.86 363.9,133.86 368.87,133.86 373.73,133.86 378.6,133.72 383.47,133.65 388.33,133.65 393.2,133.38 398.07,133.65 402.93,133.58 407.8,133.58 412.67,132.82 417.53,132.2 422.4,131.99 427.27,117.15 432.13,117.98 437,117.98 441.87,117.98 446.73,117.98 451.6,117.98 456.47,117.98 461.33,117.98 466.2,117.98 471.07,117.98 475.93,117.98 480.8,117.98 485.67,117.98 490.53,117.98 495.4,117.98 500.27,117.98 505.13,117.98 510,117.98 514.87,117.98 519.73,117.98 524.6,117.98 529.47,117.98 534.33,118.05 539.2,118.05 544.07,118.05 548.93,118.05 553.8,118.05 558.67,118.05 563.53,118.05 568.4,118.05 573.27,118.05 578.13,118.05 583,118.05 587.87,118.05 592.73,118.05 597.6,118.05 602.47,118.05 607.33,118.12 612.2,117.91 617.07,117.91 622.03,117.91 626.9,117.91 631.76,117.91 636.63,117.91 641.5,117.91 646.36,117.91 651.23,117.78 656,118.61"/>
+  <circle cx="72.19" cy="167.07" r="3.5" fill="#5c73e7"/>
+  <text x="80.19" y="171.07" text-anchor="start" class="data-label" fill="#5c73e7">14.0 MiB</text>
+  <circle cx="656" cy="118.61" r="3.5" fill="#5c73e7"/>
+  <text x="650" y="108.61" text-anchor="end" class="data-label" fill="#5c73e7">21.0 MiB</text>
+  <text x="226" y="72" text-anchor="start" class="data-label" fill="#dfdfd6">Last-75% slope: +4.76 MB/h (gate &lt; 5 MB/h)</text>
+  <text x="24" y="328" class="note">Downsampled to 30 s intervals; 0% errors across 3,599,950 requests.</text>
+  <text x="24" y="346" class="footer">v0.6.1 · LiteLLM 1.115.0 · 2026-12-25 · AMD Ryzen 5 5500GT with Radeon Graphics, 4 gateway cores</text>
 </svg>

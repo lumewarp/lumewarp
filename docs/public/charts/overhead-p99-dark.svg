@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="688" height="376" viewBox="0 0 688 376" role="img" aria-labelledby="overhead-p99-dark-title overhead-p99-dark-desc">
   <title id="overhead-p99-dark-title">p99 Latency Overhead vs. Offered Load</title>
-  <desc id="overhead-p99-dark-desc">Log-scale p99 latency overhead from 300 to 10000 RPS. At 10000 RPS, Lumewarp adds 0.36 ms while LiteLLM adds 28.6 s (saturated). Values at or below 0.01 ms (measurement noise) are clamped to the 0.01 ms floor.</desc>
+  <desc id="overhead-p99-dark-desc">Log-scale p99 latency overhead from 300 to 10000 RPS. At 10000 RPS, Lumewarp adds 2.77 ms while LiteLLM adds 29.0 s (saturated). Values at or below 0.01 ms (measurement noise) are clamped to the 0.01 ms floor.</desc>
   <style>
     text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
     .title { font-size: 14px; font-weight: 600; fill: #dfdfd6; }
@@ -49,27 +49,28 @@
   <text x="608" y="298" text-anchor="middle" class="tick">10k</text>
   <text x="364" y="316" text-anchor="middle" class="axis-label">Offered load (RPS)</text>
   <text x="20" y="168" text-anchor="middle" class="axis-label" transform="rotate(-90 20 168)">p99 overhead (ms, log10)</text>
-  <polyline fill="none" stroke="#5c73e7" stroke-width="1.5" points="120,251.63 282.67,280 445.33,266.72 608,230.24"/>
-  <circle cx="120" cy="251.63" r="4" fill="#5c73e7" stroke="#5c73e7" stroke-width="1.5"/>
-  <text x="120" y="241.63" text-anchor="middle" class="data-label" fill="#5c73e7">0.08 ms</text>
-  <circle cx="282.67" cy="280" r="4" fill="#5c73e7" stroke="#5c73e7" stroke-width="1.5"/>
-  <text x="282.67" y="270" text-anchor="middle" class="data-label" fill="#5c73e7">≤0.01 ms</text>
-  <circle cx="445.33" cy="266.72" r="4" fill="#5c73e7" stroke="#5c73e7" stroke-width="1.5"/>
-  <text x="445.33" y="256.72" text-anchor="middle" class="data-label" fill="#5c73e7">0.03 ms</text>
-  <circle cx="608" cy="230.24" r="4" fill="#5c73e7" stroke="#5c73e7" stroke-width="1.5"/>
-  <text x="608" y="220.24" text-anchor="middle" class="data-label" fill="#5c73e7">0.36 ms</text>
-  <polyline fill="none" stroke="#ffb547" stroke-width="1.5" stroke-dasharray="6 3" points="120,128.06 282.67,78.05 445.33,73.57 608,73.4"/>
-  <rect x="116" y="124.06" width="8" height="8" fill="#ffb547" stroke="#ffb547" stroke-width="1.5"/>
-  <text x="120" y="118.06" text-anchor="middle" class="data-label" fill="#ffb547">560 ms</text>
-  <rect x="278.67" y="74.05" width="8" height="8" fill="#1b1b1f" stroke="#ffb547" stroke-width="1.5"/>
-  <text x="282.67" y="68.05" text-anchor="middle" class="data-label" fill="#ffb547">20.5 s</text>
-  <text x="282.67" y="94.05" text-anchor="middle" class="note" fill="#98989f">saturated</text>
-  <rect x="441.33" y="69.57" width="8" height="8" fill="#1b1b1f" stroke="#ffb547" stroke-width="1.5"/>
-  <text x="445.33" y="91.57" text-anchor="middle" class="data-label" fill="#ffb547">28.2 s</text>
-  <text x="445.33" y="103.57" text-anchor="middle" class="note" fill="#98989f">saturated</text>
-  <rect x="604" y="69.4" width="8" height="8" fill="#1b1b1f" stroke="#ffb547" stroke-width="1.5"/>
-  <text x="608" y="91.4" text-anchor="middle" class="data-label" fill="#ffb547">28.6 s</text>
-  <text x="608" y="103.4" text-anchor="middle" class="note" fill="#98989f">saturated</text>
+  <polyline fill="none" stroke="#5c73e7" stroke-width="1.5" points="120,245.24 282.67,231.92 445.33,215.7 608,201.82"/>
+  <circle cx="120" cy="245.24" r="4" fill="#5c73e7" stroke="#5c73e7" stroke-width="1.5"/>
+  <text x="120" y="235.24" text-anchor="middle" class="data-label" fill="#5c73e7">0.12 ms</text>
+  <circle cx="282.67" cy="231.92" r="4" fill="#5c73e7" stroke="#5c73e7" stroke-width="1.5"/>
+  <text x="282.67" y="221.92" text-anchor="middle" class="data-label" fill="#5c73e7">0.32 ms</text>
+  <circle cx="445.33" cy="215.7" r="4" fill="#5c73e7" stroke="#5c73e7" stroke-width="1.5"/>
+  <text x="445.33" y="205.7" text-anchor="middle" class="data-label" fill="#5c73e7">1.02 ms</text>
+  <circle cx="608" cy="201.82" r="4" fill="#5c73e7" stroke="#5c73e7" stroke-width="1.5"/>
+  <text x="608" y="191.82" text-anchor="middle" class="data-label" fill="#5c73e7">2.77 ms</text>
+  <polyline fill="none" stroke="#ffb547" stroke-width="1.5" stroke-dasharray="6 3" points="120,88.2 282.67,76.05 445.33,73.28 608,73.19"/>
+  <rect x="116" y="84.2" width="8" height="8" fill="#1b1b1f" stroke="#ffb547" stroke-width="1.5"/>
+  <text x="120" y="78.2" text-anchor="middle" class="data-label" fill="#ffb547">9.9 s</text>
+  <text x="120" y="104.2" text-anchor="middle" class="note" fill="#98989f">saturated</text>
+  <rect x="278.67" y="72.05" width="8" height="8" fill="#1b1b1f" stroke="#ffb547" stroke-width="1.5"/>
+  <text x="282.67" y="94.05" text-anchor="middle" class="data-label" fill="#ffb547">23.6 s</text>
+  <text x="282.67" y="106.05" text-anchor="middle" class="note" fill="#98989f">saturated</text>
+  <rect x="441.33" y="69.28" width="8" height="8" fill="#1b1b1f" stroke="#ffb547" stroke-width="1.5"/>
+  <text x="445.33" y="91.28" text-anchor="middle" class="data-label" fill="#ffb547">28.8 s</text>
+  <text x="445.33" y="103.28" text-anchor="middle" class="note" fill="#98989f">saturated</text>
+  <rect x="604" y="69.19" width="8" height="8" fill="#1b1b1f" stroke="#ffb547" stroke-width="1.5"/>
+  <text x="608" y="91.19" text-anchor="middle" class="data-label" fill="#ffb547">29.0 s</text>
+  <text x="608" y="103.19" text-anchor="middle" class="note" fill="#98989f">saturated</text>
   <text x="24" y="344" class="note">Log10 scale; values ≤ 0.01 ms (measurement noise) clamped to 0.01 ms floor. Hollow markers indicate saturated runs.</text>
-  <text x="24" y="362" class="footer">v0.5.0 · LiteLLM 1.111.0 · 2026-11-30 · 12th Gen Intel(R) Core(TM) i7-12700, 4 gateway cores</text>
+  <text x="24" y="362" class="footer">v0.6.1 · LiteLLM 1.115.0 · 2026-12-25 · AMD Ryzen 5 5500GT with Radeon Graphics, 4 gateway cores</text>
 </svg>

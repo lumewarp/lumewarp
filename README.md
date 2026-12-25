@@ -45,13 +45,15 @@ the list of what is implemented and what is deferred.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/public/charts/overhead-p99-dark.svg">
-  <img src="docs/public/charts/overhead-p99-light.svg" alt="p99 latency overhead from 300 to 10,000 RPS: Lumewarp stays at or below 0.36 ms, while LiteLLM is 560 ms at 300 RPS and saturates at 20.5 to 28.6 s from 1,000 RPS on" width="688">
+  <img src="docs/public/charts/overhead-p99-light.svg" alt="p99 latency overhead from 300 to 10,000 RPS: Lumewarp rises from 0.12 ms to 2.77 ms, while LiteLLM saturates at 9.9 s at 300 RPS and 23.6 to 29.0 s from 1,000 RPS on" width="688">
 </picture>
 
-On the v0.5.0 baseline (one 20-thread i7-12700 workstation under WSL2; not a target
-for other hardware), at 10,000 RPS Lumewarp adds 0.36 ms at p99 with 0 errors on four
-cores, while LiteLLM 1.111.0 on the same four cores tops out near 461 rps; at 100 RPS
-the p50 overhead is 0.52 ms against 7.22 ms. See the
+On the current baseline (one 12-thread Ryzen 5 5500GT, the bench in Docker; not a
+target for other hardware), at 10,000 RPS Lumewarp holds the rate with 0 errors and
+adds 2.77 ms at p99 on four cores, while LiteLLM 1.115.0 on the same four cores tops
+out near 300 rps; at 100 RPS the p50 overhead is 0.19 ms against 10.99 ms. On
+`/v1/messages`, LiteLLM's Rust gateway holds 1,000 RPS and serves about 470 to
+570 rps above it. See the
 [benchmark page](https://lumewarp.github.io/lumewarp/operations/benchmarks) for the
 other profiles and [bench/README.md](bench/README.md) for how to run them.
 

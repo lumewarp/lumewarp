@@ -639,17 +639,17 @@ deterministic light and dark SVGs:
 
 ```sh
 python3 bench/scripts/charts.py extract \
-  --full bench/results/p0-host-full \
-  --p50 bench/results/p0-host-p50-litellm \
-  --soak bench/results/p0-host-soak
+  --full /var/tmp/lumewarp-bench/results/20261225T073354Z \
+  --p50 /var/tmp/lumewarp-bench/results/20261225T091332Z \
+  --soak /var/tmp/lumewarp-bench/results/20261225T121420Z
 python3 bench/scripts/charts.py render
 python3 bench/scripts/charts.py render --check
 python3 bench/scripts/charts.py --selftest
 ```
 
-`docs/public/charts/data/bench.json` is the committed data (from the v0.5.0
-baseline runs) and `docs/public/charts/<name>-{light,dark}.svg` are generated
-from it for `overhead-p99`, `throughput`, `low-load`, `resources` and
+`docs/public/charts/data/bench.json` is the committed data (from the Docker-mode
+baseline runs of 2026-12-25) and `docs/public/charts/<name>-{light,dark}.svg` are
+generated from it for `overhead-p99`, `throughput`, `low-load`, `resources` and
 `soak-memory`. When the full run has the `/v1/messages` scenarios
 (`BENCH_MESSAGES=1`, see above), `extract` also keeps `messages_nonstream`,
 `messages_stream` and the Rust gateway's settings, and `render` adds

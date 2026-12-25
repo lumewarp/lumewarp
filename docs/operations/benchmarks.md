@@ -9,20 +9,21 @@ this page maps the measurements to the question each one answers.
 
 ## Headline numbers
 
-From the v0.5.0 baseline on the 20-thread WSL2 workstation described under [Baseline](#baseline)
-(not a target for other hardware):
+From the baseline on the 12-thread Ryzen 5 5500GT described under [Baseline](#baseline),
+in Docker mode (not a target for other hardware):
 
 | Measure | Result |
 | --- | --- |
-| Non-stream, 10,000 RPS, four cores | 9,990 rps, 0 errors, p99 overhead 0.36 ms |
-| Same four cores, LiteLLM offered 10,000 RPS | 461 rps, 38.6% errors, saturated |
-| Stream, 1,000 concurrent | 3,705 rps, 0 errors, TTFT overhead p99 1.47 ms |
-| 50,000 held SSE streams | 50,000 open, 0 errors, 1,826 MiB PSS, steady TTFT p50 51.8 ms |
-| 1 h soak at 1,000 RPS | flat, last-75% slope 3.40 MB/h, 0 errors |
-| Config propagation p99, small / 10k keys | 242 / 799 ms |
-| Overhead p50 at 100 RPS, mock 0 / 50 ms | 0.52 / 0.44 ms (the 0.1 ms gate is not met on this host) |
+| Non-stream, 10,000 RPS, four cores | 9,990 rps, 0 errors, p99 overhead 2.77 ms |
+| Same four cores, LiteLLM offered 10,000 RPS | 309 rps, 29.2% errors, saturated |
+| Stream, 1,000 concurrent | 3,680 rps, 0 errors, TTFT overhead p99 2.37 ms |
+| `/v1/messages`, 1,000 RPS: Lumewarp / LiteLLM Rust gateway | p99 overhead 0.12 ms / 1.1 s, both 1,000 rps |
+| 50,000 held SSE streams | 50,000 open, 0 errors, 1,878 MiB anon, steady TTFT p50 51.7 ms |
+| 1 h soak at 1,000 RPS | last-75% slope 4.76 MB/h, 0 errors |
+| Config propagation p99, small / 10k keys | 243 / 1,080 ms |
+| Overhead p50 at 100 RPS, mock 0 / 50 ms | 0.19 / 0.24 ms (the 0.1 ms gate is not met on this host) |
 
-<BenchChart name="overhead-p99" alt="p99 latency overhead from 300 to 10,000 RPS: Lumewarp stays at or below 0.36 ms, while LiteLLM is 560 ms at 300 RPS and saturates at 20.5 to 28.6 s from 1,000 RPS on." caption="p99 latency overhead above the direct mock at 300–10,000 RPS (median of three repetitions). Values at or below 0.01 ms are clamped to the 0.01 ms floor; saturated LiteLLM points are marked." />
+<BenchChart name="overhead-p99" alt="p99 latency overhead from 300 to 10,000 RPS: Lumewarp rises from 0.12 ms to 2.77 ms, while LiteLLM saturates at 9.9 s at 300 RPS and 23.6 to 29.0 s from 1,000 RPS on." caption="p99 latency overhead above the direct mock at 300–10,000 RPS (median of three repetitions). Values at or below 0.01 ms are clamped to the 0.01 ms floor; saturated LiteLLM points are marked." />
 
 The rest of this page explains each profile, how to run it, and how to read and compare
 results.
@@ -321,21 +322,19 @@ python3 bench/scripts/ci_check.py --results-dir bench/results/<RUN_ID>
 
 The charts on this page are generated from the committed data file
 `docs/public/charts/data/bench.json`, which holds the numbers extracted from the
-three v0.5.0 baseline runs (`p0-host-full`, `p0-host-p50-litellm`,
-`p0-host-soak`; the run directories themselves are local, under the gitignored
-`bench/results/`). `bench/scripts/charts.py` (Python ≥ 3.10, stdlib only) writes
+three baseline runs (`20261225T073354Z`, `20261225T091332Z`,
+`20261225T121420Z`; the run directories themselves stay on the bench machine). `bench/scripts/charts.py` (Python ≥ 3.10, stdlib only) writes
 the data and renders each chart as a light and a dark SVG under
 `docs/public/charts/` (`<name>-light.svg`, `<name>-dark.svg`). A full run with
 the `/v1/messages` scenarios also yields `messages-overhead-p99` and
-`messages-throughput`, which add LiteLLM's Rust gateway; the v0.5.0 baseline
-predates them, so this page does not show them yet.
+`messages-throughput`, which add LiteLLM's Rust gateway.
 
 ```bash
 # Extract the compact data from the run directories
 python3 bench/scripts/charts.py extract \
-  --full bench/results/p0-host-full \
-  --p50 bench/results/p0-host-p50-litellm \
-  --soak bench/results/p0-host-soak
+  --full /var/tmp/lumewarp-bench/results/20261225T073354Z \
+  --p50 /var/tmp/lumewarp-bench/results/20261225T091332Z \
+  --soak /var/tmp/lumewarp-bench/results/20261225T121420Z
 # Render the light and dark SVGs from bench.json
 python3 bench/scripts/charts.py render
 # Verify the committed SVGs match bench.json without writing
@@ -381,64 +380,98 @@ worktrees, servers and scratch directory are removed on exit.
 
 ## Baseline
 
-The P0 baseline was recorded on 2026-11-30 from `bench/` run artifacts at
-`v0.5.0-13-gf2cb7f9`. The machine was a workstation, not a dedicated bench
-host: a 20-thread i7-12700 with 64 GB of memory under WSL2 (fingerprint
-`a8ba86de1234`), with the default CPU sets (gateway 0-3, upstream 4-5, db 6,
-control plane 7, load 8-19). Other services were running on it, so treat these
-numbers as this machine's reference rather than a target for other hardware.
+The baseline was recorded on 2026-12-25 at `v0.6.1-6-g65ab583` with LiteLLM
+1.115.0. The machine is not a dedicated bench host: a 12-thread AMD Ryzen 5
+5500GT with 17.4 GiB of memory on Debian 12 (kernel 6.12, `amd-pstate-epp` with
+the `performance` governor, fingerprint `a892a216a9d4`), which runs other
+services as well, with the default CPU sets (gateway 0-3, upstream 4-5, db 6,
+control plane 7, load 8-11). `--full`, `--p50`, `--soak` and `--sse50k` ran in
+Docker mode; config propagation and feature costs ran in the container runtime
+with the images that `docker-bench.sh prepare` built from the same commit. Treat
+these numbers as this machine's reference rather than a target for other
+hardware.
 
 ### Lumewarp and LiteLLM
 
 Both gateways had the same four cores (0-3), LiteLLM with 4 workers in
-quickstart mode with its own Postgres, against the same mock upstream (50 ms unless a row says otherwise).
-Overhead is the latency through the gateway minus the latency direct to the
-mock at the same offered load, the median of three repetitions. Lumewarp ran
-on the host runtime, and the 100 RPS rows come from one `--p50` run with
-`BENCH_LITELLM=1`; a second run with `BENCH_RUNTIME=container` gave the same
-Lumewarp numbers within noise.
+quickstart mode with its own Postgres and Lumewarp in control-plane mode, both
+with client keys, against the same mock upstream (50 ms unless a row says
+otherwise). Overhead is the latency through the gateway minus the latency direct
+to the mock at the same offered load, the median of three repetitions. The
+100 RPS rows come from one `--p50` run with `BENCH_LITELLM=1` (standalone
+Lumewarp and nodb LiteLLM, no client auth). Memory is the container's `anon`.
 
 | Measure | Lumewarp | LiteLLM |
 | --- | --- | --- |
-| Non-stream, 300 RPS: achieved rps, errors, overhead p99 | 300, 0%, 0.08 ms | 300, 0%, 560 ms |
-| Non-stream, 1000 RPS (A6): achieved rps, errors, overhead p99 | 1000, 0%, 0.00 ms | 327, 0%, 20.5 s (saturated) |
-| Non-stream, 5000 RPS: achieved rps, errors, overhead p99 | 4997, 0%, 0.03 ms | 304, 6.4%, 28.2 s (saturated) |
-| Non-stream, 10000 RPS: achieved rps, errors, overhead p99 | 9990, 0%, 0.36 ms | 461, 38.6%, 28.6 s (saturated) |
-| Stream, 1000 concurrent: rps, errors, TTFT overhead p99 | 3705, 0%, 1.47 ms | 136, 1.5%, 9.9 s |
-| CPU at its highest load (of one core) | about 100% at 10000 RPS | about 395%, every core busy from 300 RPS |
-| Memory | about 180 MiB (PSS) | about 5.1 GiB (anon) |
-| Overhead p50 at 100 RPS, mock 0 / 50 ms | 0.52 / 0.44 ms | 7.22 / 7.84 ms |
-| Overhead p99 at 100 RPS, mock 0 / 50 ms | 0.89 / 0.68 ms | 9.26 / 14.56 ms |
+| Non-stream, 300 RPS: achieved rps, errors, overhead p99 | 300, 0%, 0.12 ms | 205, 0%, 9.9 s (saturated) |
+| Non-stream, 1000 RPS (A6): achieved rps, errors, overhead p99 | 1000, 0%, 0.32 ms | 220, 0%, 23.6 s (saturated) |
+| Non-stream, 5000 RPS: achieved rps, errors, overhead p99 | 4998, 0%, 1.02 ms | 195, 8.8%, 28.8 s (saturated) |
+| Non-stream, 10000 RPS: achieved rps, errors, overhead p99 | 9990, 0%, 2.77 ms | 309, 29.2%, 29.0 s (saturated) |
+| Stream, 1000 concurrent: rps, errors, TTFT overhead p99 | 3680, 0%, 2.37 ms | 105, 0%, 12.2 s |
+| CPU at its highest load (of one core) | about 85% at 10000 RPS | about 390%, every core busy from 300 RPS |
+| Memory | about 200 MiB | about 4.2 GiB |
+| Overhead p50 at 100 RPS, mock 0 / 50 ms | 0.19 / 0.24 ms | 10.99 / 12.13 ms |
+| Overhead p99 at 100 RPS, mock 0 / 50 ms | 0.23 / 0.30 ms | 19.81 / 22.78 ms |
 
-A6 passes: Lumewarp's overhead p99 at 1000 RPS is within its threshold, and
-LiteLLM cannot hold that rate on four cores. The p50 gate (< 0.1 ms at
-100 RPS) is not met on this machine: the same gateway shows an overhead p50
-of 0.02 to 0.19 ms between 1000 and 10000 RPS, and the low-load cause has not
-been established yet.
+A6 passes: Lumewarp's overhead p99 at 1000 RPS is 0.32 ms (0.27 to 0.40 ms
+across the repetitions), and LiteLLM cannot hold 300 RPS on four cores. Above
+1000 RPS Lumewarp's p99 overhead passes 1 ms on this machine (1.02 ms at 5000,
+2.77 ms at 10000 RPS, where the gateway uses about 85% of one core). The p50
+gate (< 0.1 ms at 100 RPS) is not met here either, and the low-load cause has
+not been established yet.
 
-<BenchChart name="throughput" alt="Achieved throughput vs offered load from 300 to 10,000 RPS: Lumewarp reaches 9,990 RPS with 0 errors at 10,000 RPS, while LiteLLM reaches 461 RPS with 38.6% errors." caption="Achieved RPS against offered load. Lumewarp holds the offered rate through 10,000 RPS; LiteLLM saturates above 300 RPS and serves 304–461 RPS at the higher offered rates." />
+<BenchChart name="throughput" alt="Achieved throughput vs offered load from 300 to 10,000 RPS: Lumewarp reaches 9,990 RPS with 0 errors at 10,000 RPS, while LiteLLM reaches 309 RPS with 29.2% errors." caption="Achieved RPS against offered load. Lumewarp holds the offered rate through 10,000 RPS; LiteLLM saturates below 300 RPS and serves 195–309 RPS at the higher offered rates." />
 
-<BenchChart name="low-load" alt="Low-load latency overhead at 100 RPS: with a 0 ms mock, Lumewarp p50 0.52 ms and p99 0.89 ms against LiteLLM p50 7.22 ms and p99 9.26 ms; with a 50 ms mock, Lumewarp p50 0.44 ms and p99 0.68 ms against LiteLLM p50 7.84 ms and p99 14.56 ms." caption="Latency overhead at 100 RPS over 600 s with mock latency 0 ms and 50 ms. The p50 gate (0.1 ms) is not met on this host." />
+<BenchChart name="low-load" alt="Low-load latency overhead at 100 RPS: with a 0 ms mock, Lumewarp p50 0.19 ms and p99 0.23 ms against LiteLLM p50 10.99 ms and p99 19.81 ms; with a 50 ms mock, Lumewarp p50 0.24 ms and p99 0.30 ms against LiteLLM p50 12.13 ms and p99 22.78 ms." caption="Latency overhead at 100 RPS over 600 s with mock latency 0 ms and 50 ms. The p50 gate (0.1 ms) is not met on this host." />
 
-<BenchChart name="resources" alt="Resource usage at peak sustained load: Lumewarp 98.4% of one core and 195 MiB PSS at 10,000 RPS; LiteLLM 394.4% of one core and 5,107 MiB anon at 300 RPS." caption="Gateway CPU (average percent of one core) and peak memory at each gateway's highest sustained offered load: Lumewarp at 10,000 RPS, LiteLLM at 300 RPS. Container memory is the cgroup's anon; host memory is PSS." />
+<BenchChart name="resources" alt="Resource usage at peak sustained load: Lumewarp 84.8% of one core and 200 MiB anon at 10,000 RPS; LiteLLM 391.3% of one core and 4,185 MiB anon at 300 RPS." caption="Gateway CPU (average percent of one core) and peak memory at each gateway's highest sustained offered load: Lumewarp at 10,000 RPS, LiteLLM at 300 RPS. Container memory is the cgroup's anon; host memory is PSS." />
+
+### `/v1/messages` and LiteLLM's Rust gateway
+
+The same full run measured `POST /v1/messages` on Lumewarp (passed through to a
+`vllm` upstream), LiteLLM on Python and the same LiteLLM image with
+`LITELLM_RUST_FIRST=true`, where its Rust gateway answers (checked by the
+`x-litellm-gateway: rust` response header). These rows are informational and
+not part of A6. The Rust gateway had the same four cores.
+
+| Measure | Lumewarp | LiteLLM Rust | LiteLLM Python |
+| --- | --- | --- | --- |
+| Non-stream, 300 RPS: rps, overhead p99 | 300, 0.06 ms | 300, 2.33 ms | 209, 9.4 s (saturated) |
+| Non-stream, 1000 RPS: rps, overhead p99 | 1000, 0.12 ms | 1000, 1.1 s | 204, 24.1 s (saturated) |
+| Non-stream, 5000 RPS: rps, errors | 4998, 0% | 467, 0% (saturated) | 198, 5.2% (saturated) |
+| Non-stream, 10000 RPS: rps, errors | 9990, 0% | 572, 9.2% (saturated) | 348, 24.0% (saturated) |
+| Stream, 100 concurrent: TTFT overhead p99 | below noise (−0.13 ms) | 10.4 ms | 20.7 s |
+| Stream, 1000 concurrent: rps, TTFT overhead p99 | 3669, 4.80 ms | 1185, 388 ms | 128, 9.5 s |
+| Memory | about 200 MiB | about 4.3 to 4.7 GiB | about 3.4 to 4.0 GiB |
+
+The Rust gateway holds 1000 RPS but not steadily: its overhead p99 there was
+0.85 to 2.66 s across the three repetitions, and it serves about 470 to
+570 RPS when offered more. In the non-stream scenarios it averaged about 140% of one core of
+the 400% its four cores allow.
+
+<BenchChart name="messages-overhead-p99" alt="p99 latency overhead of POST /v1/messages from 300 to 10,000 RPS: Lumewarp stays at or below 0.47 ms; LiteLLM's Rust gateway is 2.33 ms at 300 RPS, 1.1 s at 1,000 RPS and saturates at 24.7 to 26.3 s; LiteLLM on Python saturates at 9.4 to 28.9 s." caption="p99 latency overhead of POST /v1/messages above the direct mock (median of three repetitions). Values at or below 0.01 ms are clamped to the 0.01 ms floor; hollow markers are saturated." />
+
+<BenchChart name="messages-throughput" alt="Achieved throughput of POST /v1/messages vs offered load: Lumewarp reaches 9,990 RPS at 10,000 RPS; LiteLLM's Rust gateway holds 1,000 RPS and then serves 467 and 572 RPS; LiteLLM on Python serves 198 to 348 RPS." caption="Achieved RPS of POST /v1/messages against offered load, with error rates above 1%." />
 
 ### Lumewarp only
 
 These profiles have no LiteLLM counterpart: `--sse50k` and `--soak` run
 Lumewarp only, and config propagation and feature costs measure Lumewarp's own
-control plane and features. Host memory is PSS; container memory is the
-cgroup's `anon`.
+control plane and features. Memory is the container's `anon`.
 
-| Measure | Host | Container | Gate |
+| Measure | Result | Runtime | Gate |
 | --- | --- | --- | --- |
-| 50k held SSE streams | 50,000 open, 0 errors, 1826 MiB, steady TTFT p50 51.8 ms | 50,000 open, 0 errors, 1862 MiB, steady TTFT p50 51.9 ms | pass (< 2 GiB) |
-| Soak, 1000 RPS for 1 h | 8.6 to 27.8 MiB, last-75% slope 3.40 MB/h, 0 errors | 13.2 to 19.8 MiB, last-75% slope 2.63 MB/h, 0 errors | pass (< 5 MB/h) |
-| Config propagation p99, small / 10k keys | 242 / 799 ms | 241 / 850 ms | pass (< 2000 ms) |
-| Feature costs at 1000 RPS, largest Δp99 | 0.13 ms | 0.18 ms | informational |
+| 50k held SSE streams | 50,000 open, 0 errors, 1878 MiB, steady TTFT p50 51.7 ms | Docker mode | pass (< 2 GiB) |
+| Soak, 1000 RPS for 1 h | 14.0 to 21.0 MiB, last-75% slope 4.76 MB/h, 0 errors | Docker mode | pass (< 5 MB/h) |
+| Config propagation p99, small / 10k keys | 243 / 1080 ms | container | pass (< 2000 ms) |
+| Feature costs at 1000 RPS, largest Δp99 | 0.06 ms | container | informational |
 
-In the feature-cost runs, the control-plane variants (key auth and usage)
-raise gateway CPU from about 18% to about 29% of one core at 1000 RPS with no
-measurable latency difference, and the WASM router adds about 20 MiB of
-memory.
+The soak's memory is flat except for one step of about 2 MiB at 36 minutes,
+which accounts for most of its slope. In the 10k-key propagation runs most of
+the time is publish to apply (p99 907 ms), the gateway taking in the larger
+snapshot. In the feature-cost runs, the control-plane variants (key auth and
+usage) raise gateway CPU from about 8.5% to about 15% of one core at 1000 RPS
+with no measurable latency difference; the WASM router and the WASM guardrail
+each add about 12 to 14 MiB of memory, and the guardrail about 3% of one core.
 
-<BenchChart name="soak-memory" alt="Lumewarp PSS memory over a 60-minute soak at 1,000 RPS: 8.6 MiB at start, 27.8 MiB at end, maximum 28.3 MiB, last-75% slope 3.40 MB/h." caption="Lumewarp PSS across the 60-minute soak at 1,000 RPS, downsampled to 30 s; last-75% slope 3.40 MB/h against the 5 MB/h gate, with 0% errors." />
+<BenchChart name="soak-memory" alt="Lumewarp anon memory over a 60-minute soak at 1,000 RPS: 14.0 MiB at start, 21.0 MiB at end, maximum 21.4 MiB, last-75% slope 4.76 MB/h." caption="Lumewarp anon memory across the 60-minute soak at 1,000 RPS, downsampled to 30 s; last-75% slope 4.76 MB/h against the 5 MB/h gate, with 0% errors." />
