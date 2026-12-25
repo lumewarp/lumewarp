@@ -46,6 +46,7 @@ import math
 import os
 import re
 import secrets
+import shutil
 import signal
 import socket
 import statistics
@@ -257,6 +258,16 @@ def default_runtime(env: dict[str, str] | None = None) -> str:
     return (env.get("BENCH_RUNTIME") or "").strip() or "host"
 
 
+def host_uid_gid(env: dict[str, str] | None = None) -> tuple[int, int]:
+    """Host uid/gid for sibling gateway containers (honours BENCH_HOST_UID/GID)."""
+    env = os.environ if env is None else env
+    uid_raw = (env.get("BENCH_HOST_UID") or "").strip()
+    gid_raw = (env.get("BENCH_HOST_GID") or "").strip()
+    uid = int(uid_raw) if uid_raw.isdigit() else os.getuid()
+    gid = int(gid_raw) if gid_raw.isdigit() else os.getgid()
+    return uid, gid
+
+
 def env_flags(names) -> list[str]:
     """`-e NAME` pairs: docker copies each value from its own environment."""
     out: list[str] = []
@@ -389,7 +400,10 @@ def free_port() -> int:
 
 
 def port_free(port: int) -> bool:
+    # SO_REUSEADDR, as the gateway's own listener uses: only a live listener
+    # makes the port busy, not TIME_WAIT sockets a stopped run left behind.
     with socket.socket() as sock:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             sock.bind(("127.0.0.1", port))
         except OSError:
@@ -1139,6 +1153,36 @@ class Harness:
                 {"upstream_id": upstream["id"], "upstream_model": "mock-embedding"},
             )
             embedding_id = embedding["id"]
+        messages_id = None
+        messages_model = getattr(self.args, "messages_model", None)
+        if messages_model:
+            # /v1/messages passes through natively only to a `vllm` upstream (an
+            # `openai_compatible` one would translate it to /chat/completions).
+            # Called name == upstream_model, so the response is not rewritten.
+            vllm = self.session.post(
+                "/upstreams",
+                {
+                    "name": "mock-vllm",
+                    "kind": "vllm",
+                    "base_url": self.args.mock_url,
+                    "api_key": "sk-mock",
+                    "zone": ZONE,
+                },
+            )
+            messages = self.session.post(
+                "/models",
+                {
+                    "name": messages_model,
+                    "model_type": "llm",
+                    "price_input_nano_usd_per_mtok": 1_000_000_000,
+                    "price_output_nano_usd_per_mtok": 2_000_000_000,
+                },
+            )
+            self.session.put(
+                f"/models/{messages['id']}/deployments/{ZONE}",
+                {"upstream_id": vllm["id"], "upstream_model": messages_model},
+            )
+            messages_id = messages["id"]
         service_account = self.session.post(
             f"/teams/{team['id']}/service-accounts", {"name": "bench"}
         )
@@ -1162,6 +1206,7 @@ class Harness:
             "upstream_id": upstream["id"],
             "llm_model_id": llm["id"],
             "embedding_model_id": embedding_id,
+            "messages_model_id": messages_id,
             "service_account_id": service_account["id"],
             "key_ids": [key["id"] for key in keys],
             "keys": keys,
@@ -1233,17 +1278,28 @@ COMMIT;
 
     def _start_gateway_container(self) -> None:
         # Created by the caller (not dockerd) so it stays owned by the host user.
-        (self.state_dir / "gateway-state").mkdir(parents=True, exist_ok=True)
+        state_path = self.state_dir / "gateway-state"
+        state_path.mkdir(parents=True, exist_ok=True)
+        uid, gid = host_uid_gid()
+        if os.getuid() == 0 and (uid != 0 or gid != 0):
+            os.chown(state_path, uid, gid)
+        llm_middleware_mount = self.llm_middleware_dir
+        if os.environ.get("BENCH_IN_DOCKER") == "1" and llm_middleware_mount is not None:
+            # Stage under state_dir (on the host-shared mount) so sibling
+            # containers can bind-mount it when the runner runs in Docker.
+            staged = self.state_dir / "llm-middleware"
+            shutil.copytree(llm_middleware_mount, staged, dirs_exist_ok=True)
+            llm_middleware_mount = staged
         argv = docker_gateway_argv(
             image=self.gateway_image,
             name=self.gateway_container_name,
-            uid=os.getuid(),
-            gid=os.getgid(),
+            uid=uid,
+            gid=gid,
             cpuset=self.args.cpuset_gateway,
             state_dir=self.state_dir,
             grpc_port=self.grpc_port,
             shared_limits_url=self.shared_limits_url,
-            llm_middleware_dir=self.llm_middleware_dir,
+            llm_middleware_dir=llm_middleware_mount,
         )
         self._run_detached(argv, self.gateway_env, self.gateway_container_name, "gateway", "gateway.log")
         wait_http(
@@ -1451,6 +1507,11 @@ def build_parser() -> argparse.ArgumentParser:
     up.add_argument("--pg-port", type=int, default=None)
     up.add_argument("--keys", type=int, default=0)
     up.add_argument("--embedding", action="store_true")
+    up.add_argument(
+        "--messages-model",
+        default=None,
+        help="also seed this llm model on a `vllm` upstream for /v1/messages",
+    )
     up.add_argument("--auth-keys", type=int, default=1)
     up.add_argument(
         "--runtime",

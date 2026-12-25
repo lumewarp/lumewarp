@@ -36,7 +36,7 @@ in-memory healthy set, the same one its built-in strategies use.
 
 Selftest (no proxy, no network):
 
-    uvx --from 'litellm[proxy]==1.111.0' python -I \\
+    uvx --from 'litellm[proxy]==1.115.0' python -I \\
         bench/litellm/cheapest_first_strategy.py --selftest
 """
 

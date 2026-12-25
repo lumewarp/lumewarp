@@ -1,0 +1,45 @@
+# LiteLLM proxy config for the `litellm-rust` target (BENCH_MESSAGES=1).
+#
+# The same image and quickstart setup as config-quickstart.yaml (throwaway
+# Postgres, LITELLM_MASTER_KEY / LITELLM_SALT_KEY from the environment, a
+# virtual key, spend logs on), started with LITELLM_RUST_FIRST=true so the Rust
+# gateway answers the requests it supports. In this version that is
+# `POST /v1/messages` for Claude models on the Anthropic provider; every other
+# request is forwarded to the Python workers. run.sh checks the response header
+# `x-litellm-gateway: rust` before measuring and after the last scenario.
+#
+# Differences from config-quickstart.yaml, each required by the Rust path (with
+# either setting every request answers `x-litellm-gateway: python;
+# reason=settings`):
+#   - no `litellm_settings.turn_off_message_logging`
+#   - no `general_settings.disable_error_logs`
+#   - `num_retries: 0` under `router_settings` (under `litellm_settings` it
+#     has the same effect on Python but turns the Rust path off)
+# The model is named after a Claude model in LiteLLM's bundled cost map:
+# with a name it cannot price, the Rust spend writer logs "cost tracking
+# failed" and writes no row, and pricing given in `model_info` sends the
+# request to Python (`reason=model`). The mock answers any model name.
+#
+# run.sh templates the mock port (Anthropic `api_base` has no /v1: the
+# provider appends /v1/messages) and mounts this file read-only.
+#
+# Pinned version: docker.litellm.ai/berriai/litellm:v1.115.0 (LITELLM_VERSION
+# in bench/scripts/run.sh; update both together).
+model_list:
+  - model_name: claude-sonnet-4-5
+    litellm_params:
+      model: anthropic/claude-sonnet-4-5
+      api_base: http://127.0.0.1:9000
+      api_key: sk-mock
+
+litellm_settings:
+  request_timeout: 600
+
+router_settings:
+  num_retries: 0
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
+  store_model_in_db: true
+  background_health_checks: false
+  health_check_interval: 0

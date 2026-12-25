@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="688" height="368" viewBox="0 0 688 368" role="img" aria-labelledby="throughput-light-title throughput-light-desc">
+  <title id="throughput-light-title">Achieved Throughput vs. Offered Load</title>
+  <desc id="throughput-light-desc">Achieved throughput vs. offered load from 300 to 10000 RPS. At 10000 RPS, Lumewarp achieves 9,990 RPS (0.0% errors) while LiteLLM achieves 309 RPS (29.2% errors).</desc>
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+    .title { font-size: 14px; font-weight: 600; fill: #3c3c43; }
+    .axis-label { font-size: 12px; fill: #67676c; }
+    .tick { font-size: 11px; fill: #67676c; }
+    .legend { font-size: 12px; fill: #3c3c43; }
+    .data-label { font-size: 11px; font-weight: 500; }
+    .note { font-size: 10.5px; fill: #67676c; }
+    .footer { font-size: 10.5px; fill: #67676c; }
+  </style>
+  <rect x="0" y="0" width="688" height="368" rx="8" fill="#ffffff"/>
+  <text x="24" y="28" class="title">Achieved Throughput vs. Offered Load</text>
+  <line x1="396" y1="24" x2="416" y2="24" stroke="#3a5ccc" stroke-width="1.5"/>
+  <circle cx="406" cy="24" r="3.5" fill="#3a5ccc"/>
+  <text x="422" y="28" class="legend">Lumewarp</text>
+  <line x1="492" y1="24" x2="512" y2="24" stroke="#b4690e" stroke-width="1.5" stroke-dasharray="5 3"/>
+  <rect x="499" y="21" width="6" height="6" fill="#b4690e"/>
+  <text x="518" y="28" class="legend">LiteLLM</text>
+  <line x1="576" y1="24" x2="596" y2="24" stroke="#929295" stroke-width="1.5" stroke-dasharray="3 3"/>
+  <text x="602" y="28" class="legend">Ideal</text>
+  <line x1="72" y1="272" x2="656" y2="272" stroke="#e2e2e3" stroke-width="1"/>
+  <text x="64" y="276" text-anchor="end" class="tick">0</text>
+  <line x1="72" y1="228.8" x2="656" y2="228.8" stroke="#e2e2e3" stroke-width="1"/>
+  <text x="64" y="232.8" text-anchor="end" class="tick">2k</text>
+  <line x1="72" y1="185.6" x2="656" y2="185.6" stroke="#e2e2e3" stroke-width="1"/>
+  <text x="64" y="189.6" text-anchor="end" class="tick">4k</text>
+  <line x1="72" y1="142.4" x2="656" y2="142.4" stroke="#e2e2e3" stroke-width="1"/>
+  <text x="64" y="146.4" text-anchor="end" class="tick">6k</text>
+  <line x1="72" y1="99.2" x2="656" y2="99.2" stroke="#e2e2e3" stroke-width="1"/>
+  <text x="64" y="103.2" text-anchor="end" class="tick">8k</text>
+  <line x1="72" y1="56" x2="656" y2="56" stroke="#e2e2e3" stroke-width="1"/>
+  <text x="64" y="60" text-anchor="end" class="tick">10k</text>
+  <line x1="72" y1="272" x2="656" y2="272" stroke="#67676c" stroke-width="1"/>
+  <line x1="72" y1="56" x2="72" y2="272" stroke="#67676c" stroke-width="1"/>
+  <line x1="120" y1="272" x2="120" y2="276" stroke="#67676c" stroke-width="1"/>
+  <text x="120" y="290" text-anchor="middle" class="tick">300</text>
+  <line x1="282.67" y1="272" x2="282.67" y2="276" stroke="#67676c" stroke-width="1"/>
+  <text x="282.67" y="290" text-anchor="middle" class="tick">1k</text>
+  <line x1="445.33" y1="272" x2="445.33" y2="276" stroke="#67676c" stroke-width="1"/>
+  <text x="445.33" y="290" text-anchor="middle" class="tick">5k</text>
+  <line x1="608" y1="272" x2="608" y2="276" stroke="#67676c" stroke-width="1"/>
+  <text x="608" y="290" text-anchor="middle" class="tick">10k</text>
+  <text x="364" y="308" text-anchor="middle" class="axis-label">Offered load (RPS)</text>
+  <text x="20" y="164" text-anchor="middle" class="axis-label" transform="rotate(-90 20 164)">Achieved throughput (RPS)</text>
+  <polyline fill="none" stroke="#929295" stroke-width="1.5" stroke-dasharray="4 4" points="120,265.52 282.67,250.4 445.33,164 608,56"/>
+  <polyline fill="none" stroke="#3a5ccc" stroke-width="1.5" points="120,265.52 282.67,250.4 445.33,164.05 608,56.21"/>
+  <circle cx="120" cy="265.52" r="4" fill="#3a5ccc" stroke="#3a5ccc" stroke-width="1.5"/>
+  <text x="120" y="255.52" text-anchor="middle" class="data-label" fill="#3a5ccc">300</text>
+  <circle cx="282.67" cy="250.4" r="4" fill="#3a5ccc" stroke="#3a5ccc" stroke-width="1.5"/>
+  <text x="276.67" y="240.4" text-anchor="middle" class="data-label" fill="#3a5ccc">1,000</text>
+  <circle cx="445.33" cy="164.05" r="4" fill="#3a5ccc" stroke="#3a5ccc" stroke-width="1.5"/>
+  <text x="439.33" y="154.05" text-anchor="middle" class="data-label" fill="#3a5ccc">4,998</text>
+  <circle cx="608" cy="56.21" r="4" fill="#3a5ccc" stroke="#3a5ccc" stroke-width="1.5"/>
+  <text x="602" y="46.21" text-anchor="end" class="data-label" fill="#3a5ccc">9,990</text>
+  <polyline fill="none" stroke="#b4690e" stroke-width="1.5" stroke-dasharray="6 3" points="120,267.58 282.67,267.25 445.33,267.79 608,265.32"/>
+  <rect x="116" y="263.58" width="8" height="8" fill="#ffffff" stroke="#b4690e" stroke-width="1.5"/>
+  <text x="112" y="271.58" text-anchor="end" class="data-label" fill="#b4690e" stroke="#ffffff" stroke-width="3" paint-order="stroke">205</text>
+  <rect x="278.67" y="263.25" width="8" height="8" fill="#ffffff" stroke="#b4690e" stroke-width="1.5"/>
+  <text x="290.67" y="271.25" text-anchor="start" class="data-label" fill="#b4690e" stroke="#ffffff" stroke-width="3" paint-order="stroke">220</text>
+  <rect x="441.33" y="263.79" width="8" height="8" fill="#ffffff" stroke="#b4690e" stroke-width="1.5"/>
+  <text x="445.33" y="255.79" text-anchor="middle" class="data-label" fill="#b4690e" stroke="#ffffff" stroke-width="3" paint-order="stroke">195</text>
+  <text x="445.33" y="242.79" text-anchor="middle" class="note" fill="#b8272c">8.8% err</text>
+  <rect x="604" y="261.32" width="8" height="8" fill="#ffffff" stroke="#b4690e" stroke-width="1.5"/>
+  <text x="608" y="253.32" text-anchor="middle" class="data-label" fill="#b4690e" stroke="#ffffff" stroke-width="3" paint-order="stroke">309</text>
+  <text x="608" y="240.32" text-anchor="middle" class="note" fill="#b8272c">29.2% err</text>
+  <text x="24" y="336" class="note">Hollow markers indicate saturated runs; error rates shown where &gt; 1%.</text>
+  <text x="24" y="354" class="footer">v0.6.1 · LiteLLM 1.115.0 · 2026-12-25 · AMD Ryzen 5 5500GT with Radeon Graphics, 4 gateway cores</text>
+</svg>

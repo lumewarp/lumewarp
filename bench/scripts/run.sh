@@ -99,6 +99,18 @@ Environment overrides (defaults):
                               called as mock-renamed, so every response goes through
                               the model scanner; reported against the lumewarp target
                               (the fast path) in the "Response rewrite" section
+  BENCH_MESSAGES=<1 in quickstart --quick/--full, else 0>
+                              1 adds POST /v1/messages scenarios (non-stream at
+                              MESSAGES_RATES, SSE at MESSAGES_STREAM_CONCURRENCIES)
+                              on four targets: direct, lumewarp (a `vllm` upstream,
+                              passed through), litellm (Python) and litellm-rust
+                              (the same image with LITELLM_RUST_FIRST=true and
+                              bench/litellm/config-rust.yaml); reported, not gated.
+                              Needs BENCH_LITELLM_MODE=quickstart
+  MESSAGES_RATES=<RATES>      offered RPS of the messages non-stream scenario
+  MESSAGES_STREAM_CONCURRENCIES=<STREAM_CONCURRENCIES>
+                              concurrency of the messages stream scenario
+  LITELLM_RUST_PORT=4002      litellm-rust listen port
   BENCH_EMBED_BYTES=0         >0 adds non-stream POST /v1/embeddings with a response of
                               at least this many bytes (model after data), on direct
                               and the lumewarp targets only
@@ -138,7 +150,7 @@ Environment overrides (defaults):
   BENCH_POLICY_RUN=           (internal) set by the driver; off/cheapest-first
   LUMEWARP_ROUTER_PLUGIN_DIR=  plugin directory used with BENCH_POLICY=cheapest-first
                               (default gateway/target/plugins/router)
-  LITELLM_VERSION=1.111.0     LiteLLM pin (image tag and uvx package; must match
+  LITELLM_VERSION=1.115.0     LiteLLM pin (image tag and uvx package; must match
                               bench/litellm/config*.yaml)
   LITELLM_WORKERS=<gateway cores>  LiteLLM --num_workers (size of the gateway cpuset)
   DURATION_SECS               measured duration per scenario (profile default)
@@ -238,7 +250,7 @@ if [[ -z "${BENCH_LITELLM+x}" ]]; then
 fi
 BENCH_POLICY="${BENCH_POLICY:-off}"
 LUMEWARP_ROUTER_PLUGIN_DIR="${LUMEWARP_ROUTER_PLUGIN_DIR:-$REPO_ROOT/gateway/target/plugins/router}"
-LITELLM_VERSION="${LITELLM_VERSION:-1.111.0}"
+LITELLM_VERSION="${LITELLM_VERSION:-1.115.0}"
 BENCH_LITELLM_MODE="${BENCH_LITELLM_MODE:-}"
 LITELLM_IMAGE="${LITELLM_IMAGE:-docker.litellm.ai/berriai/litellm:v${LITELLM_VERSION}}"
 LITELLM_PG_IMAGE="${LITELLM_PG_IMAGE:-postgres:16}"
@@ -247,6 +259,12 @@ LITELLM_HEALTH_TIMEOUT_SECS="${LITELLM_HEALTH_TIMEOUT_SECS:-300}"
 LITELLM_SPEND_WAIT_SECS="${LITELLM_SPEND_WAIT_SECS:-180}"
 LITELLM_SPEND_SETTLE_SECS="${LITELLM_SPEND_SETTLE_SECS:-60}"
 LITELLM_SETTLE_SECS="${LITELLM_SETTLE_SECS:-5}"
+LITELLM_RUST_PORT="${LITELLM_RUST_PORT:-4002}"
+BENCH_MESSAGES="${BENCH_MESSAGES:-}"
+# The /v1/messages model on every target: a Claude name LiteLLM's bundled cost
+# map prices (its Rust spend writer refuses an unknown one); the mock answers
+# any name.
+MESSAGES_MODEL="claude-sonnet-4-5"
 SSE50K_CONCURRENCY="${SSE50K_CONCURRENCY:-50000}"
 SSE50K_RAMP_SECS="${SSE50K_RAMP_SECS:-120}"
 SSE50K_HOLD_SECS="${SSE50K_HOLD_SECS:-600}"
@@ -267,12 +285,55 @@ BENCH_SOAK_DURATION="${BENCH_SOAK_DURATION:-3600}"
 BENCH_SOAK_MAX_SLOPE_MB_H="${BENCH_SOAK_MAX_SLOPE_MB_H:-5}"
 HEALTH_TIMEOUT_SECS="${HEALTH_TIMEOUT_SECS:-180}"
 SETTLE_SECS="${SETTLE_SECS:-10}"
-RESULTS_DIR="${RESULTS_DIR:-$BENCH_DIR/results}"
-BENCH_RUNTIME="${BENCH_RUNTIME:-host}"
-case "$BENCH_RUNTIME" in
-  host | container) ;;
-  *) die "BENCH_RUNTIME must be host or container (got: $BENCH_RUNTIME)" ;;
+RESULTS_DIR="${RESULTS_DIR:-}"
+BENCH_IN_DOCKER="${BENCH_IN_DOCKER:-0}"
+case "$BENCH_IN_DOCKER" in
+  0 | 1) ;;
+  *) die "BENCH_IN_DOCKER must be 0 or 1 (got: $BENCH_IN_DOCKER)" ;;
 esac
+BENCH_SHARED_DIR="${BENCH_SHARED_DIR:-/var/tmp/lumewarp-bench}"
+BENCH_HOST_MARKER="${BENCH_HOST_MARKER:-}"
+BENCH_HOST_NPROC="${BENCH_HOST_NPROC:-}"
+BENCH_HOST_CPU_SPEC="${BENCH_HOST_CPU_SPEC:-}"
+BENCH_HOST_UID="${BENCH_HOST_UID:-}"
+BENCH_HOST_GID="${BENCH_HOST_GID:-}"
+BENCH_RUNTIME="${BENCH_RUNTIME:-host}"
+if [[ "$BENCH_IN_DOCKER" == "1" ]]; then
+  BENCH_RUNTIME="container"
+  BUILD=0
+  META_RUNTIME="docker"
+  if [[ -z "$RESULTS_DIR" ]]; then
+    RESULTS_DIR="$BENCH_SHARED_DIR/results"
+  fi
+else
+  case "$BENCH_RUNTIME" in
+    host | container) ;;
+    *) die "BENCH_RUNTIME must be host or container (got: $BENCH_RUNTIME)" ;;
+  esac
+  META_RUNTIME="$BENCH_RUNTIME"
+  if [[ -z "$RESULTS_DIR" ]]; then
+    RESULTS_DIR="$BENCH_DIR/results"
+  fi
+fi
+if [[ "$BENCH_IN_DOCKER" == "1" ]]; then
+  [[ -n "$BENCH_SHARED_DIR" && "$BENCH_SHARED_DIR" == /* ]] ||
+    die "in docker mode (BENCH_IN_DOCKER=1), BENCH_SHARED_DIR must be an absolute path (got: ${BENCH_SHARED_DIR:-<empty>})"
+  RESOLVED_SHARED_DIR="$(python3 -I -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$BENCH_SHARED_DIR")"
+  RESOLVED_RESULTS_DIR="$(python3 -I -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$RESULTS_DIR")"
+  if [[ "$RESOLVED_RESULTS_DIR" != "$RESOLVED_SHARED_DIR" && "$RESOLVED_RESULTS_DIR" != "$RESOLVED_SHARED_DIR/"* ]]; then
+    die "in docker mode (BENCH_IN_DOCKER=1), RESULTS_DIR ($RESULTS_DIR) must be inside BENCH_SHARED_DIR ($BENCH_SHARED_DIR) so sibling containers can bind-mount run files"
+  fi
+  [[ -d "$RESOLVED_SHARED_DIR" ]] ||
+    die "in docker mode (BENCH_IN_DOCKER=1), BENCH_SHARED_DIR ($BENCH_SHARED_DIR) does not exist; bind-mount it at the identical path on host and container"
+  HOST_MARKER_FILE="$RESOLVED_SHARED_DIR/.host-marker"
+  if [[ ! -f "$HOST_MARKER_FILE" || -z "$BENCH_HOST_MARKER" ]]; then
+    die "BENCH_SHARED_DIR ($BENCH_SHARED_DIR) is not verified as a host-shared mount (missing .host-marker or BENCH_HOST_MARKER; run via bench/scripts/docker-bench.sh run)"
+  fi
+  ACTUAL_HOST_MARKER="$(tr -d '\r\n' <"$HOST_MARKER_FILE")"
+  if [[ "$ACTUAL_HOST_MARKER" != "$BENCH_HOST_MARKER" ]]; then
+    die "BENCH_SHARED_DIR ($BENCH_SHARED_DIR) host marker mismatch (is $BENCH_SHARED_DIR bind-mounted from the host at the identical path?)"
+  fi
+fi
 LUMEWARP_IMAGE_VERSION="${LUMEWARP_IMAGE_VERSION:-}"
 LUMEWARP_GATEWAY_IMAGE="${LUMEWARP_GATEWAY_IMAGE:-}"
 LUMEWARP_CP_IMAGE="${LUMEWARP_CP_IMAGE:-}"
@@ -358,12 +419,32 @@ cpuset_slice() {
 
 AVAILABLE_CPUS=()
 AVAILABLE_CPU_SPEC=""
+RUNNER_CPUS=()
+RUNNER_CPU_SPEC=""
 read_available_cpus() {
-  local spec=""
+  local runner_spec="" spec=""
   if command -v taskset >/dev/null 2>&1; then
-    spec="$(taskset -pc $$ 2>/dev/null | sed 's/^.*: //')" || spec=""
+    runner_spec="$(taskset -pc $$ 2>/dev/null | sed 's/^.*: //')" || runner_spec=""
   fi
-  [[ -n "$spec" ]] || spec="0-$(( $(nproc) - 1 ))"
+  [[ -n "$runner_spec" ]] || runner_spec="0-$(( $(nproc) - 1 ))"
+  RUNNER_CPU_SPEC="$runner_spec"
+  mapfile -t RUNNER_CPUS < <(cpuset_expand "$runner_spec") ||
+    die "cannot parse the CPU affinity list: $runner_spec"
+  (( ${#RUNNER_CPUS[@]} > 0 )) || die "no usable CPUs in the affinity list: $runner_spec"
+
+  if [[ "$BENCH_IN_DOCKER" == "1" ]]; then
+    if [[ -n "$BENCH_HOST_CPU_SPEC" ]]; then
+      spec="$BENCH_HOST_CPU_SPEC"
+    elif [[ -n "$BENCH_HOST_NPROC" ]]; then
+      [[ "$BENCH_HOST_NPROC" =~ ^[1-9][0-9]*$ ]] ||
+        die "BENCH_HOST_NPROC must be a positive integer (got: $BENCH_HOST_NPROC)"
+      spec="0-$((BENCH_HOST_NPROC - 1))"
+    else
+      spec="$runner_spec"
+    fi
+  else
+    spec="$runner_spec"
+  fi
   AVAILABLE_CPU_SPEC="$spec"
   mapfile -t AVAILABLE_CPUS < <(cpuset_expand "$spec") ||
     die "cannot parse the CPU affinity list: $spec"
@@ -381,6 +462,10 @@ validate_cpuset() {
   for cpu in "${cpus[@]}"; do
     [[ " ${AVAILABLE_CPUS[*]} " == *" $cpu "* ]] ||
       die "BENCH_CPUSET_$role uses CPU $cpu, outside the available affinity list ($AVAILABLE_CPU_SPEC)"
+    if [[ "$BENCH_IN_DOCKER" == "1" && ("$role" == "UPSTREAM" || "$role" == "LOAD") ]]; then
+      [[ " ${RUNNER_CPUS[*]} " == *" $cpu "* ]] ||
+        die "BENCH_CPUSET_$role uses CPU $cpu, outside the runner container's affinity ($RUNNER_CPU_SPEC)"
+    fi
     owner="${CPUSET_OWNER[$cpu]:-}"
     if [[ -n "$owner" && "$owner" != "$role" ]]; then
       die "BENCH_CPUSET_$role ($spec) overlaps BENCH_CPUSET_$owner"
@@ -457,7 +542,7 @@ export BENCH_CPUSET_GATEWAY BENCH_CPUSET_UPSTREAM BENCH_CPUSET_LOAD BENCH_CPUSET
 if [[ "$CPUSET_MODE" == "on" ]]; then
   LITELLM_WORKERS="${LITELLM_WORKERS:-$(cpuset_count "$BENCH_CPUSET_GATEWAY")}"
 else
-  LITELLM_WORKERS="${LITELLM_WORKERS:-$(nproc)}"
+  LITELLM_WORKERS="${LITELLM_WORKERS:-${BENCH_HOST_NPROC:-$(nproc)}}"
 fi
 
 P50_RATE=100
@@ -513,6 +598,14 @@ for rate in "${RATE_LIST[@]}"; do
 done
 for concurrency in "${STREAM_CONCURRENCY_LIST[@]}"; do
   [[ "$concurrency" =~ ^[1-9][0-9]*$ ]] || die "invalid stream concurrency: $concurrency (positive integer required)"
+done
+read -r -a MESSAGES_RATE_LIST <<< "${MESSAGES_RATES:-${RATE_LIST[*]}}"
+read -r -a MESSAGES_STREAM_CONCURRENCY_LIST <<< "${MESSAGES_STREAM_CONCURRENCIES:-${STREAM_CONCURRENCY_LIST[*]}}"
+for rate in "${MESSAGES_RATE_LIST[@]}"; do
+  [[ "$rate" =~ ^[1-9][0-9]*$ ]] || die "invalid MESSAGES_RATES entry: $rate (positive integer required)"
+done
+for concurrency in "${MESSAGES_STREAM_CONCURRENCY_LIST[@]}"; do
+  [[ "$concurrency" =~ ^[1-9][0-9]*$ ]] || die "invalid MESSAGES_STREAM_CONCURRENCIES entry: $concurrency (positive integer required)"
 done
 (( DURATION_SECS > 0 )) || die "DURATION_SECS must be > 0"
 (( MOCK_LATENCY_MS >= 0 )) || die "MOCK_LATENCY_MS must be >= 0"
@@ -641,6 +734,27 @@ fi
 if [[ "$BENCH_LITELLM_MODE" == "quickstart" && $BENCH_LITELLM == 0 ]]; then
   log "lumewarp still runs in control-plane mode (quickstart counterpart); LiteLLM is skipped"
 fi
+# /v1/messages with LiteLLM's Rust gateway: on by default where its counterpart
+# exists (quickstart LiteLLM in --quick/--full); the scenarios are reported but
+# never part of the A6 gate.
+if [[ -z "$BENCH_MESSAGES" ]]; then
+  if [[ ("$PROFILE" == "quick" || "$PROFILE" == "full") &&
+    "$BENCH_LITELLM_MODE" == "quickstart" && "$BENCH_LITELLM" == 1 ]]; then
+    BENCH_MESSAGES=1
+  else
+    BENCH_MESSAGES=0
+  fi
+fi
+case "$BENCH_MESSAGES" in
+  0) ;;
+  1)
+    [[ "$PROFILE" == "quick" || "$PROFILE" == "full" ]] ||
+      die "BENCH_MESSAGES=1 runs only with --quick or --full"
+    [[ "$BENCH_LITELLM_MODE" == "quickstart" && "$BENCH_LITELLM" == 1 ]] ||
+      die "BENCH_MESSAGES=1 needs BENCH_LITELLM_MODE=quickstart with LiteLLM running (litellm-rust is the quickstart image)"
+    ;;
+  *) die "BENCH_MESSAGES must be 0 or 1 (got: $BENCH_MESSAGES)" ;;
+esac
 AUTH_MODE="off"
 BENCH_API_KEY=""
 BENCH_API_KEY_SHA256=""
@@ -655,6 +769,7 @@ RUN_ID="${RUN_ID:-$(date -u +%Y%m%dT%H%M%SZ)}"
 
 REQUEST_BODY='{"model":"mock","messages":[{"role":"user","content":"benchmark"}],"max_tokens":16,"temperature":0}'
 EMBED_BODY='{"model":"mock-embedding","input":"benchmark"}'
+MESSAGES_BODY="{\"model\":\"${MESSAGES_MODEL}\",\"max_tokens\":16,\"messages\":[{\"role\":\"user\",\"content\":\"benchmark\"}]}"
 MODEL="mock"
 # /v1/embeddings needs a model of type embedding (bench/lumewarp/config.yaml).
 EMBED_MODEL="mock-embedding"
@@ -753,8 +868,12 @@ if [[ "$BENCH_POLICY" == "cheapest-first" ]]; then
     log "building the router plugin components"
     bash "$REPO_ROOT/gateway/plugins/build.sh"
   fi
-  [[ -f "$LUMEWARP_ROUTER_PLUGIN_DIR/cheapest-first.wasm" ]] ||
+  if [[ ! -f "$LUMEWARP_ROUTER_PLUGIN_DIR/cheapest-first.wasm" ]]; then
+    if [[ "$BENCH_IN_DOCKER" == "1" ]]; then
+      die "cheapest-first.wasm not found in $LUMEWARP_ROUTER_PLUGIN_DIR; rebuild the runner image with WITH_PLUGINS=1 (e.g. WITH_PLUGINS=1 bench/scripts/docker-bench.sh prepare) or mount/set LUMEWARP_ROUTER_PLUGIN_DIR"
+    fi
     die "cheapest-first.wasm not found in $LUMEWARP_ROUTER_PLUGIN_DIR (build it with bash gateway/plugins/build.sh, or set LUMEWARP_ROUTER_PLUGIN_DIR)"
+  fi
 fi
 
 [[ -x "$MOCK_BIN" ]] || die "mock-upstream binary not found: $MOCK_BIN"
@@ -812,7 +931,7 @@ mkdir -p "$RUN_DIR/logs" "$RUN_DIR/configs" "$RUN_DIR/nonstream" "$RUN_DIR/strea
 : > "$RUN_DIR/scenarios.jsonl"
 
 log "run directory: $RUN_DIR"
-log "profile: $PROFILE, runtime: $BENCH_RUNTIME, auth: $AUTH_MODE, rewrite: $BENCH_REWRITE, embeddings bytes: $BENCH_EMBED_BYTES, litellm: $BENCH_LITELLM, lumewarp mode: $LUMEWARP_MODE, litellm mode: $BENCH_LITELLM_MODE, policy: $BENCH_POLICY, repetitions: $REPEAT"
+log "profile: $PROFILE, runtime: $META_RUNTIME, auth: $AUTH_MODE, rewrite: $BENCH_REWRITE, embeddings bytes: $BENCH_EMBED_BYTES, messages: $BENCH_MESSAGES, litellm: $BENCH_LITELLM, lumewarp mode: $LUMEWARP_MODE, litellm mode: $BENCH_LITELLM_MODE, policy: $BENCH_POLICY, repetitions: $REPEAT"
 
 # --------------------------------------------------------------------------- #
 # Cleanup
@@ -831,6 +950,10 @@ LUMEWARP_CONTAINER=""
 LUMEWARP_PID=""
 LITELLM_IMAGE_DIGEST=""
 LITELLM_SPEND_LOGS=""
+LITELLM_RUST_CONTAINER=""
+LITELLM_RUST_API_KEY=""
+LITELLM_RUST_SPEND_LOGS=""
+LITELLM_RUST_DB="litellm_rust"
 LUMEWARP_USAGE_EVENTS=""
 STARTED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
@@ -883,6 +1006,9 @@ cleanup() {
   if [[ -n "$LITELLM_CONTAINER" ]]; then
     docker rm -f "$LITELLM_CONTAINER" >/dev/null 2>&1 || true
   fi
+  if [[ -n "$LITELLM_RUST_CONTAINER" ]]; then
+    docker rm -f "$LITELLM_RUST_CONTAINER" >/dev/null 2>&1 || true
+  fi
   if [[ -n "$LITELLM_PG_CONTAINER" ]]; then
     docker rm -f "$LITELLM_PG_CONTAINER" >/dev/null 2>&1 || true
   fi
@@ -894,6 +1020,11 @@ cleanup() {
       --filter "name=-${RUN_ID}\$" 2>/dev/null); do
       docker rm -f "$leftover" >/dev/null 2>&1 || true
     done
+  fi
+  # When running as root inside the runner container, hand the run directory
+  # back to the invoking host user so pack/cleanup work without root.
+  if [[ "$BENCH_IN_DOCKER" == "1" && -n "$BENCH_HOST_UID" && -n "$BENCH_HOST_GID" && "$(id -u)" == "0" && -d "${RUN_DIR:-}" ]]; then
+    chown -R "${BENCH_HOST_UID}:${BENCH_HOST_GID}" "$RUN_DIR" 2>/dev/null || true
   fi
   wait 2>/dev/null || true
   exit "$status"
@@ -910,7 +1041,7 @@ require_port_free() {
   local port="$1" deadline=$((SECONDS + 30))
   while (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; do
     if (( SECONDS >= deadline )); then
-      die "port $port is already in use; free it or override MOCK_PORT/LUMEWARP_PORT/LITELLM_PORT"
+      die "port $port is already in use; free it (leftover bench containers: docker ps -a --filter label=lumewarp-bench=1) or override MOCK_PORT/LUMEWARP_PORT/LITELLM_PORT/LITELLM_RUST_PORT"
     fi
     sleep 1
   done
@@ -978,6 +1109,29 @@ image_digest() {
 # --no-build that tag must already exist.
 resolve_lumewarp_images() {
   local sha tag role var dockerfile name image digest
+  if [[ "$BENCH_IN_DOCKER" == "1" ]]; then
+    for role in gateway cp; do
+      if [[ "$role" == "gateway" ]]; then
+        var=LUMEWARP_GATEWAY_IMAGE name=gateway
+      else
+        var=LUMEWARP_CP_IMAGE name=control-plane
+      fi
+      image="${!var}"
+      [[ -n "$image" ]] ||
+        die "in docker mode (BENCH_IN_DOCKER=1), $var must be set (run 'bench/scripts/docker-bench.sh prepare' first)"
+      docker image inspect "$image" >/dev/null 2>&1 ||
+        die "in docker mode (BENCH_IN_DOCKER=1), image $image ($var) is not present locally (run 'bench/scripts/docker-bench.sh prepare' first)"
+      digest="$(image_digest "$image")" || digest=""
+      [[ -n "$digest" ]] || die "cannot resolve the digest of $image"
+      if [[ "$role" == "gateway" ]]; then
+        LUMEWARP_GATEWAY_IMAGE_DIGEST="$digest"
+      else
+        LUMEWARP_CP_IMAGE_DIGEST="$digest"
+      fi
+      log "lumewarp $name image: $image ($digest)"
+    done
+    return 0
+  fi
   sha="$(git -C "$REPO_ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)"
   tag="$sha"
   # A dirty tree (tracked changes or untracked, non-ignored files) gets a tag
@@ -1095,10 +1249,10 @@ start_litellm_postgres() {
 # number of successful requests the load actually made; on timeout return the
 # last count (a nonzero count still proves the pipeline).
 count_spend_logs() {
-  local expected="${1:-0}" timeout="${2:-$LITELLM_SPEND_WAIT_SECS}" count last=0
+  local expected="${1:-0}" timeout="${2:-$LITELLM_SPEND_WAIT_SECS}" db="${3:-litellm}" count last=0
   local deadline=$((SECONDS + timeout))
   while (( SECONDS < deadline )); do
-    count="$(docker exec "$LITELLM_PG_CONTAINER" psql -U litellm -d litellm \
+    count="$(docker exec "$LITELLM_PG_CONTAINER" psql -U litellm -d "$db" \
       -tAc 'select count(*) from "LiteLLM_SpendLogs"' 2>/dev/null)" || count=""
     if [[ "$count" =~ ^[0-9]+$ ]]; then
       last="$count"
@@ -1123,8 +1277,9 @@ count_spend_logs() {
 # bench-only trigger every row after the first would be a duplicate-key drop, so
 # append a unique suffix on the throwaway database (never the gateway itself).
 ensure_spend_log_unique_ids() {
-  log "installing the bench-only spend-row unique-id trigger (the mock reuses one response id)"
-  if ! docker exec -i "$LITELLM_PG_CONTAINER" psql -U litellm -d litellm \
+  local db="${1:-litellm}"
+  log "installing the bench-only spend-row unique-id trigger on $db (the mock reuses one response id)"
+  if ! docker exec -i "$LITELLM_PG_CONTAINER" psql -U litellm -d "$db" \
     -v ON_ERROR_STOP=1 >/dev/null <<'SQL'
 CREATE OR REPLACE FUNCTION litellm_bench_unique_spend_request_id() RETURNS trigger
 LANGUAGE plpgsql AS $$
@@ -1150,69 +1305,105 @@ SQL
 # container while another target is measured, unpause and settle before its
 # own, and between its scenarios wait for the spend queue to catch up (the DB
 # trigger still writes in the background, so this is a bounded, logged wait).
-litellm_paused=0
-litellm_pause() {
-  (( BENCH_LITELLM )) && [[ "$LITELLM_IS_CONTAINER" == 1 ]] || return 0
-  [[ "$BENCH_LITELLM_MODE" == "quickstart" ]] || return 0
-  (( litellm_paused )) && return 0
-  if [[ "$(docker inspect -f '{{.State.Paused}}' "$LITELLM_CONTAINER" 2>/dev/null)" != "true" ]]; then
-    docker pause "$LITELLM_CONTAINER" >/dev/null 2>&1 || true
-  fi
-  litellm_paused=1
-  log "paused LiteLLM while another target is measured"
+# The pausable LiteLLM containers: quickstart LiteLLM (Python) and, with
+# BENCH_MESSAGES=1, litellm-rust. Empty when the target is not a container here.
+pausable_container() {
+  case "$1" in
+    litellm)
+      if (( BENCH_LITELLM )) && [[ "$LITELLM_IS_CONTAINER" == 1 && "$BENCH_LITELLM_MODE" == "quickstart" ]]; then
+        printf '%s' "$LITELLM_CONTAINER"
+      fi
+      ;;
+    litellm-rust) printf '%s' "$LITELLM_RUST_CONTAINER" ;;
+  esac
 }
 
-litellm_unpause() {
-  (( BENCH_LITELLM )) && [[ "$LITELLM_IS_CONTAINER" == 1 ]] || return 0
-  [[ "$BENCH_LITELLM_MODE" == "quickstart" ]] || return 0
-  (( litellm_paused )) || return 0
-  if [[ "$(docker inspect -f '{{.State.Paused}}' "$LITELLM_CONTAINER" 2>/dev/null)" == "true" ]]; then
-    docker unpause "$LITELLM_CONTAINER" >/dev/null 2>&1 || true
+PAUSABLE_TARGETS=(litellm litellm-rust)
+declare -A TARGET_PAUSED=()
+
+pause_target() {
+  local name="$1" container
+  container="$(pausable_container "$name")"
+  [[ -n "$container" ]] || return 0
+  [[ "${TARGET_PAUSED[$name]:-0}" == 1 ]] && return 0
+  if [[ "$(docker inspect -f '{{.State.Paused}}' "$container" 2>/dev/null)" != "true" ]]; then
+    docker pause "$container" >/dev/null 2>&1 || true
   fi
-  litellm_paused=0
-  log "unpaused LiteLLM; settling ${LITELLM_SETTLE_SECS}s before its scenarios"
-  sleep "$LITELLM_SETTLE_SECS"
+  TARGET_PAUSED[$name]=1
+  log "paused $name while another target is measured"
+}
+
+# Unpause and settle; the second argument 0 skips the settle (end of run).
+unpause_target() {
+  local name="$1" settle="${2:-1}" container
+  container="$(pausable_container "$name")"
+  [[ -n "$container" ]] || return 0
+  [[ "${TARGET_PAUSED[$name]:-0}" == 1 ]] || return 0
+  if [[ "$(docker inspect -f '{{.State.Paused}}' "$container" 2>/dev/null)" == "true" ]]; then
+    docker unpause "$container" >/dev/null 2>&1 || true
+  fi
+  TARGET_PAUSED[$name]=0
+  if (( settle )); then
+    log "unpaused $name; settling ${LITELLM_SETTLE_SECS}s before its scenarios"
+    sleep "$LITELLM_SETTLE_SECS"
+  else
+    log "unpaused $name"
+  fi
+}
+
+# The spend database a LiteLLM target writes to.
+spend_db_for() {
+  case "$1" in
+    litellm) printf 'litellm' ;;
+    litellm-rust) printf '%s' "$LITELLM_RUST_DB" ;;
+  esac
 }
 
 wait_litellm_spend_settle() {
-  (( BENCH_LITELLM )) && [[ "$LITELLM_IS_CONTAINER" == 1 ]] || return 0
-  [[ "$BENCH_LITELLM_MODE" == "quickstart" ]] || return 0
-  local expected count start
-  expected="$(expected_spend_rows)"
+  local name="$1" expected count start
+  [[ -n "$(pausable_container "$name")" ]] || return 0
+  expected="$(expected_spend_rows "$name")"
   start=$SECONDS
-  count="$(count_spend_logs "$expected" "$LITELLM_SPEND_SETTLE_SECS" || true)"
+  count="$(count_spend_logs "$expected" "$LITELLM_SPEND_SETTLE_SECS" "$(spend_db_for "$name")" || true)"
   if [[ "$count" =~ ^[0-9]+$ ]] && (( count >= expected )); then
-    log "litellm spend drain after the scenario: ${count}/${expected} rows in $((SECONDS - start))s"
+    log "$name spend drain after the scenario: ${count}/${expected} rows in $((SECONDS - start))s"
   else
-    log "warning: litellm spend rows after the scenario: ${count:-?}/${expected} in $((SECONDS - start))s (bounded ${LITELLM_SPEND_SETTLE_SECS}s)"
+    log "warning: $name spend rows after the scenario: ${count:-?}/${expected} in $((SECONDS - start))s (bounded ${LITELLM_SPEND_SETTLE_SECS}s)"
   fi
 }
 
+# Pause every LiteLLM container except the target's, then unpause the target's.
 prepare_target() {
-  if [[ "$1" == "litellm" ]]; then
-    litellm_unpause
-  else
-    litellm_pause
-  fi
+  local name
+  for name in "${PAUSABLE_TARGETS[@]}"; do
+    [[ "$name" == "$1" ]] || pause_target "$name"
+  done
+  for name in "${PAUSABLE_TARGETS[@]}"; do
+    [[ "$name" == "$1" ]] && unpause_target "$name"
+  done
+  return 0
 }
 
 finish_target() {
-  if [[ "$1" == "litellm" ]]; then
-    wait_litellm_spend_settle
-  fi
+  case "$1" in
+    litellm | litellm-rust) wait_litellm_spend_settle "$1" ;;
+  esac
 }
 
-# Successful LiteLLM requests in this run's raw oha/sse-bench files: the spend
-# writer should produce at least one row per one of them.
+# Successful requests of one LiteLLM target (default litellm) in this run's raw
+# oha/sse-bench files: the spend writer should produce at least one row per one
+# of them.
 expected_spend_rows() {
-  python3 -I - "$RUN_DIR" <<'PY'
+  python3 -I - "$RUN_DIR" "${1:-litellm}" <<'PY'
 import glob, json, os, sys
-root = sys.argv[1]
+root, target = sys.argv[1], sys.argv[2]
 patterns = [
-    os.path.join(root, "nonstream", "litellm", "*.json"),
-    os.path.join(root, "stream", "litellm", "*.json"),
-    os.path.join(root, "embeddings", "litellm", "*.json"),
-    os.path.join(root, "p50", "lat-*", "litellm", "*.json"),
+    os.path.join(root, "nonstream", target, "*.json"),
+    os.path.join(root, "stream", target, "*.json"),
+    os.path.join(root, "embeddings", target, "*.json"),
+    os.path.join(root, "p50", "lat-*", target, "*.json"),
+    os.path.join(root, "messages-nonstream", target, "*.json"),
+    os.path.join(root, "messages-stream", target, "*.json"),
 ]
 total = 0
 for pattern in patterns:
@@ -1317,6 +1508,9 @@ if (( BENCH_LITELLM )); then
   if [[ "$BENCH_LITELLM_MODE" == "quickstart" ]]; then
     require_port_free "$LITELLM_PG_PORT"
   fi
+  if (( BENCH_MESSAGES )); then
+    require_port_free "$LITELLM_RUST_PORT"
+  fi
 fi
 
 # Mock upstream. --p50 restarts it between latency settings; the gateways keep
@@ -1385,7 +1579,7 @@ start_mock "$MOCK_LATENCY_START"
 LUMEWARP_CP_GATEWAY_CONTAINER=""
 start_lumewarp_container() {
   local -a docker_env=() docker_args=() env_assign=()
-  local assignment
+  local assignment gateway_uid gateway_gid plugin_mount
   LUMEWARP_CONTAINER="lw-bench-gw-$RUN_ID"
   docker rm -f "$LUMEWARP_CONTAINER" >/dev/null 2>&1 || true
   for assignment in ${LUMEWARP_OTEL_ENV[@]+"${LUMEWARP_OTEL_ENV[@]}"}; do
@@ -1395,16 +1589,26 @@ start_lumewarp_container() {
   if [[ "$BENCH_POLICY" == "cheapest-first" ]]; then
     # The router names the WASM strategy; the gateway refuses the config (and
     # exits) when the plugin is not loaded, so a successful startup proves it.
-    docker_args+=(-v "$LUMEWARP_ROUTER_PLUGIN_DIR:/plugins/router:ro")
+    if [[ "$BENCH_IN_DOCKER" == "1" ]]; then
+      plugin_mount="$RUN_DIR/plugins/router"
+      mkdir -p "$plugin_mount"
+      cp -R "$LUMEWARP_ROUTER_PLUGIN_DIR/." "$plugin_mount/"
+      chmod -R a+rX "$plugin_mount"
+    else
+      plugin_mount="$LUMEWARP_ROUTER_PLUGIN_DIR"
+    fi
+    docker_args+=(-v "$plugin_mount:/plugins/router:ro")
     env_assign+=("LUMEWARP_ROUTER_PLUGIN_DIR=/plugins/router")
     docker_env+=(-e LUMEWARP_ROUTER_PLUGIN_DIR)
   fi
+  gateway_uid="${BENCH_HOST_UID:-$(id -u)}"
+  gateway_gid="${BENCH_HOST_GID:-$(id -g)}"
   log "starting lumewarp (standalone container $LUMEWARP_GATEWAY_IMAGE) on 127.0.0.1:$LUMEWARP_PORT"
   # shellcheck disable=SC2046 # docker_cpuset_args is intentionally word-split
   env ${env_assign[@]+"${env_assign[@]}"} docker run -d --name "$LUMEWARP_CONTAINER" \
     --network host \
     --label lumewarp-bench=1 \
-    --user "$(id -u):$(id -g)" \
+    --user "${gateway_uid}:${gateway_gid}" \
     --ulimit "nofile=$CONTAINER_NOFILE:$CONTAINER_NOFILE" \
     $(docker_cpuset_args gateway) \
     -v "$LUMEWARP_CONFIG:/etc/lumewarp/config.yaml:ro" \
@@ -1447,6 +1651,9 @@ if [[ "$LUMEWARP_MODE" == "control-plane" ]]; then
   fi
   if (( BENCH_EMBED_BYTES > 0 )); then
     CP_HARNESS_ARGS+=(--embedding)
+  fi
+  if (( BENCH_MESSAGES )); then
+    CP_HARNESS_ARGS+=(--messages-model "$MESSAGES_MODEL")
   fi
   if [[ "$BENCH_RUNTIME" == "container" ]]; then
     CP_HARNESS_ARGS+=(
@@ -1608,6 +1815,78 @@ http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), Sink).serve_for
   fi
 fi
 
+# The response header LiteLLM's Rust-first server sets on /v1/messages:
+# `rust`, or `python; reason=<setting>` when it forwarded to Python.
+litellm_rust_gateway_header() {
+  curl -fsS -m 60 -o /dev/null -D - \
+    -H "Authorization: Bearer ${LITELLM_RUST_API_KEY}" \
+    -H 'content-type: application/json' -d "$MESSAGES_BODY" \
+    "http://127.0.0.1:$LITELLM_RUST_PORT/v1/messages" |
+    tr -d '\r' | sed -n 's/^[Xx]-[Ll]ite[Ll][Ll][Mm]-[Gg]ateway: *//p' | head -n1
+}
+
+# Refuse to measure (or to report) litellm-rust unless the Rust gateway itself
+# answered: a Python fallback would be reported under the wrong name.
+verify_litellm_rust() {
+  local when="$1" header
+  header="$(litellm_rust_gateway_header)" ||
+    die "litellm-rust rejected a /v1/messages request with its virtual key ($when)"
+  [[ "$header" == "rust" ]] ||
+    die "litellm-rust answered /v1/messages from '${header:-no x-litellm-gateway header}' ($when), not the Rust gateway; see bench/litellm/config-rust.yaml for the settings that force Python"
+  log "verified x-litellm-gateway: rust on litellm-rust ($when)"
+}
+
+# litellm-rust: the quickstart image again, with LITELLM_RUST_FIRST=true, its
+# own database in the same throwaway Postgres, its own virtual key and the
+# Rust-compatible config. Same cpuset and worker count as litellm; it is paused
+# while another target is measured.
+start_litellm_rust() {
+  local src="$BENCH_DIR/litellm/config-rust.yaml" cfg="$RUN_DIR/configs/litellm-rust.yaml" response
+  sed "${LITELLM_SED[@]}" "$src" >"$cfg"
+  grep -q "api_base: http://127.0.0.1:${MOCK_PORT}\$" "$cfg" ||
+    die "failed to template the mock port into $cfg"
+  docker exec "$LITELLM_PG_CONTAINER" createdb -U litellm "$LITELLM_RUST_DB" \
+    >"$RUN_DIR/logs/docker-pg-rust.log" 2>&1 ||
+    die "could not create database $LITELLM_RUST_DB (see $RUN_DIR/logs/docker-pg-rust.log)"
+  LITELLM_RUST_CONTAINER="lumewarp-bench-litellm-rust-$RUN_ID"
+  docker rm -f "$LITELLM_RUST_CONTAINER" >/dev/null 2>&1 || true
+  log "starting LiteLLM ${LITELLM_VERSION} Rust-first (LITELLM_RUST_FIRST=true) on 127.0.0.1:$LITELLM_RUST_PORT with ${LITELLM_WORKERS} workers"
+  # shellcheck disable=SC2046 # docker_cpuset_args is intentionally word-split
+  docker run -d --name "$LITELLM_RUST_CONTAINER" \
+    --label lumewarp-bench=1 \
+    $(docker_cpuset_args gateway) \
+    --network host \
+    --ulimit "nofile=$CONTAINER_NOFILE:$CONTAINER_NOFILE" \
+    -e LITELLM_MASTER_KEY="$LITELLM_MASTER_KEY" \
+    -e LITELLM_SALT_KEY="$LITELLM_SALT_KEY" \
+    -e "DATABASE_URL=postgresql://litellm:${LITELLM_PG_PASSWORD}@127.0.0.1:${LITELLM_PG_PORT}/${LITELLM_RUST_DB}" \
+    -e STORE_MODEL_IN_DB=True \
+    -e LITELLM_LOG=ERROR \
+    -e LITELLM_LOCAL_MODEL_COST_MAP=True \
+    -e LITELLM_RUST_FIRST=true \
+    -v "$cfg:/app/config.yaml:ro" \
+    "$LITELLM_IMAGE" \
+    --config /app/config.yaml --port "$LITELLM_RUST_PORT" --num_workers "$LITELLM_WORKERS" \
+    >"$RUN_DIR/logs/docker-litellm-rust.log" 2>&1 ||
+    die "docker run $LITELLM_IMAGE (Rust-first) failed (see $RUN_DIR/logs/docker-litellm-rust.log)"
+  docker logs -f "$LITELLM_RUST_CONTAINER" >"$RUN_DIR/logs/litellm-rust.log" 2>&1 &
+  SERVER_PIDS+=("$!")
+  wait_for_container_http "litellm-rust" "http://127.0.0.1:$LITELLM_RUST_PORT/health" \
+    "$LITELLM_HEALTH_TIMEOUT_SECS" "$LITELLM_RUST_CONTAINER" "$RUN_DIR/logs/litellm-rust.log" \
+    -H "Authorization: Bearer ${LITELLM_MASTER_KEY}"
+  ensure_spend_log_unique_ids "$LITELLM_RUST_DB"
+  response="$(curl -fsS -m 60 -X POST \
+    "http://127.0.0.1:$LITELLM_RUST_PORT/key/generate" \
+    -H "Authorization: Bearer ${LITELLM_MASTER_KEY}" \
+    -H 'content-type: application/json' \
+    -d "{\"key_alias\":\"bench-rust-${RUN_ID}\",\"models\":[\"${MESSAGES_MODEL}\"]}")" ||
+    die "litellm-rust /key/generate failed"
+  LITELLM_RUST_API_KEY="$(python3 -I -c 'import json, sys; print(json.load(sys.stdin)["key"])' <<<"$response")" ||
+    die "litellm-rust /key/generate returned no key: $response"
+  [[ -n "$LITELLM_RUST_API_KEY" ]] || die "litellm-rust /key/generate returned an empty key"
+  verify_litellm_rust "startup"
+}
+
 # LiteLLM: quickstart (Docker image + Postgres + virtual key + spend logs) or
 # nodb (uvx, no database, the old quiet comparison).
 LITELLM_PID=""
@@ -1621,6 +1900,7 @@ if (( BENCH_LITELLM )); then
   fi
   LITELLM_SED=(
     -e "s|127\.0\.0\.1:9000/v1|127.0.0.1:${MOCK_PORT}/v1|g"
+    -e "s|http://127\.0\.0\.1:9000\$|http://127.0.0.1:${MOCK_PORT}|"
   )
   if [[ "$BENCH_LITELLM_MODE" == "nodb" ]] && (( AUTH )); then
     LITELLM_SED+=(
@@ -1668,6 +1948,7 @@ if (( BENCH_LITELLM )); then
       --label lumewarp-bench=1 \
       $(docker_cpuset_args gateway) \
       --network host \
+      --ulimit "nofile=$CONTAINER_NOFILE:$CONTAINER_NOFILE" \
       -e LITELLM_MASTER_KEY="$LITELLM_MASTER_KEY" \
       -e LITELLM_SALT_KEY="$LITELLM_SALT_KEY" \
       -e "DATABASE_URL=postgresql://litellm:${LITELLM_PG_PASSWORD}@127.0.0.1:${LITELLM_PG_PORT}/litellm" \
@@ -1689,12 +1970,12 @@ if (( BENCH_LITELLM )); then
     wait_for_container_http "litellm (quickstart)" "http://127.0.0.1:$LITELLM_PORT/health" \
       "$LITELLM_HEALTH_TIMEOUT_SECS" "$LITELLM_CONTAINER" "$RUN_DIR/logs/litellm.log" \
       -H "Authorization: Bearer ${LITELLM_MASTER_KEY}"
-    ensure_spend_log_unique_ids
+    ensure_spend_log_unique_ids litellm
     LITELLM_KEY_RESPONSE="$(curl -fsS -m 60 -X POST \
       "http://127.0.0.1:$LITELLM_PORT/key/generate" \
       -H "Authorization: Bearer ${LITELLM_MASTER_KEY}" \
       -H 'content-type: application/json' \
-      -d "{\"key_alias\":\"bench-${RUN_ID}\",\"models\":[\"mock\",\"mock-embedding\"]}")" ||
+      -d "{\"key_alias\":\"bench-${RUN_ID}\",\"models\":[\"mock\",\"mock-embedding\",\"${MESSAGES_MODEL}\"]}")" ||
       die "LiteLLM /key/generate failed"
     LITELLM_API_KEY="$(python3 -I -c '
 import json, sys
@@ -1707,6 +1988,9 @@ print(json.load(sys.stdin)["key"])
       "http://127.0.0.1:$LITELLM_PORT/v1/chat/completions" ||
       die "LiteLLM rejected a chat request with the virtual key"
     log "created the LiteLLM virtual key and verified a chat request"
+    if (( BENCH_MESSAGES )); then
+      start_litellm_rust
+    fi
   else
     LITELLM_POLICY_ENV=()
     if [[ "$BENCH_POLICY" == "cheapest-first" ]]; then
@@ -1748,8 +2032,16 @@ print(json.load(sys.stdin)["key"])
       mkdir -p "$LITELLM_POLICY_DIR"
       chmod 0777 "$LITELLM_POLICY_DIR"
       LITELLM_POLICY_MARKER="$LITELLM_POLICY_DIR/litellm-policy-used.txt"
+      if [[ "$BENCH_IN_DOCKER" == "1" ]]; then
+        LITELLM_STRATEGY_MOUNT="$RUN_DIR/litellm-strategy"
+        mkdir -p "$LITELLM_STRATEGY_MOUNT"
+        cp -R "$BENCH_DIR/litellm/." "$LITELLM_STRATEGY_MOUNT/"
+        chmod -R a+rX "$LITELLM_STRATEGY_MOUNT"
+      else
+        LITELLM_STRATEGY_MOUNT="$BENCH_DIR/litellm"
+      fi
       LITELLM_CONTAINER_ARGS+=(
-        -v "$BENCH_DIR/litellm:/bench-litellm:ro"
+        -v "$LITELLM_STRATEGY_MOUNT:/bench-litellm:ro"
         -v "$LITELLM_POLICY_DIR:/bench-policy"
       )
       LITELLM_CONTAINER_ENV+=(
@@ -1850,6 +2142,7 @@ base_url() {
     direct) printf 'http://127.0.0.1:%s' "$MOCK_PORT" ;;
     lumewarp | lumewarp-rewrite) printf 'http://127.0.0.1:%s' "$LUMEWARP_PORT" ;;
     litellm) printf 'http://127.0.0.1:%s' "$LITELLM_PORT" ;;
+    litellm-rust) printf 'http://127.0.0.1:%s' "$LITELLM_RUST_PORT" ;;
     *) die "unknown target: $1" ;;
   esac
 }
@@ -1861,6 +2154,7 @@ target_key() {
     direct) printf '' ;;
     lumewarp | lumewarp-rewrite) printf '%s' "$LUMEWARP_API_KEY" ;;
     litellm) printf '%s' "$LITELLM_API_KEY" ;;
+    litellm-rust) printf '%s' "$LITELLM_RUST_API_KEY" ;;
     *) die "unknown target: $1" ;;
   esac
 }
@@ -1870,6 +2164,7 @@ server_pid() {
     direct) printf '%s' "$MOCK_PID" ;;
     lumewarp | lumewarp-rewrite) printf '%s' "$LUMEWARP_PID" ;;
     litellm) printf '%s' "$LITELLM_PID" ;;
+    litellm-rust) printf '' ;;
     *) die "unknown target: $1" ;;
   esac
 }
@@ -1891,6 +2186,7 @@ server_container() {
         printf '%s' "$LITELLM_CONTAINER"
       fi
       ;;
+    litellm-rust) printf '%s' "$LITELLM_RUST_CONTAINER" ;;
     *) printf '' ;;
   esac
 }
@@ -2078,7 +2374,7 @@ run_oha() {
 }
 
 run_sse() {
-  local target="$1" concurrency="$2" duration="$3" out="$4" key
+  local target="$1" concurrency="$2" duration="$3" out="$4" endpoint="${5:-chat}" model="${6:-$MODEL}" key
   local -a auth_args=()
   key="$(target_key "$target")"
   if [[ -n "$key" ]]; then
@@ -2086,7 +2382,8 @@ run_sse() {
   fi
   run_load "$SSE_BENCH_BIN" \
     --url "$(base_url "$target")" \
-    --model "$(target_model "$target")" \
+    --endpoint "$endpoint" \
+    --model "$(target_model "$target" "$model")" \
     ${auth_args[@]+"${auth_args[@]}"} \
     --concurrency "$concurrency" \
     --duration-secs "$duration" \
@@ -2177,6 +2474,64 @@ run_stream() {
   ensure_alive "$target"
 
   append_manifest "{\"kind\":\"stream\",\"target\":\"${target}\",\"concurrency\":${concurrency},\"repetition\":${rep},\"duration_secs\":${DURATION_SECS},\"raw\":\"stream/${target}/c${concurrency}.rep${rep}.json\",\"cpu\":\"stream/${target}/c${concurrency}.rep${rep}.cpu.csv\"}"
+}
+
+# POST /v1/messages, non-stream (BENCH_MESSAGES=1): the same shape as
+# run_nonstream, with the Anthropic body and its own directory.
+run_messages_nonstream() {
+  local target="$1" rate="$2" rep="$3"
+  local out_dir="$RUN_DIR/messages-nonstream/$target"
+  local raw="$out_dir/rate-${rate}.rep${rep}.json"
+  local cpu="$out_dir/rate-${rate}.rep${rep}.cpu.csv"
+  local warmup="$out_dir/warmup-rate-${rate}.rep${rep}.json"
+  local conns
+  conns="$(connections_for_rate "$rate")"
+  mkdir -p "$out_dir"
+
+  ensure_alive "$target"
+  if (( WARMUP_SECS > 0 )); then
+    log "  warmup ${WARMUP_SECS}s: messages nonstream $target @ ${rate} rps (rep ${rep}/${REPEAT})"
+    if ! run_oha "$target" "$rate" "$WARMUP_SECS" "$warmup" /v1/messages "$MESSAGES_BODY"; then
+      die "warmup oha failed: messages nonstream $target @ ${rate} rps"
+    fi
+    sleep 1
+  fi
+
+  ensure_alive "$target"
+  log "  measure ${DURATION_SECS}s: messages nonstream $target @ ${rate} rps (${conns} connections, rep ${rep}/${REPEAT})"
+  start_target_sampler "$target" "$cpu"
+  if ! run_oha "$target" "$rate" "$DURATION_SECS" "$raw" /v1/messages "$MESSAGES_BODY"; then
+    stop_sampler
+    die "oha failed: messages nonstream $target @ ${rate} rps"
+  fi
+  stop_sampler
+  [[ -s "$raw" ]] || die "oha produced no JSON: messages nonstream $target @ ${rate} rps"
+  ensure_alive "$target"
+
+  append_manifest "{\"kind\":\"messages_nonstream\",\"target\":\"${target}\",\"rate\":${rate},\"repetition\":${rep},\"connections\":${conns},\"duration_secs\":${DURATION_SECS},\"raw\":\"messages-nonstream/${target}/rate-${rate}.rep${rep}.json\",\"cpu\":\"messages-nonstream/${target}/rate-${rate}.rep${rep}.cpu.csv\"}"
+}
+
+# POST /v1/messages, SSE (BENCH_MESSAGES=1): TTFT is the first non-empty
+# content_block_delta, the end is message_stop.
+run_messages_stream() {
+  local target="$1" concurrency="$2" rep="$3"
+  local out_dir="$RUN_DIR/messages-stream/$target"
+  local raw="$out_dir/c${concurrency}.rep${rep}.json"
+  local cpu="$out_dir/c${concurrency}.rep${rep}.cpu.csv"
+  mkdir -p "$out_dir"
+
+  ensure_alive "$target"
+  log "  measure ${DURATION_SECS}s: messages stream $target @ concurrency ${concurrency} (rep ${rep}/${REPEAT})"
+  start_target_sampler "$target" "$cpu"
+  if ! run_sse "$target" "$concurrency" "$DURATION_SECS" "$raw" messages "$MESSAGES_MODEL"; then
+    stop_sampler
+    die "sse-bench failed: messages stream $target @ concurrency ${concurrency}"
+  fi
+  stop_sampler
+  [[ -s "$raw" ]] || die "sse-bench produced no JSON: messages stream $target @ concurrency ${concurrency}"
+  ensure_alive "$target"
+
+  append_manifest "{\"kind\":\"messages_stream\",\"target\":\"${target}\",\"concurrency\":${concurrency},\"repetition\":${rep},\"duration_secs\":${DURATION_SECS},\"raw\":\"messages-stream/${target}/c${concurrency}.rep${rep}.json\",\"cpu\":\"messages-stream/${target}/c${concurrency}.rep${rep}.cpu.csv\"}"
 }
 
 # Low load, non-stream: the p50-overhead gate. The mock latency is a dimension
@@ -2333,6 +2688,23 @@ fi
 if (( BENCH_LITELLM )); then
   TARGETS+=(litellm)
 fi
+MESSAGES_TARGETS=()
+if (( BENCH_MESSAGES )); then
+  MESSAGES_TARGETS=(direct lumewarp litellm litellm-rust)
+  # Every target must answer the Anthropic body before anything is measured.
+  for target in "${MESSAGES_TARGETS[@]}"; do
+    prepare_target "$target"
+    messages_key="$(target_key "$target")"
+    messages_auth=()
+    [[ -n "$messages_key" ]] && messages_auth=(-H "Authorization: Bearer ${messages_key}")
+    curl -fsS -m 60 -o /dev/null -H 'content-type: application/json' \
+      ${messages_auth[@]+"${messages_auth[@]}"} -d "$MESSAGES_BODY" \
+      "$(base_url "$target")/v1/messages" ||
+      die "$target did not answer POST /v1/messages for $MESSAGES_MODEL"
+  done
+  unset messages_key messages_auth
+  log "verified POST /v1/messages on ${MESSAGES_TARGETS[*]}"
+fi
 
 # Warn once if the fd limit forced fewer connections than "half a second of
 # requests in flight".
@@ -2415,6 +2787,25 @@ else
         done
       done
     fi
+    if (( BENCH_MESSAGES )); then
+      mapfile -t messages_order < <(rotated_targets $((rep - 1)) "${MESSAGES_TARGETS[@]}")
+      log "messages non-stream: rates [${MESSAGES_RATE_LIST[*]}] for ${DURATION_SECS}s each (target order: ${messages_order[*]})"
+      for rate in "${MESSAGES_RATE_LIST[@]}"; do
+        for target in "${messages_order[@]}"; do
+          prepare_target "$target"
+          run_messages_nonstream "$target" "$rate" "$rep"
+          finish_target "$target"
+        done
+      done
+      log "messages stream: concurrency [${MESSAGES_STREAM_CONCURRENCY_LIST[*]}] for ${DURATION_SECS}s each"
+      for concurrency in "${MESSAGES_STREAM_CONCURRENCY_LIST[@]}"; do
+        for target in "${messages_order[@]}"; do
+          prepare_target "$target"
+          run_messages_stream "$target" "$concurrency" "$rep"
+          finish_target "$target"
+        done
+      done
+    fi
   done
 fi
 
@@ -2431,8 +2822,24 @@ CONNECTIONS_ARG="${CONNECTIONS_ARG%,}"
 # Verify the realistic paths recorded data before tearing anything down: spend
 # rows for LiteLLM quickstart and usage rows for the CP-mode Lumewarp.
 if (( BENCH_LITELLM )) && [[ "$BENCH_LITELLM_MODE" == "quickstart" ]]; then
-  litellm_unpause
-  LITELLM_EXPECTED_SPEND="$(expected_spend_rows)"
+  for name in "${PAUSABLE_TARGETS[@]}"; do
+    unpause_target "$name" 0
+  done
+  if (( BENCH_MESSAGES )); then
+    # Still the Rust gateway after the load (a fallback would have been
+    # measured as litellm-rust).
+    verify_litellm_rust "after the last scenario"
+    LITELLM_RUST_EXPECTED_SPEND="$(expected_spend_rows litellm-rust)"
+    log "waiting for litellm-rust spend rows (~${LITELLM_RUST_EXPECTED_SPEND} successful requests, up to ${LITELLM_SPEND_WAIT_SECS}s)"
+    if ! LITELLM_RUST_SPEND_LOGS="$(count_spend_logs "$LITELLM_RUST_EXPECTED_SPEND" "$LITELLM_SPEND_WAIT_SECS" "$LITELLM_RUST_DB")"; then
+      die "litellm-rust wrote no LiteLLM_SpendLogs rows (see $RUN_DIR/logs/litellm-rust.log)"
+    fi
+    if (( LITELLM_RUST_SPEND_LOGS < LITELLM_RUST_EXPECTED_SPEND )); then
+      log "warning: ${LITELLM_RUST_SPEND_LOGS} litellm-rust spend rows for ~${LITELLM_RUST_EXPECTED_SPEND} successful requests after ${LITELLM_SPEND_WAIT_SECS}s"
+    fi
+    log "litellm-rust spend rows: $LITELLM_RUST_SPEND_LOGS"
+  fi
+  LITELLM_EXPECTED_SPEND="$(expected_spend_rows litellm)"
   log "waiting for LiteLLM spend rows (~${LITELLM_EXPECTED_SPEND} successful requests, up to ${LITELLM_SPEND_WAIT_SECS}s)"
   if ! LITELLM_SPEND_LOGS="$(count_spend_logs "$LITELLM_EXPECTED_SPEND")"; then
     die "LiteLLM quickstart wrote no LiteLLM_SpendLogs rows (see $RUN_DIR/logs/litellm.log)"
@@ -2476,7 +2883,7 @@ with open(path, "w", encoding="utf-8") as fh:
     fh.write("\n")
 ' "$RUN_DIR/litellm-run.json" "$BENCH_LITELLM_MODE" "$LITELLM_IMAGE_FOR_META" \
   "$LITELLM_IMAGE_DIGEST" "$LITELLM_SPEND_LOGS" "$BENCH_CPUSET_GATEWAY" "$LITELLM_WORKERS" \
-  "$BENCH_LITELLM" "$BENCH_RUNTIME"
+  "$BENCH_LITELLM" "$META_RUNTIME"
 python3 -I -c '
 import json, sys
 path, mode, cp_url, zone, keys, usage, cpuset, runtime = sys.argv[1:9]
@@ -2498,12 +2905,39 @@ with open(path, "w", encoding="utf-8") as fh:
     json.dump(doc, fh, indent=2)
     fh.write("\n")
 ' "$RUN_DIR/lumewarp-run.json" "$LUMEWARP_MODE" "${CP_URL:-}" "${LUMEWARP_ZONE:-}" \
-  "$LUMEWARP_KEY_COUNT" "$LUMEWARP_USAGE_EVENTS" "$BENCH_CPUSET_GATEWAY" "$BENCH_RUNTIME" \
+  "$LUMEWARP_KEY_COUNT" "$LUMEWARP_USAGE_EVENTS" "$BENCH_CPUSET_GATEWAY" "$META_RUNTIME" \
   "$LUMEWARP_GATEWAY_IMAGE" "$LUMEWARP_GATEWAY_IMAGE_DIGEST" "$LUMEWARP_CP_IMAGE" \
   "$LUMEWARP_CP_IMAGE_DIGEST"
 
-# Container runtime: the images (and digests) that ran instead of a binary.
-WRITE_META_RUNTIME_ARGS=(--runtime "$BENCH_RUNTIME")
+python3 -I -c '
+import json, sys
+path, ran, model, rates, concurrencies, port, spend, image, digest, cpuset, workers = sys.argv[1:12]
+doc = {
+    "ran": ran == "1",
+    "model": model,
+    "rates": [int(v) for v in rates.split()],
+    "stream_concurrencies": [int(v) for v in concurrencies.split()],
+    "litellm_rust": {
+        "env": "LITELLM_RUST_FIRST=true",
+        "config": "bench/litellm/config-rust.yaml",
+        "port": int(port),
+        "image": image or None,
+        "image_digest": digest or None,
+        "spend_logs": int(spend) if spend else None,
+        "cpuset": cpuset or None,
+        "workers": int(workers),
+        "gateway_header": "rust",
+    } if ran == "1" else None,
+}
+with open(path, "w", encoding="utf-8") as fh:
+    json.dump(doc, fh, indent=2)
+    fh.write("\n")
+' "$RUN_DIR/messages-run.json" "$BENCH_MESSAGES" "$MESSAGES_MODEL" "${MESSAGES_RATE_LIST[*]}" \
+  "${MESSAGES_STREAM_CONCURRENCY_LIST[*]}" "$LITELLM_RUST_PORT" "$LITELLM_RUST_SPEND_LOGS" \
+  "$LITELLM_IMAGE_FOR_META" "$LITELLM_IMAGE_DIGEST" "$BENCH_CPUSET_GATEWAY" "$LITELLM_WORKERS"
+
+# Container/docker runtime: the images (and digests) that ran instead of a binary.
+WRITE_META_RUNTIME_ARGS=(--runtime "$META_RUNTIME")
 if [[ "$BENCH_RUNTIME" == "container" ]]; then
   WRITE_META_RUNTIME_ARGS+=(
     --lumewarp-gateway-image "$LUMEWARP_GATEWAY_IMAGE"
