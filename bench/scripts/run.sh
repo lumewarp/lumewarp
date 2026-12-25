@@ -1856,6 +1856,7 @@ start_litellm_rust() {
     --label lumewarp-bench=1 \
     $(docker_cpuset_args gateway) \
     --network host \
+    --ulimit "nofile=$CONTAINER_NOFILE:$CONTAINER_NOFILE" \
     -e LITELLM_MASTER_KEY="$LITELLM_MASTER_KEY" \
     -e LITELLM_SALT_KEY="$LITELLM_SALT_KEY" \
     -e "DATABASE_URL=postgresql://litellm:${LITELLM_PG_PASSWORD}@127.0.0.1:${LITELLM_PG_PORT}/${LITELLM_RUST_DB}" \
@@ -1947,6 +1948,7 @@ if (( BENCH_LITELLM )); then
       --label lumewarp-bench=1 \
       $(docker_cpuset_args gateway) \
       --network host \
+      --ulimit "nofile=$CONTAINER_NOFILE:$CONTAINER_NOFILE" \
       -e LITELLM_MASTER_KEY="$LITELLM_MASTER_KEY" \
       -e LITELLM_SALT_KEY="$LITELLM_SALT_KEY" \
       -e "DATABASE_URL=postgresql://litellm:${LITELLM_PG_PASSWORD}@127.0.0.1:${LITELLM_PG_PORT}/litellm" \
