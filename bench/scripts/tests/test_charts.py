@@ -87,7 +87,7 @@ def _make_target(
 
 
 def _write_synthetic_run_dirs(
-    base: Path, *, soak_mem_col: str = "pss_kb", embed_meta: bool = True
+    base: Path, *, soak_mem_col: str = "pss_kb", embed_meta: bool = True, messages: bool = False
 ) -> tuple[Path, Path, Path]:
     full_dir = base / "full"
     p50_dir = base / "p50"
@@ -130,6 +130,32 @@ def _write_synthetic_run_dirs(
         },
         "stream": {},
     }
+    if messages:
+        full_res["messages_nonstream"] = {
+            "1000": {
+                "direct": _make_target(1000.0, 0.0, 0.0),
+                "lumewarp": _make_target(1000.0, 0.35, 0.06),
+                "litellm": _make_target(193.0, 13973.0, 24501.0, saturated=True, comparable=False),
+                "litellm-rust": _make_target(1000.0, 1.06, 5.37, mem_max=5654.0, mem_kind="cgroup_anon"),
+            },
+            "5000": {
+                "direct": _make_target(4997.0, 0.0, 0.0),
+                "lumewarp": _make_target(4997.0, -0.14, 0.01),
+                "litellm": _make_target(196.0, 20978.0, 28822.0, error_rate=0.078, saturated=True, comparable=False),
+                "litellm-rust": _make_target(466.0, 1123.0, 24607.0, saturated=True, comparable=False),
+            },
+        }
+        full_res["messages_stream"] = {
+            "100": {
+                "lumewarp": {"rps": 377.0, "ttft_ms": {"p50": 51.4, "p99": 52.6}, "overhead_ms": {"ttft_p99": -0.13}},
+                "litellm-rust": {"rps": 377.0, "ttft_ms": {"p50": 52.4, "p99": 59.5}, "overhead_ms": {"ttft_p99": 6.88}},
+            }
+        }
+        full_res["messages"] = {
+            "ran": True,
+            "model": "claude-sonnet-4-5",
+            "litellm_rust": {"env": "LITELLM_RUST_FIRST=true", "gateway_header": "rust", "port": 4202},
+        }
     if embed_meta:
         full_res["meta"] = full_meta
     (full_dir / "results.json").write_text(json.dumps(full_res), encoding="utf-8")
@@ -245,6 +271,41 @@ class ChartsTest(unittest.TestCase):
             res_svg = svgs["resources-light.svg"]
             self.assertIn("PSS", res_svg)
             self.assertIn("anon", res_svg)
+
+    def test_messages_extract_and_charts(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="lumewarp-charts-messages-") as tmp:
+            full_dir, p50_dir, soak_dir = _write_synthetic_run_dirs(Path(tmp), messages=True)
+            data = charts.extract_bench_data(full_dir, p50_dir, soak_dir)
+            self.assertEqual(sorted(data["messages_nonstream"]), ["1000", "5000"])
+            self.assertEqual(
+                sorted(data["messages_nonstream"]["5000"]),
+                ["direct", "litellm", "litellm-rust", "lumewarp"],
+            )
+            self.assertEqual(data["messages_stream"]["100"]["litellm-rust"]["overhead_ms"]["ttft_p99"], 6.88)
+            self.assertEqual(data["meta"]["messages"]["litellm_rust"]["gateway_header"], "rust")
+
+            svgs = charts.render_all(data)
+            self.assertEqual(len(svgs), 14)
+            for theme in ("light", "dark"):
+                ov = svgs[f"messages-overhead-p99-{theme}.svg"]
+                ET.fromstring(ov)
+                self.assertIn("LiteLLM Rust", ov)
+                self.assertIn("5.37 ms", ov)
+                self.assertIn("24.6 s", ov)
+                tp = svgs[f"messages-throughput-{theme}.svg"]
+                ET.fromstring(tp)
+                self.assertIn("466", tp)
+                self.assertIn("7.8% err", tp)
+            # Rust on top of Lumewarp at 1000 RPS is not labelled twice.
+            self.assertEqual(svgs["messages-throughput-light.svg"].count(">1,000<"), 1)
+
+    def test_runs_without_messages_keep_their_shape(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="lumewarp-charts-nomessages-") as tmp:
+            full_dir, p50_dir, soak_dir = _write_synthetic_run_dirs(Path(tmp))
+            data = charts.extract_bench_data(full_dir, p50_dir, soak_dir)
+            self.assertNotIn("messages_nonstream", data)
+            self.assertNotIn("messages_stream", data)
+            self.assertNotIn("messages", data["meta"])
 
     def test_cli_extract_render_and_check_mode(self) -> None:
         with tempfile.TemporaryDirectory(prefix="lumewarp-charts-cli-") as tmp:

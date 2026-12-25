@@ -325,7 +325,10 @@ three v0.5.0 baseline runs (`p0-host-full`, `p0-host-p50-litellm`,
 `p0-host-soak`; the run directories themselves are local, under the gitignored
 `bench/results/`). `bench/scripts/charts.py` (Python ≥ 3.10, stdlib only) writes
 the data and renders each chart as a light and a dark SVG under
-`docs/public/charts/` (`<name>-light.svg`, `<name>-dark.svg`).
+`docs/public/charts/` (`<name>-light.svg`, `<name>-dark.svg`). A full run with
+the `/v1/messages` scenarios also yields `messages-overhead-p99` and
+`messages-throughput`, which add LiteLLM's Rust gateway; the v0.5.0 baseline
+predates them, so this page does not show them yet.
 
 ```bash
 # Extract the compact data from the run directories

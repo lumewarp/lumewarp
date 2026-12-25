@@ -650,8 +650,12 @@ python3 bench/scripts/charts.py --selftest
 `docs/public/charts/data/bench.json` is the committed data (from the v0.5.0
 baseline runs) and `docs/public/charts/<name>-{light,dark}.svg` are generated
 from it for `overhead-p99`, `throughput`, `low-load`, `resources` and
-`soak-memory`. `render --check` exits non-zero when a committed SVG is missing
-or out of date.
+`soak-memory`. When the full run has the `/v1/messages` scenarios
+(`BENCH_MESSAGES=1`, see above), `extract` also keeps `messages_nonstream`,
+`messages_stream` and the Rust gateway's settings, and `render` adds
+`messages-overhead-p99` and `messages-throughput`, which plot Lumewarp, LiteLLM's
+Rust gateway and LiteLLM on Python. `render --check` exits non-zero when a
+committed SVG is missing or out of date.
 
 ## Locust suite
 

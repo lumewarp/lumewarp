@@ -40,6 +40,14 @@ CHART_NAMES = (
     "resources",
     "soak-memory",
 )
+# Rendered only when bench.json has the /v1/messages scenarios (BENCH_MESSAGES=1),
+# which add LiteLLM's Rust gateway as a third gateway.
+MESSAGES_CHART_NAMES = (
+    "messages-overhead-p99",
+    "messages-throughput",
+)
+MESSAGES_TARGETS = ("direct", "lumewarp", "litellm", "litellm-rust")
+RUST = "litellm-rust"
 
 PALETTES: dict[str, dict[str, str]] = {
     "light": {
@@ -49,6 +57,7 @@ PALETTES: dict[str, dict[str, str]] = {
         "grid": "#e2e2e3",
         "lumewarp": "#3a5ccc",
         "litellm": "#b4690e",
+        "litellm_rust": "#1f7a4d",
         "reference": "#929295",
         "error": "#b8272c",
     },
@@ -59,6 +68,7 @@ PALETTES: dict[str, dict[str, str]] = {
         "grid": "#2e2e32",
         "lumewarp": "#5c73e7",
         "litellm": "#ffb547",
+        "litellm_rust": "#4fc28a",
         "reference": "#6a6a71",
         "error": "#f66f81",
     },
@@ -296,6 +306,25 @@ def _downsample_soak_csv(csv_path: Path, step_secs: float = SOAK_DOWNSAMPLE_SECS
     return result
 
 
+def _extract_rate_section(raw: Any, name: str, extract) -> dict[str, dict[str, Any]]:
+    """Extract an optional rate- or concurrency-keyed section with MESSAGES_TARGETS."""
+    out: dict[str, dict[str, Any]] = {}
+    if not isinstance(raw, dict):
+        return out
+    for key in sorted(raw.keys(), key=lambda k: int(k)):
+        entries = raw[key]
+        if not isinstance(entries, dict):
+            continue
+        row = {
+            target: extract(entries[target], f"{name}[{key}][{target}]")
+            for target in MESSAGES_TARGETS
+            if isinstance(entries.get(target), dict)
+        }
+        if row:
+            out[str(key)] = row
+    return out
+
+
 def extract_bench_data(full_dir: Path, p50_dir: Path, soak_dir: Path) -> dict[str, Any]:
     """Extract a compact, deterministic benchmark dataset from the three run directories."""
     full_res = _load_json(full_dir / "results.json")
@@ -336,6 +365,14 @@ def extract_bench_data(full_dir: Path, p50_dir: Path, soak_dir: Path) -> dict[st
                     stream[str(conc_key)][target] = _extract_stream_entry(
                         targets[target], f"stream[{conc_key}][{target}]"
                     )
+
+    # /v1/messages (optional, informational): adds LiteLLM's Rust gateway.
+    messages_nonstream = _extract_rate_section(
+        full_res.get("messages_nonstream"), "messages_nonstream", _extract_target_entry
+    )
+    messages_stream = _extract_rate_section(
+        full_res.get("messages_stream"), "messages_stream", _extract_stream_entry
+    )
 
     # p50
     raw_p50 = _require_key(p50_res, "p50", f"{p50_dir}/results.json")
@@ -431,13 +468,29 @@ def extract_bench_data(full_dir: Path, p50_dir: Path, soak_dir: Path) -> dict[st
         },
     }
 
-    return {
+    raw_messages = full_res.get("messages")
+    if isinstance(raw_messages, dict) and raw_messages.get("ran"):
+        rust = raw_messages.get("litellm_rust") or {}
+        meta_out["messages"] = {
+            "model": str(raw_messages.get("model") or "unknown"),
+            "litellm_rust": {
+                "env": str(rust.get("env") or "unknown"),
+                "gateway_header": str(rust.get("gateway_header") or "unknown"),
+            },
+        }
+
+    out: dict[str, Any] = {
         "meta": meta_out,
         "nonstream": nonstream,
         "stream": stream,
         "p50": p50_out,
         "soak": soak_out,
     }
+    if messages_nonstream:
+        out["messages_nonstream"] = messages_nonstream
+    if messages_stream:
+        out["messages_stream"] = messages_stream
+    return out
 
 
 def _footer_text(meta: dict[str, Any]) -> str:
@@ -487,21 +540,67 @@ def _svg_open(
     return lines
 
 
-def _render_overhead_p99(data: dict[str, Any], theme: str) -> str:
+def _has_rust(rows: dict[str, Any]) -> bool:
+    return any(isinstance(row, dict) and RUST in row for row in rows.values())
+
+
+def _diamond(x: float, y: float, fill: str, color: str) -> str:
+    pts = f"{_fmt(x)},{_fmt(y - 5)} {_fmt(x + 5)},{_fmt(y)} {_fmt(x)},{_fmt(y + 5)} {_fmt(x - 5)},{_fmt(y)}"
+    return f'  <polygon points="{pts}" fill="{fill}" stroke="{color}" stroke-width="1.5"/>'
+
+
+def _three_way_legend(p: dict[str, str], last: str) -> list[str]:
+    """Legend row under the title: Lumewarp, LiteLLM Rust, LiteLLM Python, then `last`."""
+    lines = [
+        f'  <line x1="24" y1="44" x2="44" y2="44" stroke="{p["lumewarp"]}" stroke-width="1.5"/>',
+        f'  <circle cx="34" cy="44" r="3.5" fill="{p["lumewarp"]}"/>',
+        '  <text x="50" y="48" class="legend">Lumewarp</text>',
+        f'  <line x1="124" y1="44" x2="144" y2="44" stroke="{p["litellm_rust"]}" stroke-width="1.5" stroke-dasharray="2 3"/>',
+        _diamond(134.0, 44.0, p["litellm_rust"], p["litellm_rust"]),
+        '  <text x="150" y="48" class="legend">LiteLLM Rust</text>',
+        f'  <line x1="244" y1="44" x2="264" y2="44" stroke="{p["litellm"]}" stroke-width="1.5" stroke-dasharray="5 3"/>',
+        f'  <rect x="251" y="41" width="6" height="6" fill="{p["litellm"]}"/>',
+        '  <text x="270" y="48" class="legend">LiteLLM Python</text>',
+    ]
+    if last == "saturated":
+        lines += [
+            f'  <rect x="382" y="40.5" width="7" height="7" fill="{p["bg"]}" stroke="{p["muted"]}" stroke-width="1.5"/>',
+            '  <text x="395" y="48" class="legend">Saturated</text>',
+        ]
+    else:
+        lines += [
+            f'  <line x1="382" y1="44" x2="402" y2="44" stroke="{p["reference"]}" stroke-width="1.5" stroke-dasharray="3 3"/>',
+            '  <text x="408" y="48" class="legend">Ideal</text>',
+        ]
+    return lines
+
+
+def _render_overhead_p99(
+    data: dict[str, Any],
+    theme: str,
+    section: str = "nonstream",
+    chart: str = "overhead-p99",
+) -> str:
     p = PALETTES[theme]
-    nonstream = _require_key(data, "nonstream", "bench.json")
+    nonstream = _require_key(data, section, "bench.json")
     rates = sorted((int(k) for k in nonstream.keys()))
     if not rates:
-        raise ChartError("nonstream has no rates")
+        raise ChartError(f"{section} has no rates")
+    has_rust = _has_rust(nonstream)
 
     height = 376
     px0, px1 = 72.0, 656.0
     py0, py1 = 56.0, 280.0
+    if has_rust:
+        # A legend row under the title pushes the plot down.
+        height += 16
+        py0 += 16.0
+        py1 += 16.0
 
     # Determine log10 bounds
     all_vals: list[float] = []
     for r in rates:
-        for t in ("lumewarp", "litellm"):
+        for t in ("lumewarp", "litellm", RUST):
             entry = nonstream[str(r)].get(t)
             if entry and entry.get("overhead_ms") and entry["overhead_ms"].get("p99") is not None:
                 all_vals.append(float(entry["overhead_ms"]["p99"]))
@@ -538,29 +637,51 @@ def _render_overhead_p99(data: dict[str, Any], theme: str) -> str:
         f"{' (saturated)' if ll_last.get('saturated') or ll_last.get('overhead_comparable') is False else ''}. "
         f"Values at or below {LOG_FLOOR_MS} ms (measurement noise) are clamped to the {LOG_FLOOR_MS} ms floor."
     )
+    title = "p99 Latency Overhead vs. Offered Load"
+    if has_rust:
+        title = "/v1/messages: p99 Latency Overhead vs. Offered Load"
+        parts = []
+        for name, key in (("Lumewarp", "lumewarp"), ("LiteLLM Rust", RUST), ("LiteLLM Python", "litellm")):
+            row: list[str] = []
+            for r in rates:
+                entry = nonstream[str(r)].get(key) or {}
+                v = (entry.get("overhead_ms") or {}).get("p99")
+                if v is None:
+                    continue
+                sat = entry.get("saturated") or entry.get("overhead_comparable") is False
+                row.append(f"{_fmt_ms(v)} at {r}{' (saturated)' if sat else ''}")
+            parts.append(f"{name}: {', '.join(row)}")
+        desc = (
+            f"Log-scale p99 latency overhead of POST /v1/messages from {rates[0]} to {rates[-1]} RPS. "
+            + "; ".join(parts)
+            + f". Values at or below {LOG_FLOOR_MS} ms are clamped to the {LOG_FLOOR_MS} ms floor."
+        )
 
     lines = _svg_open(
-        f"overhead-p99-{theme}",
+        f"{chart}-{theme}",
         height,
-        "p99 Latency Overhead vs. Offered Load",
+        title,
         desc,
         p,
     )
 
     # Title
-    lines.append('  <text x="24" y="28" class="title">p99 Latency Overhead vs. Offered Load</text>')
+    lines.append(f'  <text x="24" y="28" class="title">{escape(title)}</text>')
 
-    # Legend (top-right)
-    lines.extend([
-        f'  <line x1="408" y1="24" x2="428" y2="24" stroke="{p["lumewarp"]}" stroke-width="1.5"/>',
-        f'  <circle cx="418" cy="24" r="3.5" fill="{p["lumewarp"]}"/>',
-        '  <text x="434" y="28" class="legend">Lumewarp</text>',
-        f'  <line x1="504" y1="24" x2="524" y2="24" stroke="{p["litellm"]}" stroke-width="1.5" stroke-dasharray="5 3"/>',
-        f'  <rect x="511" y="21" width="6" height="6" fill="{p["litellm"]}"/>',
-        '  <text x="530" y="28" class="legend">LiteLLM</text>',
-        f'  <rect x="588" y="20.5" width="7" height="7" fill="{p["bg"]}" stroke="{p["muted"]}" stroke-width="1.5"/>',
-        '  <text x="601" y="28" class="legend">Saturated</text>',
-    ])
+    # Legend (top-right, or a row under the title with three gateways)
+    if has_rust:
+        lines.extend(_three_way_legend(p, "saturated"))
+    else:
+        lines.extend([
+            f'  <line x1="408" y1="24" x2="428" y2="24" stroke="{p["lumewarp"]}" stroke-width="1.5"/>',
+            f'  <circle cx="418" cy="24" r="3.5" fill="{p["lumewarp"]}"/>',
+            '  <text x="434" y="28" class="legend">Lumewarp</text>',
+            f'  <line x1="504" y1="24" x2="524" y2="24" stroke="{p["litellm"]}" stroke-width="1.5" stroke-dasharray="5 3"/>',
+            f'  <rect x="511" y="21" width="6" height="6" fill="{p["litellm"]}"/>',
+            '  <text x="530" y="28" class="legend">LiteLLM</text>',
+            f'  <rect x="588" y="20.5" width="7" height="7" fill="{p["bg"]}" stroke="{p["muted"]}" stroke-width="1.5"/>',
+            '  <text x="601" y="28" class="legend">Saturated</text>',
+        ])
 
     # Horizontal gridlines & Y ticks
     for exp in range(min_exp, max_exp + 1):
@@ -611,11 +732,12 @@ def _render_overhead_p99(data: dict[str, Any], theme: str) -> str:
     )
 
     # Plot series
-    for target, color, dashed in (
-        ("lumewarp", p["lumewarp"], False),
-        ("litellm", p["litellm"], True),
-    ):
-        pts: list[tuple[float, float, float, bool]] = []
+    series = [("lumewarp", p["lumewarp"], ""), ("litellm", p["litellm"], "6 3")]
+    if has_rust:
+        series.append((RUST, p["litellm_rust"], "2 3"))
+    points: dict[str, list[tuple[int, float, float, float, bool]]] = {}
+    for target, _, _ in series:
+        pts: list[tuple[int, float, float, float, bool]] = []
         for i, r in enumerate(rates):
             entry = nonstream[str(r)].get(target)
             if not entry:
@@ -627,24 +749,28 @@ def _render_overhead_p99(data: dict[str, Any], theme: str) -> str:
             sat = bool(entry.get("saturated", False)) or not bool(
                 entry.get("overhead_comparable", True)
             )
-            pts.append((x_pos(i), y_pos(raw_v), raw_v, sat))
+            pts.append((i, x_pos(i), y_pos(raw_v), raw_v, sat))
+        points[target] = pts
 
+    for target, color, dash in series:
+        pts = points[target]
         if len(pts) >= 2:
-            d_str = " ".join(f"{_fmt(x)},{_fmt(y)}" for x, y, _, _ in pts)
-            dash_attr = ' stroke-dasharray="6 3"' if dashed else ""
+            d_str = " ".join(f"{_fmt(x)},{_fmt(y)}" for _, x, y, _, _ in pts)
+            dash_attr = f' stroke-dasharray="{dash}"' if dash else ""
             lines.append(
                 f'  <polyline fill="none" stroke="{color}" stroke-width="1.5"{dash_attr} points="{d_str}"/>'
             )
 
-        for idx_pt, (x, y, raw_v, sat) in enumerate(pts):
+        for i, x, y, raw_v, sat in pts:
+            fill = p["bg"] if sat else color
             if target == "lumewarp":
-                fill = p["bg"] if sat else color
                 lines.append(
                     f'  <circle cx="{_fmt(x)}" cy="{_fmt(y)}" r="4" fill="{fill}" '
                     f'stroke="{color}" stroke-width="1.5"/>'
                 )
+            elif target == RUST:
+                lines.append(_diamond(x, y, fill, color))
             else:
-                fill = p["bg"] if sat else color
                 lines.append(
                     f'  <rect x="{_fmt(x - 4)}" y="{_fmt(y - 4)}" width="8" height="8" '
                     f'fill="{fill}" stroke="{color}" stroke-width="1.5"/>'
@@ -664,30 +790,49 @@ def _render_overhead_p99(data: dict[str, Any], theme: str) -> str:
                         f'  <text x="{_fmt(x)}" y="{_fmt(y + 16)}" text-anchor="middle" '
                         f'class="note" fill="{color}">saturated</text>'
                     )
-            else:
-                # LiteLLM sits near top; put value above if room, else below
-                if y - 14.0 >= py0 + 8.0:
-                    ly = y - 10.0
-                    sat_y = y + 16.0
-                else:
-                    ly = y + 18.0
-                    sat_y = y + 30.0
+                continue
+            twin_key = RUST if target == "litellm" else "litellm"
+            twin = next((q for q in points.get(twin_key, []) if q[0] == i), None)
+            if twin is not None and abs(twin[2] - y) < 16.0:
+                # Both LiteLLMs at about the same height: stack their labels
+                # under the lower marker, the larger value first.
+                base = max(y, twin[2]) + 18.0
+                ly = base if raw_v >= twin[3] else base + 13.0
                 lines.append(
                     f'  <text x="{_fmt(x)}" y="{_fmt(ly)}" text-anchor="middle" '
-                    f'class="data-label" fill="{color}">{escape(val_lbl)}</text>'
+                    f'class="data-label" fill="{color}" stroke="{p["bg"]}" stroke-width="3" '
+                    f'paint-order="stroke">{escape(val_lbl)}</text>'
                 )
-                if sat:
-                    lines.append(
-                        f'  <text x="{_fmt(x)}" y="{_fmt(sat_y)}" text-anchor="middle" '
-                        f'class="note" fill="{p["muted"]}">saturated</text>'
-                    )
+                continue
+            # A LiteLLM near the top: put value above if room, else below
+            if y - 14.0 >= py0 + 8.0:
+                ly = y - 10.0
+                sat_y = y + 16.0
+            else:
+                ly = y + 18.0
+                sat_y = y + 30.0
+            lines.append(
+                f'  <text x="{_fmt(x)}" y="{_fmt(ly)}" text-anchor="middle" '
+                f'class="data-label" fill="{color}">{escape(val_lbl)}</text>'
+            )
+            if sat:
+                lines.append(
+                    f'  <text x="{_fmt(x)}" y="{_fmt(sat_y)}" text-anchor="middle" '
+                    f'class="note" fill="{p["muted"]}">saturated</text>'
+                )
 
     # Footnote & footer
-    lines.append(
-        f'  <text x="24" y="{height - 32}" class="note">'
-        f"Log10 scale; values \u2264 {LOG_FLOOR_MS:g} ms (measurement noise) clamped to {LOG_FLOOR_MS:g} ms floor. "
-        f"Hollow markers indicate saturated runs.</text>"
-    )
+    if has_rust:
+        note = (
+            f"Log10 scale; values \u2264 {LOG_FLOOR_MS:g} ms clamped to the floor. "
+            f"Hollow markers: saturated.{_rust_note(data)}"
+        )
+    else:
+        note = (
+            f"Log10 scale; values \u2264 {LOG_FLOOR_MS:g} ms (measurement noise) clamped to {LOG_FLOOR_MS:g} ms floor. "
+            f"Hollow markers indicate saturated runs."
+        )
+    lines.append(f'  <text x="24" y="{height - 32}" class="note">{note}</text>')
     lines.append(
         f'  <text x="24" y="{height - 14}" class="footer">{escape(_footer_text(data["meta"]))}</text>'
     )
@@ -695,16 +840,37 @@ def _render_overhead_p99(data: dict[str, Any], theme: str) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _render_throughput(data: dict[str, Any], theme: str) -> str:
+def _err_span(err: float, p: dict[str, str]) -> str:
+    if err <= 0.01:
+        return ""
+    return f' <tspan class="note" fill="{p["error"]}">{err * 100:.1f}% err</tspan>'
+
+
+def _rust_note(data: dict[str, Any]) -> str:
+    env = ((data.get("meta") or {}).get("messages") or {}).get("litellm_rust", {}).get("env")
+    return f" LiteLLM Rust: {escape(env or 'LITELLM_RUST_FIRST=true')}."
+
+
+def _render_throughput(
+    data: dict[str, Any],
+    theme: str,
+    section: str = "nonstream",
+    chart: str = "throughput",
+) -> str:
     p = PALETTES[theme]
-    nonstream = _require_key(data, "nonstream", "bench.json")
+    nonstream = _require_key(data, section, "bench.json")
     rates = sorted((int(k) for k in nonstream.keys()))
     if not rates:
-        raise ChartError("nonstream has no rates")
+        raise ChartError(f"{section} has no rates")
+    has_rust = _has_rust(nonstream)
 
     height = 368
     px0, px1 = 72.0, 656.0
     py0, py1 = 56.0, 272.0
+    if has_rust:
+        height += 16
+        py0 += 16.0
+        py1 += 16.0
 
     max_rate = max(rates)
     y_max = max(1000.0, math.ceil(max_rate / 2000.0) * 2000.0)
@@ -727,28 +893,47 @@ def _render_throughput(data: dict[str, Any], theme: str) -> str:
         f"({lw_max.get('error_rate', 0) * 100:.1f}% errors) while LiteLLM achieves "
         f"{_fmt_rps(ll_max.get('rps', 0))} RPS ({ll_max.get('error_rate', 0) * 100:.1f}% errors)."
     )
+    title = "Achieved Throughput vs. Offered Load"
+    if has_rust:
+        title = "/v1/messages: Achieved Throughput vs. Offered Load"
+        parts = []
+        for name, key in (("Lumewarp", "lumewarp"), ("LiteLLM Rust", RUST), ("LiteLLM Python", "litellm")):
+            row = [
+                f"{_fmt_rps(e.get('rps', 0))} at {r} ({e.get('error_rate', 0) * 100:.1f}% errors)"
+                for r in rates
+                if (e := nonstream[str(r)].get(key))
+            ]
+            parts.append(f"{name}: {', '.join(row)}")
+        desc = (
+            f"Achieved throughput of POST /v1/messages vs. offered load from {rates[0]} to {rates[-1]} RPS. "
+            + "; ".join(parts)
+            + "."
+        )
 
     lines = _svg_open(
-        f"throughput-{theme}",
+        f"{chart}-{theme}",
         height,
-        "Achieved Throughput vs. Offered Load",
+        title,
         desc,
         p,
     )
 
-    lines.append('  <text x="24" y="28" class="title">Achieved Throughput vs. Offered Load</text>')
+    lines.append(f'  <text x="24" y="28" class="title">{escape(title)}</text>')
 
     # Legend
-    lines.extend([
-        f'  <line x1="396" y1="24" x2="416" y2="24" stroke="{p["lumewarp"]}" stroke-width="1.5"/>',
-        f'  <circle cx="406" cy="24" r="3.5" fill="{p["lumewarp"]}"/>',
-        '  <text x="422" y="28" class="legend">Lumewarp</text>',
-        f'  <line x1="492" y1="24" x2="512" y2="24" stroke="{p["litellm"]}" stroke-width="1.5" stroke-dasharray="5 3"/>',
-        f'  <rect x="499" y="21" width="6" height="6" fill="{p["litellm"]}"/>',
-        '  <text x="518" y="28" class="legend">LiteLLM</text>',
-        f'  <line x1="576" y1="24" x2="596" y2="24" stroke="{p["reference"]}" stroke-width="1.5" stroke-dasharray="3 3"/>',
-        '  <text x="602" y="28" class="legend">Ideal</text>',
-    ])
+    if has_rust:
+        lines.extend(_three_way_legend(p, "ideal"))
+    else:
+        lines.extend([
+            f'  <line x1="396" y1="24" x2="416" y2="24" stroke="{p["lumewarp"]}" stroke-width="1.5"/>',
+            f'  <circle cx="406" cy="24" r="3.5" fill="{p["lumewarp"]}"/>',
+            '  <text x="422" y="28" class="legend">Lumewarp</text>',
+            f'  <line x1="492" y1="24" x2="512" y2="24" stroke="{p["litellm"]}" stroke-width="1.5" stroke-dasharray="5 3"/>',
+            f'  <rect x="499" y="21" width="6" height="6" fill="{p["litellm"]}"/>',
+            '  <text x="518" y="28" class="legend">LiteLLM</text>',
+            f'  <line x1="576" y1="24" x2="596" y2="24" stroke="{p["reference"]}" stroke-width="1.5" stroke-dasharray="3 3"/>',
+            '  <text x="602" y="28" class="legend">Ideal</text>',
+        ])
 
     # Horizontal gridlines & Y ticks
     for step_i in range(6):
@@ -799,11 +984,30 @@ def _render_throughput(data: dict[str, Any], theme: str) -> str:
     )
 
     # Lumewarp & LiteLLM series
-    for target, color, dashed in (
-        ("lumewarp", p["lumewarp"], False),
-        ("litellm", p["litellm"], True),
-    ):
+    series = [("lumewarp", p["lumewarp"], ""), ("litellm", p["litellm"], "6 3")]
+    if has_rust:
+        series.append((RUST, p["litellm_rust"], "2 3"))
+    info: dict[str, dict[int, tuple[float, float, float]]] = {}
+    for target, _, _ in series:
+        info[target] = {}
+        for i, r in enumerate(rates):
+            entry = nonstream[str(r)].get(target)
+            if entry:
+                rps = float(entry["rps"])
+                info[target][i] = (y_pos(rps), rps, float(entry.get("error_rate", 0.0)))
+
+    def stacked_y(target: str, i: int) -> float | None:
+        """Label y for both LiteLLMs at one rate, stacked above the pair, lower value first."""
+        if not has_rust or i < 2 or i not in info["litellm"] or i not in info[RUST]:
+            return None
+        order = sorted(("litellm", RUST), key=lambda t: info[t][i][1])
+        y = min(info["litellm"][i][0], info[RUST][i][0]) - 12.0
+        return y - 14.0 * order.index(target)
+
+    by_target: dict[str, dict[int, float]] = {}
+    for target, color, dash in series:
         pts: list[tuple[float, float, float, float, bool]] = []
+        idxs: list[int] = []
         for i, r in enumerate(rates):
             entry = nonstream[str(r)].get(target)
             if not entry:
@@ -812,10 +1016,12 @@ def _render_throughput(data: dict[str, Any], theme: str) -> str:
             err = float(entry.get("error_rate", 0.0))
             sat = bool(entry.get("saturated", False))
             pts.append((x_pos(i), y_pos(rps), rps, err, sat))
+            idxs.append(i)
+        by_target[target] = {i: pt[2] for i, pt in zip(idxs, pts)}
 
         if len(pts) >= 2:
             d_str = " ".join(f"{_fmt(x)},{_fmt(y)}" for x, y, _, _, _ in pts)
-            dash_attr = ' stroke-dasharray="6 3"' if dashed else ""
+            dash_attr = f' stroke-dasharray="{dash}"' if dash else ""
             lines.append(
                 f'  <polyline fill="none" stroke="{color}" stroke-width="1.5"{dash_attr} points="{d_str}"/>'
             )
@@ -840,11 +1046,35 @@ def _render_throughput(data: dict[str, Any], theme: str) -> str:
                         f'  <text x="{_fmt(lx)}" y="{_fmt(ly - 13)}" text-anchor="{anchor}" '
                         f'class="note" fill="{p["error"]}">{err * 100:.1f}% err</text>'
                     )
+            elif target == RUST:
+                lines.append(_diamond(x, y, fill, color))
+                i = idxs[idx_pt]
+                lw = by_target.get("lumewarp", {}).get(i)
+                if not sat and lw and abs(rps - lw) <= 0.02 * lw:
+                    continue  # on top of Lumewarp, whose label already says it
+                ly = stacked_y(RUST, i)
+                ly = y - 12.0 if ly is None else ly
+                err_span = _err_span(err, p)
+                lines.append(
+                    f'  <text x="{_fmt(x)}" y="{_fmt(ly)}" text-anchor="middle" '
+                    f'class="data-label" fill="{color}" stroke="{p["bg"]}" stroke-width="3" '
+                    f'paint-order="stroke">{_fmt_rps(rps)}{err_span}</text>'
+                )
             else:
                 lines.append(
                     f'  <rect x="{_fmt(x - 4)}" y="{_fmt(y - 4)}" width="8" height="8" '
                     f'fill="{fill}" stroke="{color}" stroke-width="1.5"/>'
                 )
+                ly = stacked_y("litellm", idxs[idx_pt])
+                if ly is not None:
+                    # Both LiteLLMs sit near the floor: stack their labels above the pair.
+                    err_span = _err_span(err, p)
+                    lines.append(
+                        f'  <text x="{_fmt(x)}" y="{_fmt(ly)}" text-anchor="middle" '
+                        f'class="data-label" fill="{color}" stroke="{p["bg"]}" stroke-width="3" '
+                        f'paint-order="stroke">{_fmt_rps(rps)}{err_span}</text>'
+                    )
+                    continue
                 # At the first rate both points coincide: label LiteLLM on the
                 # left so the Lumewarp label above and line to the right stay clear.
                 if idx_pt == 0 and err <= 0.01:
@@ -874,7 +1104,8 @@ def _render_throughput(data: dict[str, Any], theme: str) -> str:
 
     lines.append(
         f'  <text x="24" y="{height - 32}" class="note">'
-        f"Hollow markers indicate saturated runs; error rates shown where &gt; 1%.</text>"
+        f"Hollow markers indicate saturated runs; error rates shown where &gt; 1%."
+        f"{_rust_note(data) if has_rust else ''}</text>"
     )
     lines.append(
         f'  <text x="24" y="{height - 14}" class="footer">{escape(_footer_text(data["meta"]))}</text>'
@@ -1475,13 +1706,26 @@ RENDERERS = {
     "low-load": _render_low_load,
     "resources": _render_resources,
     "soak-memory": _render_soak_memory,
+    "messages-overhead-p99": lambda data, theme: _render_overhead_p99(
+        data, theme, "messages_nonstream", "messages-overhead-p99"
+    ),
+    "messages-throughput": lambda data, theme: _render_throughput(
+        data, theme, "messages_nonstream", "messages-throughput"
+    ),
 }
 
 
+def chart_names(data: dict[str, Any]) -> tuple[str, ...]:
+    """The charts bench.json supports: the messages pair only when it has those scenarios."""
+    if data.get("messages_nonstream"):
+        return CHART_NAMES + MESSAGES_CHART_NAMES
+    return CHART_NAMES
+
+
 def render_all(data: dict[str, Any]) -> dict[str, str]:
-    """Render all 5 charts in light and dark variants, returning {filename: svg_text}."""
+    """Render every chart in light and dark variants, returning {filename: svg_text}."""
     outputs: dict[str, str] = {}
-    for name in CHART_NAMES:
+    for name in chart_names(data):
         fn = RENDERERS[name]
         for theme in ("light", "dark"):
             outputs[f"{name}-{theme}.svg"] = fn(data, theme)
@@ -1518,6 +1762,37 @@ def write_or_check_charts(
     return []
 
 
+def _synthetic_messages() -> dict[str, dict[str, Any]]:
+    """/v1/messages rows shaped like a real run: Rust holds 1000 RPS, then queues."""
+
+    def row(rps: float, p99: float, err: float = 0.0, sat: bool = False) -> dict[str, Any]:
+        return {
+            "rps": rps,
+            "error_rate": err,
+            "latency_ms": {"p50": 51.0 + p99 / 2, "p90": 51.0 + p99, "p99": 52.0 + p99},
+            "overhead_ms": {"p50": p99 / 2, "p90": p99, "p99": p99},
+            "saturated": sat,
+            "overhead_comparable": not sat,
+            "cpu": {"avg_pct": 50.0, "max_pct": 60.0, "avg_mem_mb": 190.0, "max_mem_mb": 200.0},
+            "mem_kind": "cgroup_anon",
+        }
+
+    return {
+        "300": {"lumewarp": row(300.0, 0.14), "litellm": row(210.0, 9314.0, sat=True), RUST: row(300.0, 2.78)},
+        "1000": {"lumewarp": row(1000.0, 0.06), "litellm": row(193.0, 24501.0, sat=True), RUST: row(1000.0, 5.37)},
+        "5000": {
+            "lumewarp": row(4997.0, 0.01),
+            "litellm": row(196.0, 28822.0, 0.078, True),
+            RUST: row(466.0, 24607.0, sat=True),
+        },
+        "10000": {
+            "lumewarp": row(9990.0, 4.58),
+            "litellm": row(330.0, 28996.0, 0.188, True),
+            RUST: row(536.0, 27960.0, 0.074, True),
+        },
+    }
+
+
 def _synthetic_fixture() -> dict[str, Any]:
     return {
         "meta": {
@@ -1535,7 +1810,12 @@ def _synthetic_fixture() -> dict[str, Any]:
             "run_ids": {"full": "syn-full", "p50": "syn-p50", "soak": "syn-soak"},
             "started_at": "2026-11-30",
             "modes": {"lumewarp": "control-plane", "litellm": "quickstart"},
+            "messages": {
+                "model": "claude-sonnet-4-5",
+                "litellm_rust": {"env": "LITELLM_RUST_FIRST=true", "gateway_header": "rust"},
+            },
         },
+        "messages_nonstream": _synthetic_messages(),
         "nonstream": {
             "300": {
                 "lumewarp": {
@@ -1667,7 +1947,9 @@ def run_selftest() -> int:
     first = render_all(fixture)
     second = render_all(fixture)
     assert first == second, "render output is not deterministic"
-    assert len(first) == 10, f"expected 10 SVGs, got {len(first)}"
+    assert len(first) == 14, f"expected 14 SVGs, got {len(first)}"
+    without_messages = {k: v for k, v in fixture.items() if k != "messages_nonstream"}
+    assert len(render_all(without_messages)) == 10, "messages charts need messages_nonstream"
 
     ns = {"svg": "http://www.w3.org/2000/svg"}
     for fname, content in first.items():
@@ -1681,6 +1963,11 @@ def run_selftest() -> int:
 
     assert "saturated" in first["overhead-p99-light.svg"], "missing saturated annotation"
     assert "\u22640.01 ms" in first["overhead-p99-light.svg"], "missing floor clamp label"
+    for name in MESSAGES_CHART_NAMES:
+        svg = first[f"{name}-light.svg"]
+        assert "LiteLLM Rust" in svg and "LITELLM_RUST_FIRST=true" in svg, f"{name} missing Rust"
+        assert "<polygon" in svg, f"{name} missing Rust markers"
+    assert "18.8% err" in first["messages-throughput-light.svg"], "missing stacked error rate"
 
     with tempfile.TemporaryDirectory(prefix="lumewarp-charts-selftest-") as tmp:
         out_dir = Path(tmp)
