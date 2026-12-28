@@ -43,6 +43,10 @@ pub const SUPPORTED_CAPABILITIES: &[&str] = &[
     "a2a",
     // One-off ProbeRequest over the config stream (gateway-side Test now).
     "upstream_probe",
+    // `ProbeRequest.list_models`: the probe returns the upstream's `/models`
+    // body. Advertised only: an older gateway ignores `list_models` and answers
+    // without a body.
+    "upstream_models",
     // Local budget guard (`budget.rs`); advertised only: the control plane does
     // not require it, so an older gateway keeps getting BUDGET_EXCEEDED keys.
     "budget_guard",
@@ -1314,6 +1318,7 @@ pub(crate) mod tests {
                 "strategy:least_in_flight"
                 | "rotation_grace"
                 | "upstream_probe"
+                | "upstream_models"
                 | "budget_guard"
                 | "config_warnings"
                 // Required by a model type, not by a field:

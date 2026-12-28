@@ -11,8 +11,9 @@ from datetime import UTC, datetime
 
 import grpc
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 
+import lumewarp_control_plane.grpc as grpc_module
 from lumewarp_control_plane._proto.lumewarp.config.v1 import (
     config_service_pb2 as cpb,
 )
@@ -30,6 +31,7 @@ from lumewarp_control_plane.compiler.plugins import (
 from lumewarp_control_plane.compiler.publish import compact_versions
 from lumewarp_control_plane.db import SessionFactory
 from lumewarp_control_plane.grpc import (
+    ProbeConfigPending,
     ProbeGatewayGone,
     ProbeTimeout,
     ProbeUnavailable,
@@ -40,11 +42,13 @@ from lumewarp_control_plane.grpc import (
 )
 from lumewarp_control_plane.ids import uuid7
 from lumewarp_control_plane.models import (
+    ConfigOutbox,
     ConfigVersion,
     ConfigVersionKind,
     GatewayPlugin,
     GatewayQuarantine,
     GatewaySession,
+    OutboxStatus,
     PluginKind,
     Zone,
 )
@@ -1916,14 +1920,16 @@ async def test_a_probe_request_reaches_a_capable_gateway_and_its_result_resolves
     )
     try:
         assert (await asyncio.wait_for(call.read(), 2)).WhichOneof("update") == "full"
+        await call.write(cpb.GatewayMessage(ack=cpb.Ack(version=1)))
         registry = registry_for(server)
         assert registry is not None
         pending = asyncio.create_task(
-            registry.probe(scope, PROBE_PLUGIN, "vllm", "dep", timeout_seconds=5)
+            registry.probe(scope, "vllm", "dep", plugin=PROBE_PLUGIN, timeout_seconds=5)
         )
         update = await asyncio.wait_for(call.read(), 2)
         assert update.WhichOneof("update") == "probe"
         assert (update.probe.upstream, update.probe.model) == ("vllm", "dep")
+        assert update.probe.list_models is False
         assert update.probe.request_id
         await call.write(
             cpb.GatewayMessage(
@@ -1932,11 +1938,151 @@ async def test_a_probe_request_reaches_a_capable_gateway_and_its_result_resolves
                 )
             )
         )
-        result = await asyncio.wait_for(pending, 2)
+        gateway_id, result = await asyncio.wait_for(pending, 2)
+        assert gateway_id == call.gateway_id
         assert (result.ok, result.status, result.latency_ms) == (True, 200, 9)
         assert result.request_id == update.probe.request_id
     finally:
         call.cancel()
+        await channel.close()
+        await server.stop(0)
+
+
+@pytest.mark.asyncio
+async def test_a_probe_without_a_plugin_needs_only_upstream_probe(
+    session_factory: SessionFactory,
+):
+    scope, tokens = await _seed(session_factory)
+    server, channel, stub = await _start(session_factory, scope)
+    call = await _open_stream(
+        stub, tokens["gateway-a"], "gateway-a", zone=scope, capabilities=("upstream_probe",)
+    )
+    try:
+        assert (await asyncio.wait_for(call.read(), 2)).WhichOneof("update") == "full"
+        await call.write(cpb.GatewayMessage(ack=cpb.Ack(version=1)))
+        registry = registry_for(server)
+        assert registry is not None
+        pending = asyncio.create_task(registry.probe(scope, "vllm", "", timeout_seconds=5))
+        request = await asyncio.wait_for(call.read(), 2)
+        assert request.WhichOneof("update") == "probe"
+        assert (request.probe.upstream, request.probe.model) == ("vllm", "")
+        assert request.probe.list_models is False
+        await call.write(
+            cpb.GatewayMessage(
+                probe_result=cpb.ProbeResult(
+                    request_id=request.probe.request_id, ok=True, status=200, latency_ms=3
+                )
+            )
+        )
+        gateway_id, result = await asyncio.wait_for(pending, 2)
+        assert gateway_id == call.gateway_id
+        assert result.ok
+    finally:
+        call.cancel()
+        await channel.close()
+        await server.stop(0)
+
+
+@pytest.mark.asyncio
+async def test_list_models_needs_upstream_models_and_carries_the_body(
+    session_factory: SessionFactory,
+):
+    scope, tokens = await _seed(session_factory, gateways=("gateway-a", "gateway-b"))
+    server, channel, stub = await _start(session_factory, scope)
+    old = await _open_stream(
+        stub, tokens["gateway-a"], "gateway-a", zone=scope, capabilities=("upstream_probe",)
+    )
+    new = None
+    try:
+        assert (await asyncio.wait_for(old.read(), 2)).WhichOneof("update") == "full"
+        await old.write(cpb.GatewayMessage(ack=cpb.Ack(version=1)))
+        registry = registry_for(server)
+        assert registry is not None
+        with pytest.raises(ProbeUnavailable) as error:
+            await registry.probe(scope, "vllm", "", list_models=True, timeout_seconds=1)
+        message = str(error.value)
+        assert scope in message and "too old" in message and "upstream_models" in message
+        new = await _open_stream(
+            stub,
+            tokens["gateway-b"],
+            "gateway-b",
+            zone=scope,
+            capabilities=("upstream_probe", "upstream_models"),
+        )
+        assert (await asyncio.wait_for(new.read(), 2)).WhichOneof("update") == "full"
+        await new.write(cpb.GatewayMessage(ack=cpb.Ack(version=1)))
+        pending = asyncio.create_task(
+            registry.probe(scope, "vllm", "", list_models=True, timeout_seconds=5)
+        )
+        request = await asyncio.wait_for(new.read(), 2)
+        assert request.WhichOneof("update") == "probe"
+        assert request.probe.list_models is True
+        body = b'{"data":[{"id":"m1"}]}'
+        await new.write(
+            cpb.GatewayMessage(
+                probe_result=cpb.ProbeResult(
+                    request_id=request.probe.request_id,
+                    ok=True,
+                    status=200,
+                    latency_ms=4,
+                    models_body=body,
+                )
+            )
+        )
+        gateway_id, result = await asyncio.wait_for(pending, 2)
+        assert gateway_id == new.gateway_id
+        assert result.models_body == body
+    finally:
+        for call in (old, new):
+            if call is not None:
+                call.cancel()
+        await channel.close()
+        await server.stop(0)
+
+
+@pytest.mark.asyncio
+async def test_a_gateway_of_another_zone_is_never_chosen(session_factory: SessionFactory):
+    scope, tokens = await _seed(session_factory, gateways=("gateway-a",))
+    other_scope, other_tokens = await _seed(session_factory, gateways=("gateway-b",))
+    server, channel, stub = await _start(session_factory, scope)
+    other = await _open_stream(
+        stub,
+        other_tokens["gateway-b"],
+        "gateway-b",
+        zone=other_scope,
+        capabilities=("upstream_probe", "upstream_models"),
+    )
+    same = None
+    try:
+        assert (await asyncio.wait_for(other.read(), 2)).WhichOneof("update") == "full"
+        await other.write(cpb.GatewayMessage(ack=cpb.Ack(version=1)))
+        registry = registry_for(server)
+        assert registry is not None
+        with pytest.raises(ProbeUnavailable) as error:
+            await registry.probe(scope, "vllm", "", timeout_seconds=1)
+        assert scope in str(error.value)
+        same = await _open_stream(
+            stub, tokens["gateway-a"], "gateway-a", zone=scope, capabilities=("upstream_probe",)
+        )
+        assert (await asyncio.wait_for(same.read(), 2)).WhichOneof("update") == "full"
+        await same.write(cpb.GatewayMessage(ack=cpb.Ack(version=1)))
+        pending = asyncio.create_task(registry.probe(scope, "vllm", "", timeout_seconds=5))
+        request = await asyncio.wait_for(same.read(), 2)
+        assert request.WhichOneof("update") == "probe"
+        await same.write(
+            cpb.GatewayMessage(
+                probe_result=cpb.ProbeResult(
+                    request_id=request.probe.request_id, ok=True, status=200, latency_ms=1
+                )
+            )
+        )
+        gateway_id, result = await asyncio.wait_for(pending, 2)
+        assert gateway_id == same.gateway_id
+        assert result.ok
+    finally:
+        for call in (other, same):
+            if call is not None:
+                call.cancel()
         await channel.close()
         await server.stop(0)
 
@@ -1951,10 +2097,39 @@ async def test_no_capable_gateway_is_probe_unavailable(session_factory: SessionF
     )
     try:
         assert (await asyncio.wait_for(call.read(), 2)).WhichOneof("update") == "full"
+        await call.write(cpb.GatewayMessage(ack=cpb.Ack(version=1)))
         registry = registry_for(server)
         assert registry is not None
-        with pytest.raises(ProbeUnavailable):
-            await registry.probe(scope, PROBE_PLUGIN, "vllm", "", timeout_seconds=1)
+        with pytest.raises(ProbeUnavailable) as error:
+            await registry.probe(scope, "vllm", "", plugin=PROBE_PLUGIN, timeout_seconds=1)
+        message = str(error.value)
+        assert scope in message and "upstream_probe" in message
+        assert f"auth:{PROBE_PLUGIN}" in message
+    finally:
+        call.cancel()
+        await channel.close()
+        await server.stop(0)
+
+
+@pytest.mark.asyncio
+async def test_a_plugin_probe_names_the_missing_plugin_capability(
+    session_factory: SessionFactory,
+):
+    scope, tokens = await _seed(session_factory)
+    server, channel, stub = await _start(session_factory, scope)
+    call = await _open_stream(
+        stub, tokens["gateway-a"], "gateway-a", zone=scope, capabilities=("upstream_probe",)
+    )
+    try:
+        assert (await asyncio.wait_for(call.read(), 2)).WhichOneof("update") == "full"
+        await call.write(cpb.GatewayMessage(ack=cpb.Ack(version=1)))
+        registry = registry_for(server)
+        assert registry is not None
+        with pytest.raises(ProbeUnavailable) as error:
+            await registry.probe(scope, "vllm", "", plugin=PROBE_PLUGIN, timeout_seconds=1)
+        message = str(error.value)
+        assert scope in message and "upstream_probe" in message
+        assert f"auth:{PROBE_PLUGIN}" in message
     finally:
         call.cancel()
         await channel.close()
@@ -1975,10 +2150,11 @@ async def test_an_unanswered_probe_times_out(session_factory: SessionFactory):
     )
     try:
         assert (await asyncio.wait_for(call.read(), 2)).WhichOneof("update") == "full"
+        await call.write(cpb.GatewayMessage(ack=cpb.Ack(version=1)))
         registry = registry_for(server)
         assert registry is not None
         with pytest.raises(ProbeTimeout):
-            await registry.probe(scope, PROBE_PLUGIN, "vllm", "", timeout_seconds=0.05)
+            await registry.probe(scope, "vllm", "", plugin=PROBE_PLUGIN, timeout_seconds=0.05)
     finally:
         call.cancel()
         await channel.close()
@@ -1999,10 +2175,11 @@ async def test_a_disconnect_cleans_up_a_pending_probe(session_factory: SessionFa
     )
     try:
         assert (await asyncio.wait_for(call.read(), 2)).WhichOneof("update") == "full"
+        await call.write(cpb.GatewayMessage(ack=cpb.Ack(version=1)))
         registry = registry_for(server)
         assert registry is not None
         pending = asyncio.create_task(
-            registry.probe(scope, PROBE_PLUGIN, "vllm", "", timeout_seconds=10)
+            registry.probe(scope, "vllm", "", plugin=PROBE_PLUGIN, timeout_seconds=10)
         )
         request = await asyncio.wait_for(call.read(), 2)
         assert request.WhichOneof("update") == "probe"
@@ -2010,5 +2187,140 @@ async def test_a_disconnect_cleans_up_a_pending_probe(session_factory: SessionFa
         with pytest.raises(ProbeGatewayGone):
             await asyncio.wait_for(pending, 3)
     finally:
+        await channel.close()
+        await server.stop(0)
+
+
+async def _answer_probe(call, *, status: int = 200) -> cpb.ProbeResult:
+    """Read the next message, which must be a probe, and answer it."""
+    update = await asyncio.wait_for(call.read(), 3)
+    assert update.WhichOneof("update") == "probe"
+    result = cpb.ProbeResult(request_id=update.probe.request_id, ok=True, status=status)
+    await call.write(cpb.GatewayMessage(probe_result=result))
+    return result
+
+
+async def _save(factory: SessionFactory, scope: str, revision: int, status: OutboxStatus) -> None:
+    """A saved change of the zone at `revision`, with its compile request in `status`."""
+    async with factory() as session, session.begin():
+        await session.execute(update(Zone).where(Zone.id == scope).values(source_revision=revision))
+        session.add(
+            ConfigOutbox(zone=scope, reason="test", source_revision=revision, status=status)
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_probe_waits_until_the_saved_configuration_is_applied(
+    session_factory: SessionFactory,
+):
+    scope, tokens = await _seed(session_factory)
+    server, channel, stub = await _start(session_factory, scope)
+    call = await _open_stream(
+        stub, tokens["gateway-a"], "gateway-a", zone=scope, capabilities=("upstream_probe",)
+    )
+    try:
+        assert (await asyncio.wait_for(call.read(), 2)).WhichOneof("update") == "full"
+        await call.write(cpb.GatewayMessage(ack=cpb.Ack(version=1)))
+        registry = registry_for(server)
+        assert registry is not None
+        await _save(session_factory, scope, 2, OutboxStatus.PENDING)
+        pending = asyncio.create_task(registry.probe(scope, "vllm", timeout_seconds=5))
+        # Not published: nothing is sent, the gateway still serves version 1.
+        waiting = asyncio.ensure_future(call.read())
+        await asyncio.sleep(0.4)
+        assert not waiting.done() and not pending.done()
+        await _publish(session_factory, scope, 2)
+        registry.notify_published(scope, 2)
+        assert (await asyncio.wait_for(waiting, 3)).WhichOneof("update") == "delta"
+        # Published, not applied: still nothing.
+        waiting = asyncio.ensure_future(call.read())
+        await asyncio.sleep(0.4)
+        assert not waiting.done() and not pending.done()
+        await call.write(cpb.GatewayMessage(ack=cpb.Ack(version=2)))
+        request = await asyncio.wait_for(waiting, 3)
+        assert request.WhichOneof("update") == "probe"
+        await call.write(
+            cpb.GatewayMessage(
+                probe_result=cpb.ProbeResult(
+                    request_id=request.probe.request_id, ok=True, status=200
+                )
+            )
+        )
+        gateway_id, result = await asyncio.wait_for(pending, 3)
+        assert gateway_id == call.gateway_id and result.ok
+    finally:
+        call.cancel()
+        await channel.close()
+        await server.stop(0)
+
+
+@pytest.mark.asyncio
+async def test_a_gateway_behind_the_saved_configuration_is_not_probed(
+    session_factory: SessionFactory, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(grpc_module, "PROBE_CONFIG_WAIT_SECONDS", 0.3)
+    scope, tokens = await _seed(session_factory, gateways=("gateway-a", "gateway-b"))
+    server, channel, stub = await _start(session_factory, scope)
+    current = await _open_stream(
+        stub, tokens["gateway-a"], "gateway-a", zone=scope, capabilities=("upstream_probe",)
+    )
+    # The newest stream, so it would be chosen first; it never applies version 2.
+    behind = await _open_stream(
+        stub, tokens["gateway-b"], "gateway-b", zone=scope, capabilities=("upstream_probe",)
+    )
+    try:
+        for call in (current, behind):
+            assert (await asyncio.wait_for(call.read(), 2)).WhichOneof("update") == "full"
+            await call.write(cpb.GatewayMessage(ack=cpb.Ack(version=1)))
+        await asyncio.sleep(0.1)
+        registry = registry_for(server)
+        assert registry is not None
+        await _publish(session_factory, scope, 2)
+        registry.notify_published(scope, 2)
+        for call in (current, behind):
+            assert (await asyncio.wait_for(call.read(), 3)).WhichOneof("update") == "delta"
+        with pytest.raises(ProbeConfigPending, match="version 2"):
+            await registry.probe(scope, "vllm", timeout_seconds=1)
+        await current.write(cpb.GatewayMessage(ack=cpb.Ack(version=2)))
+        pending = asyncio.create_task(registry.probe(scope, "vllm", timeout_seconds=5))
+        await _answer_probe(current)
+        gateway_id, _ = await asyncio.wait_for(pending, 3)
+        assert gateway_id == current.gateway_id
+    finally:
+        for call in (current, behind):
+            call.cancel()
+        await channel.close()
+        await server.stop(0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [OutboxStatus.PENDING, OutboxStatus.FAILED, OutboxStatus.DONE])
+async def test_a_probe_follows_the_outcome_of_the_newest_compile_request(
+    session_factory: SessionFactory, monkeypatch: pytest.MonkeyPatch, status: OutboxStatus
+):
+    """DONE without a new version is a change that compiled to the same content."""
+    monkeypatch.setattr(grpc_module, "PROBE_CONFIG_WAIT_SECONDS", 0.3)
+    scope, tokens = await _seed(session_factory)
+    server, channel, stub = await _start(session_factory, scope)
+    call = await _open_stream(
+        stub, tokens["gateway-a"], "gateway-a", zone=scope, capabilities=("upstream_probe",)
+    )
+    try:
+        assert (await asyncio.wait_for(call.read(), 2)).WhichOneof("update") == "full"
+        await call.write(cpb.GatewayMessage(ack=cpb.Ack(version=1)))
+        await asyncio.sleep(0.1)
+        registry = registry_for(server)
+        assert registry is not None
+        await _save(session_factory, scope, 2, status)
+        if status == OutboxStatus.DONE:
+            pending = asyncio.create_task(registry.probe(scope, "vllm", timeout_seconds=5))
+            await _answer_probe(call)
+            assert (await asyncio.wait_for(pending, 3))[1].ok
+        else:
+            reason = "not published" if status == OutboxStatus.PENDING else "did not compile"
+            with pytest.raises(ProbeConfigPending, match=reason):
+                await registry.probe(scope, "vllm", timeout_seconds=1)
+    finally:
+        call.cancel()
         await channel.close()
         await server.stop(0)

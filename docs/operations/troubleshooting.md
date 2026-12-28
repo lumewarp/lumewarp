@@ -158,14 +158,34 @@ The full chain, with a rehearsal on the development stack, is in [Incident flow,
 end](./incident-flow.md). The label contract and the receiver's limits are in [Alerts and
 incidents](./alerts-and-incidents.md).
 
-## Test now for an upstream with a plugin
+## Saved Test now and model list
 
-- 409 `no_gateway_for_plugin`: no connected gateway on the control-plane process advertises
-  `upstream_probe` and the upstream's plugin. Connect one, or check `Hello.plugins`.
-- 504 `probe_timeout`: the gateway did not answer in time; check the upstream and the plugin.
+Saved Test now (`POST /api/v1/upstreams/{id}/test`,
+`POST /api/v1/models/{model_id}/deployments/{zone}/test`, `POST /api/v1/models/{id}/test`)
+and `GET /api/v1/upstreams/{id}/models` run on a gateway of the upstream's zone.
+
+- 409 `no_gateway_for_probe`: no connected gateway on the control-plane process can run it:
+  the gateway must advertise `upstream_probe`, plus `auth:<plugin>` for a plugin upstream and
+  `upstream_models` for the model list. Connect one, or check `Hello.plugins` and the
+  gateway's capabilities. A same-zone gateway that answers probes but lacks `upstream_models`
+  is too old for the model list: upgrade it.
+- 409 `gateway_config_pending`: the saved configuration was not published, or no capable
+  gateway applied it, within 5 s. Test again; if it persists, look for a failed compile in the
+  control plane's log or a rejected version on the Gateways page.
+- 504 `probe_timeout`: the gateway did not answer within the upstream's timeout, capped at
+  15 s, plus 2 s; check the upstream, the gateway's network and the auth plugin.
 - 502 `probe_gateway_gone`: the gateway disconnected while probing.
-- `not_found` or `not_found_model` right after a save: the gateway has not applied the new
-  version yet; retry in a moment.
+- 502 `upstream_unavailable` for the model list: the probe failed, the gateway has not applied
+  this upstream's saved configuration or cannot use its credential, or the body is not an
+  OpenAI model list. Check the gateway's `LUMEWARP_ENCRYPTION_KEY` or `api_key_ref` variable
+  for a credential problem.
+- `not_found`, `not_found_model` or `config`: the gateway's snapshot does not hold a usable
+  configuration for it, and the result is shown but not stored. `config` usually means the gateway cannot use the upstream's credential (a stored key without
+  `LUMEWARP_ENCRYPTION_KEY`, or an unset `api_key_ref`).
+- 422 `validation_error` for an unsaved form (`POST /api/v1/upstreams/test`,
+  `POST /api/v1/models/test`): the form is for a zone other than the control plane's own
+  (`LUMEWARP_ZONE`), where only a gateway can reach the upstream. Save it and use the saved
+  Test now. A form with a WASM auth plugin must also be saved first, in every zone.
 
 ## The control plane is not ready
 

@@ -3,8 +3,9 @@ import { createModel } from "./catalog-helpers";
 import { pick } from "./helpers";
 
 /*
- * The upstream and model edit pages: Test now probes the form as it stands (a typed key is sent,
- * never saved), and the model picker takes the upstream's list or any custom name, bringing the
+ * The upstream and model edit pages: Test now probes a saved, unmodified entity on a gateway of its
+ * zone, and a new or modified form directly (a typed key is sent, never saved) in the default zone
+ * only; and the model picker takes the upstream's list or any custom name, bringing the
  * listed model's lengths along.
  */
 
@@ -29,7 +30,7 @@ async function signIn(page: Page, request: APIRequestContext, path: string) {
   await page.goto(path);
 }
 
-const probe = (url: string) => ({ url, ok: true, status: 200, latency_ms: 3, error: null });
+const probe = (url: string, gateway_id: string | null = null) => ({ url, ok: true, status: 200, latency_ms: 3, error: null, gateway_id });
 
 /** A saved upstream whose credential comes from the one upstream-auth plugin the e2e gateways report. */
 async function pluginUpstream(request: APIRequestContext, name: string) {
@@ -65,7 +66,7 @@ test("Test now on a new upstream sends the typed key and saves nothing", async (
   await main.getByRole("button", { name: "Test now" }).click();
   await expect(main.getByText("Tested with the key typed above.")).toBeVisible();
   await expect(main.getByTestId("upstream-test-result")).toContainText("HTTP 200");
-  expect(sent).toEqual([{ base_url: "http://up.test/v1", health_url: null, api_key: "sk-typed-123" }]);
+  expect(sent).toEqual([{ base_url: "http://up.test/v1", health_url: null, zone: "default", api_key: "sk-typed-123" }]);
   const saved = (await (await request.get("/api/v1/upstreams?limit=200", { headers: admin })).json()).items as { name: string }[];
   expect(saved.map((u) => u.name)).not.toContain("pg-new");
 });
@@ -168,14 +169,14 @@ test("a saved plugin upstream tests through a gateway", async ({ page, request }
   const calls: string[] = [];
   await page.route(`**/api/v1/upstreams/${up.id}/test`, async (route) => {
     calls.push(route.request().method());
-    await route.fulfill({ json: { credential: "plugin", probe: probe("http://127.0.0.1:9/v1/models") } });
+    await route.fulfill({ json: { credential: "plugin", probe: probe("http://127.0.0.1:9/v1/models", "gw-a-1234abcd") } });
   });
   await signIn(page, request, `/upstreams/${up.id}`);
   const main = page.locator("#main");
   const testNow = main.getByRole("button", { name: "Test now" });
   await expect(testNow).toBeEnabled();
   await testNow.click();
-  await expect(main.getByText("Tested through a connected gateway with the saved auth plugin.")).toBeVisible();
+  await expect(main.getByText("Tested by gateway gw-a-1234abcd with the saved auth plugin.")).toBeVisible();
   await expect(main.getByTestId("upstream-test-result")).toContainText("HTTP 200");
   expect(calls).toEqual(["POST"]);
 });
@@ -186,13 +187,13 @@ test("saved plugin Test now maps gateway errors and an unapplied version", async
     route.fulfill({
       status: 409,
       contentType: "application/json",
-      body: JSON.stringify({ error: { code: "no_gateway_for_plugin", message: "no connected gateway reports hmac_signature" } }),
+      body: JSON.stringify({ error: { code: "no_gateway_for_probe", message: "no connected gateway reports hmac_signature" } }),
     }),
   );
   await signIn(page, request, `/upstreams/${up.id}`);
   let main = page.locator("#main");
   await main.getByRole("button", { name: "Test now" }).click();
-  await expect(main.getByTestId("upstream-test-error")).toContainText("No connected gateway can run this probe");
+  await expect(main.getByTestId("upstream-test-error")).toContainText("No connected gateway in this zone can run this probe");
 
   await page.unroute(`**/api/v1/upstreams/${up.id}/test`);
   await page.route(`**/api/v1/upstreams/${up.id}/test`, (route) =>
@@ -222,14 +223,14 @@ test("a plugin upstream makes a model's Test now wait for the save, then probe t
   await expect(main.getByTestId("test-now-hint")).toContainText("Save the model first");
 
   await page.route(`**/api/v1/models/${model.id}/deployments/default/test`, (route) =>
-    route.fulfill({ json: { credential: "plugin", probe: probe("http://127.0.0.1:9/v1/chat/completions"), reply: null } }),
+    route.fulfill({ json: { credential: "plugin", probe: probe("http://127.0.0.1:9/v1/chat/completions", "gw-a-1234abcd"), reply: null } }),
   );
   await page.goto(`/models/${model.id}`);
   const saved = page.locator("#main");
   const savedTest = saved.getByRole("button", { name: "Test now" });
   await expect(savedTest).toBeEnabled();
   await savedTest.click();
-  await expect(saved.getByText("Tested through a connected gateway with the saved auth plugin.")).toBeVisible();
+  await expect(saved.getByText("Tested by gateway gw-a-1234abcd with the saved auth plugin.")).toBeVisible();
   await expect(saved.getByTestId("model-test-result")).toContainText("HTTP 200");
 });
 
@@ -305,3 +306,138 @@ test("reasoning effort: a level with empty fields and a passthrough without defa
   expect((await find()).reasoning.default_level ?? null).toBeNull();
 });
 
+
+/** The zone the e2e control plane has declared besides its own: serve.py's pool, never archived here. */
+async function otherZone(request: APIRequestContext) {
+  const zones = ((await (await request.get("/api/v1/zones?limit=200", { headers: admin })).json()) as { items: { id: string; is_default: boolean }[] }).items;
+  const free = zones.find((z) => /^zc-b\d+$/.test(z.id) && !z.is_default);
+  expect(free, "no zc-b zone left in serve.py's pool").toBeTruthy();
+  return free!.id;
+}
+
+async function inZone(page: Page, request: APIRequestContext, path: string, zone: string) {
+  await page.context().addCookies((await request.storageState()).cookies);
+  await page.addInitScript((z) => {
+    try {
+      localStorage.setItem("lumewarp.zone", z);
+    } catch {
+      // unavailable: the default zone shows
+    }
+  }, zone);
+  await page.goto(path);
+  await expect(page.getByTestId("app-header")).toHaveAttribute("data-zone", zone);
+}
+
+test("a new upstream form and a new model form outside the default zone cannot Test now", async ({ page, request }) => {
+  const zone = await otherZone(request);
+  await inZone(page, request, "/upstreams/new", zone);
+  let main = page.locator("#main");
+  await main.getByLabel("Name", { exact: true }).fill("pg-zone-form");
+  await main.getByLabel("Base URL").fill("http://up.test/v1");
+  let testNow = main.getByRole("button", { name: "Test now" });
+  await expect(testNow).toBeDisabled();
+  await expect(testNow).toHaveAttribute("title", /Save the upstream first: Test now in this zone runs on one of its gateways with the saved configuration\./);
+  await expect(main.getByTestId("test-now-hint")).toContainText("runs on one of its gateways with the saved configuration");
+
+  const up = await (await request.post("/api/v1/upstreams", { headers: admin, data: { name: "pg-zone-up", kind: "vllm", base_url: "http://127.0.0.1:9/v1", zone } })).json();
+  await page.route(`**/api/v1/upstreams/${up.id}/models`, (route) => route.fulfill({ json: { models: [] } }));
+  await page.goto("/models/new");
+  main = page.locator("#main");
+  await main.getByLabel("Name", { exact: true }).fill("pg-zone-model");
+  await pick(main, "Type", "LLM");
+  await main.getByRole("combobox", { name: "Upstream", exact: true }).click();
+  await page.getByRole("option", { name: "pg-zone-up" }).click();
+  await main.getByRole("combobox", { name: "Upstream model", exact: true }).fill("qwen");
+  await page.getByRole("option", { name: "Use “qwen” (custom)" }).click();
+  testNow = main.getByRole("button", { name: "Test now" });
+  await expect(testNow).toBeDisabled();
+  await expect(testNow).toHaveAttribute("title", /Save the model first: Test now in this zone runs on one of its gateways/);
+  await expect(main.getByTestId("test-now-hint")).toContainText("Save the model first");
+});
+
+test("a saved upstream without a plugin tests on a gateway until the form is edited", async ({ page, request }) => {
+  const up = await (await request.post("/api/v1/upstreams", { headers: admin, data: { name: "pg-saved-plain", kind: "vllm", base_url: "http://127.0.0.1:9/v1" } })).json();
+  const calls: string[] = [];
+  await page.route(`**/api/v1/upstreams/${up.id}/test`, async (route) => {
+    calls.push("saved");
+    await route.fulfill({ json: { credential: "none", probe: probe("http://127.0.0.1:9/v1/models", "gw-a-1234abcd") } });
+  });
+  await page.route("**/api/v1/upstreams/test", async (route) => {
+    calls.push(`unsaved ${JSON.stringify(route.request().postDataJSON())}`);
+    await route.fulfill({ json: { credential: "none", probe: probe("http://127.0.0.1:9/v1/models") } });
+  });
+  await signIn(page, request, `/upstreams/${up.id}`);
+  const main = page.locator("#main");
+  const testNow = main.getByRole("button", { name: "Test now" });
+  await expect(testNow).toBeEnabled();
+  await testNow.click();
+  await expect(main.getByText("Tested by gateway gw-a-1234abcd with no key.")).toBeVisible();
+
+  // Editing the form leaves the saved result behind and tests the form directly.
+  await main.getByLabel("Base URL").fill("http://127.0.0.1:9/v2");
+  await expect(main.getByText("Tested by gateway")).toHaveCount(0);
+  await testNow.click();
+  await expect(main.getByText("Tested without a key.")).toBeVisible();
+  expect(calls).toEqual(["saved", `unsaved ${JSON.stringify({ base_url: "http://127.0.0.1:9/v2", health_url: null, zone: "default", upstream_id: up.id })}`]);
+});
+
+test("a saved result that arrives after an edit is dropped", async ({ page, request }) => {
+  const up = await (await request.post("/api/v1/upstreams", { headers: admin, data: { name: "pg-late-result", kind: "vllm", base_url: "http://127.0.0.1:9/v1" } })).json();
+  let answer = () => {};
+  const held = new Promise<void>((resolve) => (answer = resolve));
+  await page.route(`**/api/v1/upstreams/${up.id}/test`, async (route) => {
+    await held;
+    await route.fulfill({ json: { credential: "none", probe: probe("http://127.0.0.1:9/v1/models", "gw-a-1234abcd") } });
+  });
+  await signIn(page, request, `/upstreams/${up.id}`);
+  const main = page.locator("#main");
+  await main.getByRole("button", { name: "Test now" }).click();
+  await expect(main.getByRole("button", { name: "Testing…" })).toBeVisible();
+  await main.getByLabel("Base URL").fill("http://127.0.0.1:9/v2");
+  const late = page.waitForResponse(`**/api/v1/upstreams/${up.id}/test`);
+  answer();
+  await (await late).finished();
+  // The answer also refetches the list; once that is done the result would have been shown.
+  await page.waitForLoadState("networkidle");
+  await expect(main.getByTestId("upstream-test-result")).toHaveCount(0);
+  await expect(main.getByText("Tested by gateway")).toHaveCount(0);
+});
+
+test("the list actions test the saved upstream and model on a gateway", async ({ page, request }) => {
+  const up = await (await request.post("/api/v1/upstreams", { headers: admin, data: { name: "pg-list-up", kind: "vllm", base_url: "http://127.0.0.1:9/v1" } })).json();
+  const model = await createModel(request, admin, { name: "pg-list-model", model_type: "llm", upstream_id: up.id, upstream_model: "qwen" });
+  const calls: string[] = [];
+  await page.route(`**/api/v1/upstreams/${up.id}/test`, async (route) => {
+    calls.push("upstream");
+    await route.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ error: { code: "no_gateway_for_probe", message: "zone default has no gateway with upstream_probe" } }) });
+  });
+  await page.route(`**/api/v1/models/${model.id}/deployments/default/test`, async (route) => {
+    calls.push("model");
+    await route.fulfill({ json: { credential: "none", probe: { ...probe("http://127.0.0.1:9/v1/chat/completions", "gw-a-1234abcd"), ok: false, status: null, error: "config" }, reply: null } });
+  });
+  for (const path of ["**/api/v1/upstreams/test", "**/api/v1/models/test"]) await page.route(path, (route) => route.abort());
+  await signIn(page, request, "/upstreams");
+  await page.getByRole("row", { name: /pg-list-up/ }).getByRole("button", { name: "Test" }).click();
+  await expect(page.getByText("pg-list-up: No connected gateway in this zone can run this probe")).toBeVisible();
+  await page.goto("/models");
+  await page.getByRole("row", { name: /pg-list-model/ }).getByRole("button", { name: "Test" }).click();
+  await expect(page.getByText(/pg-list-model: .*cannot use the credential/)).toBeVisible();
+  expect(calls).toEqual(["upstream", "model"]);
+});
+
+test("a model list no gateway can fetch leaves the name to be typed", async ({ page, request }) => {
+  const up = await (await request.post("/api/v1/upstreams", { headers: admin, data: { name: "pg-nolist-up", kind: "vllm", base_url: "http://127.0.0.1:9/v1" } })).json();
+  await page.route(`**/api/v1/upstreams/${up.id}/models`, (route) =>
+    route.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ error: { code: "no_gateway_for_probe", message: "no gateway" } }) }),
+  );
+  await signIn(page, request, "/models/new");
+  const main = page.locator("#main");
+  await main.getByLabel("Name", { exact: true }).fill("pg-nolist");
+  await pick(main, "Type", "LLM");
+  await main.getByRole("combobox", { name: "Upstream", exact: true }).click();
+  await page.getByRole("option", { name: "pg-nolist-up" }).click();
+  await expect(main.getByText("No connected gateway in this zone can fetch the upstream's models; type the name.")).toBeVisible();
+  await main.getByRole("combobox", { name: "Upstream model", exact: true }).fill("typed-name");
+  await page.getByRole("option", { name: "Use “typed-name” (custom)" }).click();
+  await expect(main.getByRole("combobox", { name: "Upstream model", exact: true })).toHaveValue("typed-name");
+});

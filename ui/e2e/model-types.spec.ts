@@ -110,7 +110,7 @@ test("the type is required and decides which settings the model page shows", asy
   const sent: any[] = [];
   await page.route("**/api/v1/models/test", async (route) => {
     sent.push(route.request().postDataJSON());
-    await route.fulfill({ json: { credential: "none", probe: { url: "http://127.0.0.1:9/v1/audio/transcriptions", ok: true, status: 200, latency_ms: 3, error: null }, reply: null } });
+    await route.fulfill({ json: { credential: "none", probe: { url: "http://127.0.0.1:9/v1/audio/transcriptions", ok: true, status: 200, latency_ms: 3, error: null, gateway_id: null }, reply: null } });
   });
   await pick(main, "Type", "Transcription");
   await price("Audio price (USD / second)").fill("0.0001");

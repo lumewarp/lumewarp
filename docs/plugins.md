@@ -228,7 +228,7 @@ Every outbound request is prepared by one header policy. The gateway removes the
 | `static_bearer` | Sends `Authorization: Bearer <token>`, from `UpstreamAuth.secret_ref` (the name of a gateway environment variable) or `UpstreamAuth.secret_ciphertext` (sealed like `Upstream.api_key_ciphertext`, HKDF info `lumewarp/upstream-auth-secret/v1`). The ciphertext is opened when the snapshot is applied, never per request. |
 | `passthrough` | Forwards the client's `Authorization` unchanged, so the upstream sees the user's own token. Its result is never cached. |
 
-On an LLM upstream only a WASM plugin is allowed. Its `configure` receives the upstream's `base_url`; `authorize` is called for each attempt with the request's method, the actual endpoint URL, the request headers and, when the manifest sets `needs_body`, the exact body. Retries and fallbacks authorize the upstream each attempt targets. Upstream health checks and vLLM metric scrapes call it with `GET` and an empty body; a model `chat_check` or a model saved Test now passes its typed probe body when the manifest sets `needs_body`.
+On an LLM upstream only a WASM plugin is allowed. Its `configure` receives the upstream's `base_url`; `authorize` is called for each attempt with the request's method, the actual endpoint URL, the request headers and, when the manifest sets `needs_body`, the exact body. Retries and fallbacks authorize the upstream each attempt targets. Upstream health checks, vLLM metric scrapes, a saved upstream Test now and the model list call it with `GET` and an empty body; a model `chat_check` or a model saved Test now passes its typed probe body when the manifest sets `needs_body`.
 
 A WASM plugin is configured once per target, not once per request; a `configure` error refuses the version, as for a router strategy. `authorize` is called for a request whose headers are not cached. It returns the headers to add — replacing same-named ones — and `cache-ms`:
 
@@ -239,7 +239,7 @@ The call timeout is `McpServer.auth.plugin.timeout_ms`, `A2aAgent.auth.plugin.ti
 
 On an LLM upstream a configure failure, plugin error, trap, timeout or refused header fails that attempt without contacting the upstream. The router's retry and fallbacks then apply as for a connect error, but the failure gives the model no circuit-breaker verdict or latency sample: the plugin failed, not the model. When no attempt is left, the client gets the earlier attempt's response if one was kept, otherwise 502 `upstream_auth_failed`, and the request is recorded in usage and the request log as a 502 `upstream_error`. Health checks and metric scrapes treat the same failure as a failed probe.
 
-The plugin's headers are sent to every URL the gateway calls for the upstream: `base_url`, and also `health_check.url` and `metrics_url` when they point elsewhere, as the static API key is. Do not point those at a host that must not see the credential.
+The plugin's headers are sent to every URL the gateway calls for the upstream: `base_url`, and also `health_check.url` and `metrics_url` when they point elsewhere. A static API key or bearer is sent only to the origin of `base_url`. Do not point those at a host that must not see the credential.
 
 The `host` interface, for this kind only:
 

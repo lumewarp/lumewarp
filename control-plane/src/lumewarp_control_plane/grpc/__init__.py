@@ -47,9 +47,11 @@ from lumewarp_control_plane.ids import new_gateway_id, uuid7, valid_gateway_id
 from lumewarp_control_plane.mcp import catalog_ingest
 from lumewarp_control_plane.metrics import DISCARD, Metrics
 from lumewarp_control_plane.models import (
+    ConfigOutbox,
     ConfigVersion,
     GatewayQuarantine,
     GatewaySession,
+    OutboxStatus,
     Zone,
 )
 from lumewarp_control_plane.security import parse_bearer
@@ -91,8 +93,18 @@ def _identity() -> GatewayIdentity | None:
     return _identity_var.get()
 
 
+# How long a probe waits for the saved configuration to be published and applied.
+PROBE_CONFIG_WAIT_SECONDS = 5.0
+PROBE_CONFIG_POLL_SECONDS = 0.1
+
+
 class ProbeUnavailable(Exception):
-    """No connected gateway can run the probe (capability plus the named plugin)."""
+    """No connected gateway of the zone can run the probe (capability, plugin or
+    `list_models` support)."""
+
+
+class ProbeConfigPending(Exception):
+    """The zone's saved configuration is not published, or no capable gateway applied it."""
 
 
 class ProbeTimeout(Exception):
@@ -402,58 +414,149 @@ class SessionRegistry:
     async def probe(
         self,
         zone: str,
-        plugin: str,
         upstream: str,
         model: str = "",
         *,
+        plugin: str | None = None,
+        list_models: bool = False,
         timeout_seconds: float = 15.0,
-    ) -> config_service_pb2.ProbeResult:
-        """Run one control-plane Test now through a connected gateway.
+    ) -> tuple[str, config_service_pb2.ProbeResult]:
+        """Run one control-plane probe through a connected gateway of `zone`.
 
-        The gateway must advertise `upstream_probe` and report the plugin (its `auth:<plugin>`
-        capability). The registry is process-local, so on a multi-replica control plane only
-        gateways connected to this process are candidates.
+        The gateway must advertise `upstream_probe`, `auth:<plugin>` when the upstream uses
+        a WASM auth plugin, and `upstream_models` for a `list_models` probe. Returns the
+        assigned gateway id and the result. The registry is process-local, so on a
+        multi-replica control plane only gateways connected to this process are candidates.
 
-        Raises ProbeUnavailable when no candidate exists, ProbeTimeout when the answer does
-        not arrive in `timeout_seconds`, and ProbeGatewayGone when the stream ends first.
+        A gateway probes the snapshot it serves, so the probe first waits, at most
+        PROBE_CONFIG_WAIT_SECONDS, until what was saved before this call is published and a
+        candidate has applied it. Otherwise the old configuration would be tested and its
+        result kept as the new one's.
+
+        Raises ProbeUnavailable when no candidate exists, ProbeConfigPending when that wait
+        runs out, ProbeTimeout when the answer does not arrive in `timeout_seconds`, and
+        ProbeGatewayGone when the stream ends first.
         """
-        capability = f"auth:{plugin}"
+        required = ["upstream_probe"]
+        if plugin is not None:
+            required.append(f"auth:{plugin}")
+        if list_models:
+            required.append("upstream_models")
         loop = asyncio.get_running_loop()
         request_id = uuid.uuid4().hex
-        async with self._lock:
-            state = next(
-                (
-                    item
-                    for item in reversed(tuple(self._sessions.values()))
-                    if item.zone == zone
-                    and item.closed is None
-                    and "upstream_probe" in item.capabilities
-                    and capability in item.capabilities
-                ),
-                None,
-            )
-            if state is None:
-                raise ProbeUnavailable(
-                    f"no connected gateway advertises upstream_probe with {capability}"
+        self._probe_candidates(zone, required)  # Refuse at once when no gateway can ever answer.
+        deadline = loop.time() + PROBE_CONFIG_WAIT_SECONDS
+        version = await self._published_version(zone, deadline)
+        while True:
+            async with self._lock:
+                candidates = self._probe_candidates(zone, required)
+                state = next(
+                    (item for item in candidates if item.base and item.base[0] >= version),
+                    None if version else candidates[0],
                 )
-            future: asyncio.Future[config_service_pb2.ProbeResult] = loop.create_future()
-            state.pending_probes[request_id] = future
-            state.probe_requests.append(
-                config_service_pb2.ProbeRequest(
-                    request_id=request_id, upstream=upstream, model=model
+                if state is not None:
+                    future: asyncio.Future[config_service_pb2.ProbeResult] = loop.create_future()
+                    self._queue_probe(state, request_id, future, upstream, model, list_models)
+                    break
+            if loop.time() >= deadline:
+                raise ProbeConfigPending(
+                    f"no capable gateway in zone {zone!r} has applied the saved configuration"
+                    f" (version {version}) yet; test again in a moment"
                 )
-            )
-            state.wake.set()
+            await asyncio.sleep(PROBE_CONFIG_POLL_SECONDS)
+        gateway_id = state.gateway_id
         try:
-            return await asyncio.wait_for(future, timeout_seconds)
+            return gateway_id, await asyncio.wait_for(future, timeout_seconds)
         except TimeoutError:
-            raise ProbeTimeout(
-                f"gateway {state.gateway_id} did not answer the probe in time"
-            ) from None
+            raise ProbeTimeout(f"gateway {gateway_id} did not answer the probe in time") from None
         finally:
             async with self._lock:
                 if state.pending_probes.get(request_id) is future:
                     del state.pending_probes[request_id]
+
+    def _probe_candidates(self, zone: str, required: list[str]) -> list[_StreamState]:
+        """Open streams of the zone with every capability, newest first; never empty."""
+        live = [
+            item
+            for item in reversed(tuple(self._sessions.values()))
+            if item.zone == zone and item.closed is None
+        ]
+        capable = [item for item in live if set(required) <= set(item.capabilities)]
+        if capable:
+            return capable
+        if any(set(required) - set(item.capabilities) == {"upstream_models"} for item in live):
+            raise ProbeUnavailable(
+                f"a connected gateway of zone {zone!r} answers probes but is too old to list"
+                " models: it does not advertise upstream_models"
+            )
+        raise ProbeUnavailable(
+            f"no connected gateway in zone {zone!r} advertises " + " and ".join(required)
+        )
+
+    @staticmethod
+    def _queue_probe(
+        state: _StreamState,
+        request_id: str,
+        future: asyncio.Future[config_service_pb2.ProbeResult],
+        upstream: str,
+        model: str,
+        list_models: bool,
+    ) -> None:
+        state.pending_probes[request_id] = future
+        state.probe_requests.append(
+            config_service_pb2.ProbeRequest(
+                request_id=request_id, upstream=upstream, model=model, list_models=list_models
+            )
+        )
+        state.wake.set()
+
+    async def _published_version(self, zone: str, deadline: float) -> int:
+        """The zone's current version, once every change saved before this call is in it.
+
+        Judged by the outbox, not by `config_versions.source_revision`: a change that
+        compiles to the same content is done without a new version. 0 = nothing published.
+        """
+        if self.session_factory is None:
+            return 0
+        revision: int | None = None
+        while True:
+            async with self.session_factory() as session:
+                if revision is None:
+                    revision = await session.scalar(
+                        select(Zone.source_revision).where(Zone.id == zone)
+                    )
+                    revision = revision or 0
+                # Newest request first: a later successful compile covers an earlier failure.
+                request = (
+                    await session.execute(
+                        select(ConfigOutbox.status, ConfigOutbox.source_revision)
+                        .where(ConfigOutbox.zone == zone, ConfigOutbox.source_revision <= revision)
+                        .order_by(ConfigOutbox.source_revision.desc(), ConfigOutbox.id.desc())
+                        .limit(1)
+                    )
+                ).first()
+                latest = (
+                    await session.execute(
+                        select(ConfigVersion.version, ConfigVersion.source_revision)
+                        .where(ConfigVersion.zone == zone)
+                        .order_by(ConfigVersion.version.desc())
+                        .limit(1)
+                    )
+                ).first()
+            covered = latest is not None and latest.source_revision >= revision
+            if covered or request is None or request.status == OutboxStatus.DONE:
+                return latest.version if latest is not None else 0
+            if request.status == OutboxStatus.FAILED:
+                raise ProbeConfigPending(
+                    f"the saved configuration of zone {zone!r} did not compile, so its gateways"
+                    " still serve the previous version"
+                )
+            if asyncio.get_running_loop().time() >= deadline:
+                raise ProbeConfigPending(
+                    f"the saved configuration of zone {zone!r} is not published yet; test again"
+                    " in a moment"
+                )
+            await asyncio.sleep(PROBE_CONFIG_POLL_SECONDS)
 
     async def _assign_gateway_id(self, zone: str, hostname: str) -> str:
         """A fresh id for one stream, retried if a row of the zone already has it."""

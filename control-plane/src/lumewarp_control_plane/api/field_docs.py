@@ -111,8 +111,8 @@ BY_NAME: dict[str, str] = {
         " upstream does not support that."
     ),
     "health_url": (
-        "URL of the active health probe; null = `base_url` without a trailing `/v1`, plus"
-        " `/health`."
+        "URL of the active health probe; null = `base_url` without a trailing slash, plus"
+        " `/models`."
     ),
     "health_check": "Active health probe of the upstream; null = none.",
     "circuit_breaker": "Circuit breaker, kept per model of the upstream; null = none.",
@@ -281,6 +281,11 @@ BY_MODEL: dict[tuple[str, str], str] = {
     ("UpstreamCreate", "auth"): (
         "A WASM upstream-auth plugin that supplies the outbound credential; null = use"
         " `api_key` or `api_key_ref`."
+    ),
+    ("UpstreamTestIn", "api_key_ref"): (
+        "Name of an environment variable holding the bearer token for this direct probe, read"
+        " from the control plane's own environment; a saved upstream's Test now is resolved by"
+        " its gateway instead. Mutually exclusive with `api_key`."
     ),
     ("UpstreamUpdate", "auth"): (
         "Replace the outbound auth with a WASM upstream-auth plugin; null removes it and"

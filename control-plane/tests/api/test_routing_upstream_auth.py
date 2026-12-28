@@ -1,10 +1,9 @@
-"""LLM upstreams with a WASM auth plugin, and the saved Test now that goes through a gateway."""
+"""LLM upstreams with a WASM auth plugin, and the saved Test now that runs on a gateway."""
 
 from __future__ import annotations
 
 import uuid
 from collections.abc import AsyncIterator
-from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -14,9 +13,22 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from lumewarp_control_plane import upstream_client
 from lumewarp_control_plane._proto.lumewarp.config.v1 import config_service_pb2 as cpb
 from lumewarp_control_plane.compiler.compile import compile_zone
-from lumewarp_control_plane.grpc import ProbeGatewayGone, ProbeTimeout, ProbeUnavailable
-from lumewarp_control_plane.models import AuditLog, GatewaySession, Upstream
-from tests.api.helpers import ADMIN_AUTH, app_zone, create_model, report_plugins, suffix
+from lumewarp_control_plane.grpc import (
+    ProbeConfigPending,
+    ProbeGatewayGone,
+    ProbeTimeout,
+    ProbeUnavailable,
+)
+from lumewarp_control_plane.models import AuditLog, GatewaySession, Upstream, Zone
+from tests.api.helpers import (
+    ADMIN_AUTH,
+    FakeRegistry,
+    app_zone,
+    create_model,
+    report_plugins,
+    suffix,
+    use_registry,
+)
 
 H = ADMIN_AUTH
 PREFIX = "up-auth-test-"
@@ -50,34 +62,6 @@ async def _row(committed: AsyncSession, upstream_id: str) -> Upstream:
     row = await committed.get(Upstream, uuid.UUID(upstream_id))
     assert row is not None
     return row
-
-
-class FakeRegistry:
-    """The probe seam the API awaits; no gRPC stream in these tests."""
-
-    def __init__(
-        self,
-        result: cpb.ProbeResult | None = None,
-        error: Exception | None = None,
-    ) -> None:
-        self.result = result
-        self.error = error
-        self.calls: list[tuple] = []
-
-    async def probe(
-        self,
-        scope: str,
-        plugin: str,
-        upstream: str,
-        model: str = "",
-        *,
-        timeout_seconds: float = 15.0,
-    ) -> cpb.ProbeResult:
-        self.calls.append((scope, plugin, upstream, model, timeout_seconds))
-        if self.error is not None:
-            raise self.error
-        assert self.result is not None
-        return self.result
 
 
 @pytest.fixture
@@ -238,18 +222,6 @@ async def test_compile_emits_auth_and_its_capability(client, committed, api_sett
     assert f"auth:{PLUGIN}" in compiled.snapshot.required_capabilities
 
 
-class FakeGrpcServer(SimpleNamespace):
-    """What stop_background expects of a server, plus the registry the API reads."""
-
-    async def stop(self, grace: float) -> None:
-        return None
-
-
-def _use_registry(client, registry: FakeRegistry) -> None:
-    """Attach a fake to the gRPC server slot the API reads (background is off in tests)."""
-    client.app.state.runtime.grpc_server = FakeGrpcServer(session_registry=registry)
-
-
 def _saved_test(client, upstream_id: str):
     return client.post(f"/api/v1/upstreams/{upstream_id}/test", headers=H)
 
@@ -258,11 +230,20 @@ def _saved_model_test(client, model_id: str):
     return client.post(f"/api/v1/models/{model_id}/deployments/{app_zone(client)}/test", headers=H)
 
 
+def _no_direct_calls(monkeypatch) -> None:
+    """Fail the test if the control plane tries to reach an upstream directly."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise AssertionError(f"direct upstream call: {request.url}")
+
+    monkeypatch.setattr(upstream_client, "transport", httpx.MockTransport(handler))
+
+
 async def test_saved_upstream_test_uses_a_capable_gateway(client, api_scope, gateway) -> None:
     await gateway()
     body = _create(client, auth=AUTH, timeout_ms=5000).json()
     registry = FakeRegistry(cpb.ProbeResult(request_id="r", ok=True, status=204, latency_ms=12))
-    _use_registry(client, registry)
+    use_registry(client, registry)
     response = _saved_test(client, body["id"])
     assert response.status_code == 200, response.text
     assert response.json() == {
@@ -273,9 +254,11 @@ async def test_saved_upstream_test_uses_a_capable_gateway(client, api_scope, gat
             "status": 204,
             "latency_ms": 12,
             "error": None,
+            "gateway_id": registry.gateway_id,
         },
     }
-    assert registry.calls == [(api_scope, PLUGIN, body["name"], "", 5.0)]
+    # The upstream timeout plus the 2 s grace.
+    assert registry.calls == [(api_scope, body["name"], "", PLUGIN, False, 7.0)]
     # The result is kept on the saved upstream.
     stored = client.get(f"/api/v1/upstreams/{body['id']}", headers=H).json()
     assert stored["probe"]["ok"] is True
@@ -285,7 +268,7 @@ async def test_a_probe_of_an_unapplied_version_is_not_stored(client, gateway) ->
     """`not_found` describes the gateway's snapshot, not the upstream: shown, never kept."""
     await gateway()
     body = _create(client, auth=AUTH, timeout_ms=5000).json()
-    _use_registry(
+    use_registry(
         client,
         FakeRegistry(
             cpb.ProbeResult(request_id="r", ok=False, latency_ms=1, error_class="not_found")
@@ -303,7 +286,7 @@ async def test_saved_model_test_uses_a_capable_gateway(client, api_scope, gatewa
     upstream = _create(client, auth=AUTH, timeout_ms=60000).json()
     model = _model(client, upstream["id"]).json()
     registry = FakeRegistry(cpb.ProbeResult(request_id="r", ok=False, status=503, latency_ms=7))
-    _use_registry(client, registry)
+    use_registry(client, registry)
     response = _saved_model_test(client, model["id"])
     assert response.status_code == 200, response.text
     assert response.json() == {
@@ -314,17 +297,19 @@ async def test_saved_model_test_uses_a_capable_gateway(client, api_scope, gatewa
             "status": 503,
             "latency_ms": 7,
             "error": None,
+            "gateway_id": registry.gateway_id,
         },
         "reply": None,
     }
-    # The upstream timeout is capped at 15 s.
-    assert registry.calls == [(api_scope, PLUGIN, upstream["name"], model["name"], 15.0)]
+    # The upstream timeout is capped at 15 s, plus the 2 s grace.
+    assert registry.calls == [(api_scope, upstream["name"], model["name"], PLUGIN, False, 17.0)]
 
 
 @pytest.mark.parametrize(
     ("error", "status", "code"),
     [
-        (ProbeUnavailable("no gateway"), 409, "no_gateway_for_plugin"),
+        (ProbeUnavailable("no gateway"), 409, "no_gateway_for_probe"),
+        (ProbeConfigPending("behind"), 409, "gateway_config_pending"),
         (ProbeTimeout("late"), 504, "probe_timeout"),
         (ProbeGatewayGone("gone"), 502, "probe_gateway_gone"),
     ],
@@ -334,7 +319,7 @@ async def test_saved_test_maps_probe_failures(
 ) -> None:
     await gateway()
     body = _create(client, auth=AUTH).json()
-    _use_registry(client, FakeRegistry(error=error))
+    use_registry(client, FakeRegistry(error=error))
     response = _saved_test(client, body["id"])
     assert response.status_code == status, response.text
     assert response.json()["error"]["code"] == code
@@ -347,23 +332,201 @@ async def test_no_gateway_connected_is_409(client, gateway) -> None:
     assert client.app.state.runtime.grpc_server is None
     response = _saved_test(client, body["id"])
     assert response.status_code == 409, response.text
-    assert response.json()["error"]["code"] == "no_gateway_for_plugin"
+    error = response.json()["error"]
+    assert error["code"] == "no_gateway_for_probe"
+    assert app_zone(client) in error["message"]
 
 
-async def test_saved_upstream_without_a_plugin_still_tests_directly(client, monkeypatch) -> None:
-    calls: list[httpx.Request] = []
+@pytest.mark.parametrize(
+    ("extra", "credential"),
+    [
+        ({}, "none"),
+        ({"api_key": "sk-saved-stored"}, "stored"),
+        ({"api_key_ref": "LW_TEST_SAVED_PROBE_UNSET_KEY_9173"}, "env"),
+    ],
+)
+async def test_saved_upstream_without_a_plugin_uses_the_gateway(
+    client, api_scope, monkeypatch, extra, credential
+) -> None:
+    _no_direct_calls(monkeypatch)
+    body = _create(client, **extra).json()
+    registry = FakeRegistry(cpb.ProbeResult(request_id="r", ok=True, status=200, latency_ms=3))
+    use_registry(client, registry)
+    response = _saved_test(client, body["id"])
+    assert response.status_code == 200, response.text
+    assert response.json()["credential"] == credential
+    assert response.json()["probe"]["ok"] is True
+    assert response.json()["probe"]["gateway_id"] == registry.gateway_id
+    assert registry.calls == [(api_scope, body["name"], "", None, False, 17.0)]
+    stored = client.get(f"/api/v1/upstreams/{body['id']}", headers=H).json()
+    assert stored["probe"]["ok"] is True
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        calls.append(request)
-        return httpx.Response(200)
 
-    monkeypatch.setattr(upstream_client, "transport", httpx.MockTransport(handler))
+async def test_saved_upstream_credential_comes_from_the_row_alone(
+    client, committed, monkeypatch
+) -> None:
+    _no_direct_calls(monkeypatch)
+    body = _create(client, api_key="sk-stored").json()
+    row = await _row(committed, body["id"])
+    # A key the control plane cannot open is still the gateway's problem, not a 502 here.
+    row.api_key_ciphertext = b"not a sealed key"
+    await committed.commit()
+    registry = FakeRegistry(cpb.ProbeResult(request_id="r", ok=True, status=200, latency_ms=1))
+    use_registry(client, registry)
+    response = _saved_test(client, body["id"])
+    assert response.status_code == 200, response.text
+    assert response.json()["credential"] == "stored"
+    assert response.json()["probe"]["gateway_id"] == registry.gateway_id
+
+
+async def test_saved_deployment_test_without_a_plugin_uses_the_gateway(
+    client, api_scope, monkeypatch
+) -> None:
+    _no_direct_calls(monkeypatch)
+    upstream = _create(client, timeout_ms=1000, api_key="sk-deploy-stored").json()
+    model = _model(client, upstream["id"]).json()
+    registry = FakeRegistry(cpb.ProbeResult(request_id="r", ok=True, status=200, latency_ms=5))
+    use_registry(client, registry)
+    response = _saved_model_test(client, model["id"])
+    assert response.status_code == 200, response.text
+    assert response.json() == {
+        "credential": "stored",
+        "probe": {
+            "url": "http://vllm.test/v1/chat/completions",
+            "ok": True,
+            "status": 200,
+            "latency_ms": 5,
+            "error": None,
+            "gateway_id": registry.gateway_id,
+        },
+        "reply": None,
+    }
+    assert registry.calls == [(api_scope, upstream["name"], model["name"], None, False, 3.0)]
+    stored = client.get(f"/api/v1/models/{model['id']}", headers=H).json()
+    assert stored["deployments"][0]["probe"]["ok"] is True
+
+
+async def test_saved_model_test_endpoint_also_uses_the_default_zones_gateway(
+    client, api_scope, monkeypatch
+) -> None:
+    _no_direct_calls(monkeypatch)
+    upstream = _create(client).json()
+    model = _model(client, upstream["id"]).json()
+    registry = FakeRegistry(cpb.ProbeResult(request_id="r", ok=True, status=200, latency_ms=2))
+    use_registry(client, registry)
+    response = client.post(f"/api/v1/models/{model['id']}/test", headers=H)
+    assert response.status_code == 200, response.text
+    assert response.json()["credential"] == "none"
+    assert response.json()["probe"]["gateway_id"] == registry.gateway_id
+    assert response.json()["reply"] is None
+    assert registry.calls == [(api_scope, upstream["name"], model["name"], None, False, 17.0)]
+
+
+@pytest.mark.parametrize("error_class", ["not_found", "not_found_model", "config"])
+async def test_a_snapshot_class_is_not_recorded_for_a_non_plugin_upstream(
+    client, error_class
+) -> None:
     body = _create(client).json()
+    registry = FakeRegistry(
+        cpb.ProbeResult(request_id="r", ok=False, latency_ms=1, error_class=error_class)
+    )
+    use_registry(client, registry)
     response = _saved_test(client, body["id"])
     assert response.status_code == 200, response.text
     assert response.json()["credential"] == "none"
-    assert response.json()["probe"]["url"] == "http://vllm.test/v1/models"
-    assert len(calls) == 1
+    assert response.json()["probe"]["error"] == error_class
+    assert response.json()["probe"]["gateway_id"] == registry.gateway_id
+    stored = client.get(f"/api/v1/upstreams/{body['id']}", headers=H).json()
+    assert stored["probe"] is None
+
+
+@pytest.mark.parametrize(
+    ("result", "shown_error"),
+    [
+        (cpb.ProbeResult(request_id="r", ok=False, latency_ms=4, error_class="connect"), "connect"),
+        (
+            cpb.ProbeResult(
+                request_id="r", ok=False, status=503, latency_ms=4, error_class="upstream_status"
+            ),
+            None,
+        ),
+    ],
+)
+async def test_transport_failures_are_recorded_for_a_non_plugin_upstream(
+    client, result, shown_error
+) -> None:
+    body = _create(client).json()
+    use_registry(client, FakeRegistry(result))
+    response = _saved_test(client, body["id"])
+    assert response.status_code == 200, response.text
+    assert response.json()["probe"]["error"] == shown_error
+    assert response.json()["probe"]["status"] == (result.status or None)
+    stored = client.get(f"/api/v1/upstreams/{body['id']}", headers=H).json()
+    assert stored["probe"] is not None and stored["probe"]["ok"] is False
+
+
+async def test_a_deployment_snapshot_class_is_not_recorded(client) -> None:
+    upstream = _create(client).json()
+    model = _model(client, upstream["id"]).json()
+    use_registry(
+        client,
+        FakeRegistry(
+            cpb.ProbeResult(request_id="r", ok=False, latency_ms=1, error_class="not_found")
+        ),
+    )
+    response = _saved_model_test(client, model["id"])
+    assert response.status_code == 200, response.text
+    assert response.json()["probe"]["error"] == "not_found"
+    stored = client.get(f"/api/v1/models/{model['id']}", headers=H).json()
+    assert stored["deployments"][0]["probe"] is None
+
+
+async def test_saved_probe_url_uses_health_url_only_with_a_health_check(client) -> None:
+    registry = FakeRegistry(cpb.ProbeResult(request_id="r", ok=True, status=200, latency_ms=1))
+    use_registry(client, registry)
+    health_check = {"interval_ms": 5000, "timeout_ms": 1000}
+    # A health_url without a periodic health check is not what the gateway probes.
+    plain = _create(client, health_url="http://probe.test/ready").json()
+    assert _saved_test(client, plain["id"]).json()["probe"]["url"] == ("http://vllm.test/v1/models")
+    checked = _create(
+        client, health_url="http://probe.test/ready", health_check=health_check
+    ).json()
+    assert _saved_test(client, checked["id"]).json()["probe"]["url"] == "http://probe.test/ready"
+    # A health check without a health_url keeps <base_url>/models, base path included.
+    default = _create(client, health_check=health_check).json()
+    assert _saved_test(client, default["id"]).json()["probe"]["url"] == (
+        "http://vllm.test/v1/models"
+    )
+    prefixed = _create(client, base_url="http://vllm.test/api/", health_check=health_check).json()
+    assert _saved_test(client, prefixed["id"]).json()["probe"]["url"] == (
+        "http://vllm.test/api/models"
+    )
+
+
+async def test_unsaved_upstream_test_zone_rules(client, committed, gateway) -> None:
+    await gateway()
+    saved = _create(client, auth=AUTH).json()
+    zone = f"other-{suffix()}"
+    committed.add(Zone(id=zone, name=zone))
+    await committed.commit()
+    # A contradicting zone is 422 before any probe.
+    contradiction = client.post(
+        "/api/v1/upstreams/test",
+        json={"base_url": "http://vllm.test/v1", "upstream_id": saved["id"], "zone": zone},
+        headers=H,
+    )
+    assert contradiction.status_code == 422, contradiction.text
+    assert "belongs to zone" in contradiction.json()["error"]["message"]
+    # The saved upstream of another zone is refused even without a zone in the body.
+    other = _create(client, zone=zone).json()
+    refused = client.post(
+        "/api/v1/upstreams/test",
+        json={"base_url": "http://vllm.test/v1", "upstream_id": other["id"]},
+        headers=H,
+    )
+    assert refused.status_code == 422, refused.text
+    assert refused.json()["error"]["code"] == "validation_error"
+    assert "save the upstream" in refused.json()["error"]["message"]
 
 
 async def test_the_unsaved_tests_refuse_a_plugin(client, gateway) -> None:

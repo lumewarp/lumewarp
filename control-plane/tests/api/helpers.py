@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime
+from types import SimpleNamespace
 
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from lumewarp_control_plane._proto.lumewarp.config.v1 import config_service_pb2 as cpb
 from lumewarp_control_plane.auth import sessions
 from lumewarp_control_plane.ids import uuid7
 from lumewarp_control_plane.models import (
@@ -343,6 +345,49 @@ async def report_plugins(
     normalized = normalize_hello(cpb.Hello(plugins=reported))
     await replace_gateway_plugins(session, scope, gateway_id, normalized.plugins, now)
     await session.commit()
+
+
+class FakeRegistry:
+    """The probe seam the API awaits; no gRPC stream in these tests."""
+
+    def __init__(
+        self,
+        result: cpb.ProbeResult | None = None,
+        error: Exception | None = None,
+        gateway_id: str = "gw-test",
+    ) -> None:
+        self.result = result
+        self.error = error
+        self.gateway_id = gateway_id
+        self.calls: list[tuple] = []
+
+    async def probe(
+        self,
+        zone: str,
+        upstream: str,
+        model: str = "",
+        *,
+        plugin: str | None = None,
+        list_models: bool = False,
+        timeout_seconds: float = 15.0,
+    ) -> tuple[str, cpb.ProbeResult]:
+        self.calls.append((zone, upstream, model, plugin, list_models, timeout_seconds))
+        if self.error is not None:
+            raise self.error
+        assert self.result is not None
+        return self.gateway_id, self.result
+
+
+class FakeGrpcServer(SimpleNamespace):
+    """What stop_background expects of a server, plus the registry the API reads."""
+
+    async def stop(self, grace: float) -> None:
+        return None
+
+
+def use_registry(client, registry: FakeRegistry) -> None:
+    """Attach a fake to the gRPC server slot the API reads (background is off in tests)."""
+    client.app.state.runtime.grpc_server = FakeGrpcServer(session_registry=registry)
 
 
 async def publish_zones(api_engine, *zones: str) -> None:

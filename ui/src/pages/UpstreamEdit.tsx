@@ -2,7 +2,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useParams } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 
-import { api, ApiError, type Schemas, type Upstream, type UpstreamTest } from "../api";
+import { api, type Schemas, type Upstream, type UpstreamTest } from "../api";
 import { Badge, CredentialMissingBadge } from "../components/Bits";
 import { EditPage, Section } from "../components/EditPage";
 import { CheckField, NumberField, required, SelectField, TextField, useForm } from "../components/Form";
@@ -12,9 +12,11 @@ import { Button } from "../components/ui/button";
 import { DescriptionDetails, DescriptionList, DescriptionTerm } from "../components/ui/description-list";
 import { HelpTip } from "../components/ui/help-tip";
 import { useCatalogZone, useMut, usePlugins, useUpstreams } from "../hooks";
+import { gatewayCredentialText, probeErrorText, savedTestError, testPath, type TestPath } from "../lib/probe";
 import { parseSchema, validateValues, type Values as Params } from "../lib/schema";
 import { PageLoading } from "./Access";
 import { HealthBadge, KINDS } from "./Upstreams";
+import { useZone } from "../zone";
 
 const USAGE_MODES = [
   { value: "include_usage", label: "Request usage in the stream" },
@@ -199,8 +201,6 @@ export function UpstreamEdit() {
   return <UpstreamForm key={`${existing?.id ?? "new"}@${zone}`} existing={existing} zone={zone} zoneLabel={zoneLabel} />;
 }
 
-const SAVE_FIRST = "Save the upstream first: Test now for an auth plugin runs on a gateway with the saved configuration.";
-
 function UpstreamForm({ existing, zone, zoneLabel }: { existing?: Upstream; zone: string; zoneLabel: string }) {
   const navigate = useNavigate();
   const plugins = usePlugins("upstream-auth", true, undefined, zone);
@@ -232,8 +232,10 @@ function UpstreamForm({ existing, zone, zoneLabel }: { existing?: Upstream; zone
     ? Object.fromEntries(Object.entries(validateValues(parsed.fields, v.auth_params)).map(([path, message]) => [`params.${path}`, message]))
     : {};
   const pluginMode = v.key_source === "plugin" || !!existing?.auth;
-  const saveFirst = pluginMode && (!existing || dirty) ? SAVE_FIRST : undefined;
-  const test = useTestNow(existing, v, pluginMode, saveFirst);
+  const { zones, defaultId, isLoading: zonesLoading } = useZone();
+  const path = testPath({ saved: !!existing && !dirty, plugin: pluginMode, zonesLoading: zonesLoading || zones.length === 0, defaultZone: zone === defaultId, thing: "upstream" });
+  const saveFirst = path.kind === "blocked" ? (path.reason ?? undefined) : undefined;
+  const test = useTestNow(existing, v, path, zone);
   const save = useMut(
     (values: Values) =>
       existing
@@ -395,16 +397,16 @@ function UpstreamForm({ existing, zone, zoneLabel }: { existing?: Upstream; zone
 }
 
 /** The form as it stands, saved or not: a typed key wins, else the stored one, else the env variable. */
-function testBody(v: Values, upstream: Upstream | undefined) {
+function testBody(v: Values, upstream: Upstream | undefined, zone: string) {
   const key = v.key_source === "stored" && v.api_key.trim() ? { api_key: v.api_key.trim() } : v.key_source === "stored" && upstream?.api_key_set ? { upstream_id: upstream.id } : v.key_source === "env" && v.api_key_ref.trim() ? { api_key_ref: v.api_key_ref.trim() } : {};
   // The saved upstream's id lets the control plane keep the result when the form matches it;
   // it is left out when the form drops a stored key, which the id would otherwise send.
   const saved = upstream && (v.key_source === "stored" || !upstream.api_key_set) ? { upstream_id: upstream.id } : {};
-  return { base_url: v.base_url.trim(), health_url: v.health_url.trim() || null, ...saved, ...key };
+  return { base_url: v.base_url.trim(), health_url: v.health_url.trim() || null, zone, ...saved, ...key };
 }
 
 const CREDENTIAL: Record<UpstreamTest["credential"], string> = {
-  plugin: "Tested through a connected gateway with the saved auth plugin.",
+  plugin: "Tested with the saved auth plugin.",
   entered: "Tested with the key typed above.",
   stored: "Tested with the stored key.",
   env: "Tested with the variable from the control plane's environment.",
@@ -412,44 +414,26 @@ const CREDENTIAL: Record<UpstreamTest["credential"], string> = {
   none: "Tested without a key.",
 };
 
-/** The control plane's own explanation for a saved-test refusal, kept as one inline sentence. */
-export function savedTestError(error: unknown): string {
-  if (!(error instanceof ApiError)) return error instanceof Error ? error.message : String(error);
-  if (error.code === "no_gateway_for_plugin") return `No connected gateway can run this probe: ${error.message}`;
-  if (error.code === "probe_timeout") return "The gateway did not answer within the probe timeout.";
-  if (error.code === "probe_gateway_gone") return "The gateway disconnected before it answered; test again.";
-  return error.message;
-}
-
-const PROBE_ERROR: Record<string, string> = {
-  not_found: "The gateway has not applied the saved upstream version yet; test again in a moment.",
-  not_found_model: "The gateway has not applied the saved model version yet; test again in a moment.",
-  config: "The gateway's current config does not include this plugin or target.",
-  auth: "The auth plugin failed to produce a credential.",
-  connect: "The gateway could not connect to the upstream.",
-  timeout: "The upstream did not answer within its timeout.",
-  protocol: "The upstream answered with an unexpected protocol.",
-};
-
-/** A fixed gateway probe error class as readable text; `null` when the status already says it. */
-export function probeErrorText(error: string | null | undefined): string | undefined {
-  return error ? (PROBE_ERROR[error] ?? error) : undefined;
-}
-
 /** Test now: the button goes in the page actions, the panel at the top of the form. */
-function useTestNow(upstream: Upstream | undefined, values: Values, pluginMode: boolean, saveReason: string | undefined) {
+function useTestNow(upstream: Upstream | undefined, values: Values, path: TestPath, zone: string) {
   const [result, setResult] = useState<UpstreamTest | null>(null);
   const qc = useQueryClient();
   const run = useMutation({
-    mutationFn: () => (pluginMode && upstream ? api.testSavedUpstream(upstream.id) : api.testUpstream(testBody(values, upstream))),
-    onSuccess: setResult,
+    mutationFn: () => (path.kind === "saved" && upstream ? api.testSavedUpstream(upstream.id) : api.testUpstream(testBody(values, upstream, zone))),
     onSettled: () => upstream && void qc.invalidateQueries({ queryKey: ["upstreams"] }),
   });
-  useEffect(() => setResult(null), [upstream?.id, pluginMode, values.key_source]);
+  useEffect(() => {
+    setResult(null);
+    run.reset();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [upstream?.id, path.kind, values.key_source]);
   const urlProblem = values.base_url.trim() ? validUrl(values.base_url.trim()) : "Enter the base URL first.";
-  const blocked = pluginMode ? saveReason : urlProblem;
+  const saveReason = path.kind === "blocked" ? (path.reason ?? undefined) : undefined;
+  const blocked = path.kind === "blocked" ? (path.reason ?? "Loading the zones…") : path.kind === "unsaved" ? urlProblem : undefined;
+  // Passed here, not in useMutation: reset() drops it, so a late answer never shows on a changed form.
+  const start = () => run.mutate(undefined, { onSuccess: setResult });
   const button = (
-    <Button type="button" variant="outline" size="sm" title={blocked ?? undefined} disabled={!!blocked || run.isPending} onClick={() => run.mutate()}>
+    <Button type="button" variant="outline" size="sm" title={blocked ?? undefined} disabled={!!blocked || run.isPending} onClick={start}>
       {run.isPending ? "Testing…" : "Test now"}
     </Button>
   );
@@ -460,7 +444,7 @@ function useTestNow(upstream: Upstream | undefined, values: Values, pluginMode: 
           {savedTestError(run.error)}
         </p>
       )}
-      {result && <p className={result.credential === "env_unset" ? "text-sm text-destructive" : "text-sm text-muted-foreground"}>{CREDENTIAL[result.credential]}</p>}
+      {result && <p className={result.credential === "env_unset" ? "text-sm text-destructive" : "text-sm text-muted-foreground"}>{result.probe.gateway_id ? gatewayCredentialText(result.probe.gateway_id, result.credential) : CREDENTIAL[result.credential]}</p>}
       {result && (
         <DescriptionList data-testid="upstream-test-result">
           <ProbeRow label="Probe" probe={result.probe} />

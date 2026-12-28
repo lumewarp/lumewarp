@@ -91,6 +91,7 @@ from lumewarp_control_plane.compiler.validate import (
 )
 from lumewarp_control_plane.errors import ApiError, not_found
 from lumewarp_control_plane.grpc import (
+    ProbeConfigPending,
     ProbeGatewayGone,
     ProbeTimeout,
     ProbeUnavailable,
@@ -408,6 +409,9 @@ def _upstream_probe_conditions(row: Upstream) -> list:
 
 # How long a gateway probe may take: the upstream's own timeout, capped at 15 s.
 MAX_PROBE_SECONDS = 15.0
+# The control plane waits this much longer than the gateway may take, so an upstream
+# timeout comes back as a probe result (and can be recorded) instead of racing into 504.
+PROBE_GRACE_SECONDS = 2.0
 _MODEL_PROBE_SUFFIX = {
     "llm": "/chat/completions",
     "embedding": "/embeddings",
@@ -418,9 +422,9 @@ _MODEL_PROBE_SUFFIX = {
 
 
 def _probe_timeout_seconds(row: Upstream) -> float:
-    """The upstream timeout (0 = the gateway's 10-minute default) or 15 s, whichever is less."""
+    """How long to wait for the gateway: min(upstream timeout, 15 s) plus 2 s."""
     configured = row.timeout_ms / 1000 if row.timeout_ms else MAX_PROBE_SECONDS
-    return min(configured, MAX_PROBE_SECONDS)
+    return min(configured, MAX_PROBE_SECONDS) + PROBE_GRACE_SECONDS
 
 
 def _model_probe_url(upstream: Upstream, model_type: str) -> str:
@@ -432,12 +436,15 @@ def _model_probe_url(upstream: Upstream, model_type: str) -> str:
 
 async def _gateway_probe(
     request: Request,
+    session: AsyncSession,
     upstream: Upstream,
     *,
     model: str,
     url: str,
-) -> ProbeOut:
-    """Ask a connected gateway to run the probe; map its fixed classes onto `ProbeOut`."""
+    list_models: bool = False,
+) -> tuple[ProbeOut, bytes]:
+    """Ask a connected gateway of the upstream's zone to run the probe; map its fixed
+    classes onto `ProbeOut` and return the `list_models` body (empty otherwise)."""
     # The registry of the gRPC server that this process's lifespan started (app.state.runtime), so
     # the probe goes to a gateway whose stream this process holds.
     runtime = getattr(request.app.state, "runtime", None)
@@ -446,24 +453,31 @@ async def _gateway_probe(
     if registry is None:
         raise ApiError(
             409,
-            "no_gateway_for_plugin",
-            "no gateway is connected to this control-plane process to run the probe",
+            "no_gateway_for_probe",
+            "no gateway is connected to this control-plane process to run the probe"
+            f" for zone {upstream.zone!r}",
         )
+    # The wait can take seconds: end the read transaction so it holds no pooled connection
+    # (loaded rows stay usable, expire_on_commit is off).
+    await session.commit()
     try:
-        result = await registry.probe(
+        gateway_id, result = await registry.probe(
             upstream.zone,
-            upstream.auth_plugin,
             upstream.name,
             model,
+            plugin=upstream.auth_plugin,
+            list_models=list_models,
             timeout_seconds=_probe_timeout_seconds(upstream),
         )
     except ProbeUnavailable as exc:
-        raise ApiError(409, "no_gateway_for_plugin", str(exc)) from None
+        raise ApiError(409, "no_gateway_for_probe", str(exc)) from None
+    except ProbeConfigPending as exc:
+        raise ApiError(409, "gateway_config_pending", str(exc)) from None
     except ProbeTimeout as exc:
         raise ApiError(504, "probe_timeout", str(exc)) from None
     except ProbeGatewayGone as exc:
         raise ApiError(502, "probe_gateway_gone", str(exc)) from None
-    return ProbeOut(
+    probe = ProbeOut(
         url=url,
         ok=result.ok,
         status=result.status or None,
@@ -474,7 +488,9 @@ async def _gateway_probe(
             if result.ok or result.error_class in ("", "upstream_status")
             else result.error_class
         ),
+        gateway_id=gateway_id,
     )
+    return probe, bytes(result.models_body)
 
 
 # Gateway probe classes that describe the gateway's snapshot, not the upstream: the
@@ -483,8 +499,35 @@ async def _gateway_probe(
 _SNAPSHOT_CLASSES = frozenset({"not_found", "not_found_model", "config"})
 
 
-def _recordable(credential: str, probe: ProbeOut) -> bool:
-    return not (credential == "plugin" and probe.error in _SNAPSHOT_CLASSES)
+def _recordable(probe: ProbeOut) -> bool:
+    """A gateway-run snapshot class is shown but never stored; direct probes record as
+    before."""
+    return not (probe.gateway_id is not None and probe.error in _SNAPSHOT_CLASSES)
+
+
+def _saved_credential(row: Upstream) -> str:
+    """How a saved upstream authenticates, from the row alone: the gateway holds and
+    resolves the credential, so the control plane never reads its environment or unseals."""
+    if row.auth_plugin is not None:
+        return "plugin"
+    if row.api_key_ciphertext is not None:
+        return "stored"
+    if row.api_key_ref:
+        return "env"
+    return "none"
+
+
+def _probe_failure(url: str, probe: ProbeOut) -> str:
+    """An `upstream_unavailable` message naming the URL and HTTP status or fixed class,
+    never a response body."""
+    if probe.error is None:
+        return f"GET {url} returned HTTP {probe.status}"
+    if probe.error in _SNAPSHOT_CLASSES:
+        return (
+            f"GET {url}: the gateway has not applied this upstream's saved configuration or"
+            f" cannot use its credential ({probe.error})"
+        )
+    return f"GET {url}: {probe.error}"
 
 
 def _deployment_probed(deployment: ModelDeployment, model: Model) -> tuple:
@@ -1174,20 +1217,35 @@ async def get_upstream(
     operation_id="listUpstreamModels",
 )
 async def list_upstream_models(
-    upstream_id: uuid.UUID, authz: Authz, session: SessionDep, settings: SettingsDep
+    upstream_id: uuid.UUID,
+    request: Request,
+    authz: Authz,
+    session: SessionDep,
 ) -> UpstreamModelsOut:
-    """The upstream's own `GET /models`, called now with its credential. 502 when it
-    cannot be reached or does not answer with an OpenAI model list.
+    """The upstream's own `GET <base_url>/models`, fetched now by a gateway of the
+    upstream's zone with that gateway's snapshot credential (a WASM auth plugin, stored key,
+    env reference or none). Requires a connected gateway advertising `upstream_probe` and
+    `upstream_models` (plus `auth:<plugin>` for a plugin upstream); none, or no gateway
+    connected to this control-plane process, is 409 `no_gateway_for_probe`; none that has
+    applied the saved configuration within 5 s is 409 `gateway_config_pending`; no answer in
+    time is 504 `probe_timeout`; a stream that ends first is 502 `probe_gateway_gone`. A
+    failed probe, a result saying the gateway has not applied this upstream's saved
+    configuration or cannot use its credential, or a body that is not an OpenAI model list
+    is 502 `upstream_unavailable`.
     """
     # Uses the upstream's credential, so it needs the right to change the upstream.
     await authz.require(Action.ROUTING_MANAGE)
     row = await session.get(Upstream, upstream_id)
     if row is None:
         raise not_found("upstream not found")
+    url = upstream_client.default_health_url(row.base_url, None)
+    probe, body = await _gateway_probe(request, session, row, model="", url=url, list_models=True)
+    if not probe.ok:
+        raise ApiError(502, "upstream_unavailable", _probe_failure(url, probe))
     try:
-        models = await upstream_client.list_models(settings, row)
+        models = upstream_client.parse_models(body)
     except upstream_client.UpstreamCallFailed as exc:
-        raise ApiError(502, "upstream_unavailable", str(exc)) from None
+        raise ApiError(502, "upstream_unavailable", f"GET {url} {exc}") from None
     return UpstreamModelsOut(models=[UpstreamModelInfoOut(**vars(m)) for m in models])
 
 
@@ -1196,20 +1254,37 @@ async def test_upstream(
     body: UpstreamTestIn, authz: Authz, session: SessionDep, settings: SettingsDep
 ) -> UpstreamTestOut:
     """Probe an upstream once now from the control plane, as the form stands (saved or
-    not): its health URL (configured or base_url + /models). Reflects the control
-    plane's network, not each gateway's. A key typed in the form is used once and never
-    stored.
+    not): its health URL (configured or `<base_url>/models`). Works directly only in the
+    control plane's own zone: the zone is the saved upstream's when `upstream_id` is given
+    (a contradicting `zone` is 422), else `zone` (default the default zone). Any other zone
+    is 422 `validation_error`, because only that zone's gateway can reach its upstreams:
+    save the upstream and use its saved Test now, which runs on a gateway of that zone. A
+    WASM auth plugin cannot be probed here (422). A key typed in the form is used once and
+    never stored.
     """
     await authz.require(Action.ROUTING_MANAGE)
+    saved = await session.get(Upstream, body.upstream_id) if body.upstream_id else None
+    if body.upstream_id is not None and saved is None:
+        raise not_found("upstream not found")
+    if saved is not None and body.zone is not None and body.zone != saved.zone:
+        raise validation_error(
+            "zone",
+            f"saved upstream {saved.name!r} belongs to zone {saved.zone!r}, not {body.zone!r}",
+        )
+    zone = saved.zone if saved is not None else (body.zone or settings.zone)
+    if zone != settings.zone:
+        field_name = "upstream_id" if saved is not None else "zone"
+        raise validation_error(
+            field_name,
+            f"the control plane probes directly only its own zone {settings.zone!r}; save the"
+            f" upstream and use its saved Test now, which runs on a gateway of zone {zone!r}",
+        )
     if body.auth is not None:
         raise validation_error(
             "auth",
             "a WASM auth plugin cannot be probed from the control plane; save the upstream"
             " first and use its saved Test now",
         )
-    saved = await session.get(Upstream, body.upstream_id) if body.upstream_id else None
-    if body.upstream_id is not None and saved is None:
-        raise not_found("upstream not found")
     if saved is not None and saved.auth_plugin is not None:
         raise validation_error(
             "upstream_id",
@@ -1256,42 +1331,28 @@ async def test_saved_upstream(
     request: Request,
     authz: Authz,
     session: SessionDep,
-    settings: SettingsDep,
 ) -> UpstreamTestOut:
-    """Probe a saved upstream now with the configuration in the database. Without a WASM
-    auth plugin the control plane calls it directly; with one, a gateway connected to this
-    control-plane process that advertises `upstream_probe` and reports the plugin runs it,
-    using the snapshot it currently serves. No such gateway is 409 `no_gateway_for_plugin`,
-    and no answer in time is 504 `probe_timeout`.
+    """Probe a saved upstream now through a gateway of its zone with the configuration in
+    the database, using the snapshot that gateway currently serves. Requires a connected
+    gateway advertising `upstream_probe` (plus `auth:<plugin>` when the upstream has a WASM
+    auth plugin): none, or no gateway connected to this control-plane process, is 409
+    `no_gateway_for_probe`; none that has applied the saved configuration within 5 s is 409
+    `gateway_config_pending`; no answer in time is 504 `probe_timeout`; a stream ending first
+    is 502 `probe_gateway_gone`. `probe.url` is the URL the gateway probes: its health check
+    URL when a periodic health check has one, else `<base_url>/models`. The credential is
+    reported from the saved row (`plugin`, `stored`, `env` or `none`); the gateway resolves
+    it. A snapshot-class answer (`not_found`, `not_found_model`, `config`) is shown but not
+    stored.
     """
     await authz.require(Action.ROUTING_MANAGE)
     row = await session.get(Upstream, upstream_id)
     if row is None:
         raise not_found("upstream not found")
-    credential = "none"
-    if row.auth_plugin is not None:
-        probe = await _gateway_probe(
-            request,
-            row,
-            model="",
-            url=f"{row.base_url.rstrip('/')}/models",
-        )
-        credential = "plugin"
-    else:
-        token: str | None = None
-        if row.api_key_ciphertext is not None or row.api_key_ref:
-            try:
-                token = upstream_client.bearer(settings, row)
-            except upstream_client.UpstreamCallFailed as exc:
-                raise ApiError(502, "upstream_unavailable", str(exc)) from None
-            if row.api_key_ciphertext is not None:
-                credential = "stored"
-            else:
-                credential = "env" if token else "env_unset"
-        probe = ProbeOut(
-            **vars(await upstream_client.test_upstream(row.base_url, row.health_url, token))
-        )
-    if _recordable(credential, probe):
+    credential = _saved_credential(row)
+    probe, _ = await _gateway_probe(
+        request, session, row, model="", url=upstream_client.health_url(row)
+    )
+    if _recordable(probe):
         await _record_probe(session, Upstream, _upstream_probe_conditions(row), probe.ok)
     return UpstreamTestOut(credential=credential, probe=probe)
 
@@ -1545,13 +1606,23 @@ async def test_model(
     body: ModelTestIn, authz: Authz, session: SessionDep, settings: SettingsDep
 ) -> ModelTestOut:
     """Probe the model's endpoint from the control plane with the form's current type
-    and settings (saved or not). Uses the upstream's credential and JSON defaults.
-    Reflects the control plane's network, not each gateway's.
+    and settings (saved or not), using the upstream's credential and JSON defaults. Works
+    directly only when the upstream is in the control plane's own zone; an upstream of
+    another zone is 422 `validation_error`, because only that zone's gateway can reach it:
+    save the model and use its saved Test now, which runs on a gateway of that zone. A WASM
+    auth plugin on the upstream is 422.
     """
     await authz.require(Action.ROUTING_MANAGE)
     upstream = await session.get(Upstream, body.upstream_id)
     if upstream is None:
         raise validation_error("upstream_id", "unknown upstream")
+    if upstream.zone != settings.zone:
+        raise validation_error(
+            "upstream_id",
+            f"upstream {upstream.name!r} belongs to zone {upstream.zone!r}, while the control"
+            f" plane probes directly only its own zone {settings.zone!r}; save the model and"
+            " use its saved Test now, which runs on a gateway of that zone",
+        )
     if upstream.auth_plugin is not None:
         raise validation_error(
             "upstream_id",
@@ -1589,45 +1660,25 @@ async def test_model(
 async def _test_saved_deployment(
     request: Request,
     session: AsyncSession,
-    settings: Settings,
     row: Model,
     zone: str,
 ) -> ModelTestOut:
-    """Probe one saved deployment and keep the result on it."""
+    """Probe one saved deployment through a gateway of its zone and keep the result on it."""
     deployment = await session.get(ModelDeployment, (row.id, zone))
     if deployment is None:
         raise not_found("deployment not found")
     upstream = await session.get(Upstream, deployment.upstream_id)
     if upstream is None:
         raise not_found("upstream not found")
-    reply: str | None = None
-    if upstream.auth_plugin is not None:
-        probe = await _gateway_probe(
-            request,
-            upstream,
-            model=row.name,
-            url=_model_probe_url(upstream, row.model_type),
-        )
-        credential = "plugin"
-    else:
-        credential = "none"
-        try:
-            token = upstream_client.bearer(settings, upstream)
-        except upstream_client.UpstreamCallFailed as exc:
-            raise ApiError(502, "upstream_unavailable", str(exc)) from None
-        if upstream.api_key_ciphertext is not None:
-            credential = "stored"
-        elif upstream.api_key_ref:
-            credential = "env" if token else "env_unset"
-        outcome, reply = await upstream_client.chat_check(
-            upstream.base_url,
-            token,
-            deployment.upstream_model,
-            row.default_body,
-            row.model_type,
-        )
-        probe = ProbeOut(**vars(outcome))
-    if _recordable(credential, probe):
+    credential = _saved_credential(upstream)
+    probe, _ = await _gateway_probe(
+        request,
+        session,
+        upstream,
+        model=row.name,
+        url=_model_probe_url(upstream, row.model_type),
+    )
+    if _recordable(probe):
         await _record_probe(
             session,
             ModelDeployment,
@@ -1639,7 +1690,7 @@ async def _test_saved_deployment(
             ],
             probe.ok,
         )
-    return ModelTestOut(credential=credential, probe=probe, reply=reply)
+    return ModelTestOut(credential=credential, probe=probe, reply=None)
 
 
 @router.post(
@@ -1653,20 +1704,23 @@ async def test_deployment(
     request: Request,
     authz: Authz,
     session: SessionDep,
-    settings: SettingsDep,
 ) -> ModelTestOut:
-    """Probe a saved deployment now with the configuration in the database. Without a WASM
-    auth plugin on its upstream the control plane calls the typed endpoint directly; with
-    one, a gateway of that zone connected to this control-plane process that advertises
-    `upstream_probe` and reports the plugin runs it. No such gateway is 409
-    `no_gateway_for_plugin`, no answer in time is 504 `probe_timeout`, and the reply is
-    never returned (the gateway sends no body).
+    """Probe a saved deployment now through a gateway of its zone with the configuration in
+    the database, using the snapshot that gateway currently serves. Requires a connected
+    gateway advertising `upstream_probe` (plus `auth:<plugin>` when the upstream has a WASM
+    auth plugin): none, or no gateway connected to this control-plane process, is 409
+    `no_gateway_for_probe`; none that has applied the saved configuration within 5 s is 409
+    `gateway_config_pending`; no answer in time is 504 `probe_timeout`; a stream ending first
+    is 502 `probe_gateway_gone`. The credential is reported from the upstream's saved row
+    (`plugin`, `stored`, `env` or `none`). A snapshot-class answer (`not_found`,
+    `not_found_model`, `config`) is shown but not stored. The reply is never returned (the
+    gateway sends no body for a model probe).
     """
     await authz.require(Action.ROUTING_MANAGE)
     row = await session.get(Model, model_id)
     if row is None:
         raise not_found("model not found")
-    return await _test_saved_deployment(request, session, settings, row, zone)
+    return await _test_saved_deployment(request, session, row, zone)
 
 
 @router.post(
@@ -1681,15 +1735,15 @@ async def test_saved_model(
     session: SessionDep,
     settings: SettingsDep,
 ) -> ModelTestOut:
-    """Probe the model's deployment in the default zone now. The same as
-    `POST /models/{id}/deployments/{zone}/test` for the default zone; a client that knows
-    the deployment's zone uses that endpoint.
+    """Probe the model's deployment in the default zone now through a gateway of the
+    default zone. The same as `POST /models/{id}/deployments/{zone}/test` for the default
+    zone; a client that knows the deployment's zone uses that endpoint.
     """
     await authz.require(Action.ROUTING_MANAGE)
     row = await session.get(Model, model_id)
     if row is None:
         raise not_found("model not found")
-    return await _test_saved_deployment(request, session, settings, row, default_zone(settings))
+    return await _test_saved_deployment(request, session, row, default_zone(settings))
 
 
 @router.put(

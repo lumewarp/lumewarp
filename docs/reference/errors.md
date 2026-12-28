@@ -66,10 +66,11 @@ Every non-2xx response of the management API is:
 | 404 | `not_found` | The resource does not exist, or the caller may not read it. |
 | 404 | `user_not_found` | No user has the email given when adding a member. |
 | 409 | `conflict` | The current state does not allow the change. |
+| 409 | `gateway_config_pending` | A saved Test now or model list waited 5 s, but the saved configuration of the zone was not published, or no capable gateway had applied it. |
 | 409 | `guardrail_limit` | Attaching the guardrail would exceed the four-guardrail per-request limit for a key or team in that zone. |
 | 409 | `managed_externally` | Memberships belong to the authorization backend. |
 | 409 | `model_type_in_use` | A model's type cannot change while a router uses it. |
-| 409 | `no_gateway_for_plugin` | A saved Test now for an upstream or model with a WASM auth plugin found no connected gateway on this control-plane process that advertises `upstream_probe` and the plugin. |
+| 409 | `no_gateway_for_probe` | A saved Test now or model list found no connected gateway on this control-plane process in the upstream's zone that can run it: the gateway must advertise `upstream_probe`, plus `auth:<plugin>` for a plugin upstream and `upstream_models` for a model list (a same-zone gateway that answers probes but lacks `upstream_models` is too old for the model list). |
 | 413 | `payload_too_large` | An Alertmanager webhook body exceeds 1 MiB. |
 | 422 | `invalid_next` | The login's `next` is not a same-site relative path. |
 | 422 | `invalid_payload` | An Alertmanager webhook body is not a valid Alertmanager v4 payload. |
@@ -77,11 +78,11 @@ Every non-2xx response of the management API is:
 | 429 | `rate_limited` | Too many key writes or login attempts; see `Retry-After`. |
 | 502 | `playground_gateway_unreachable` | The Playground could not reach the gateway. |
 | 502 | `playground_misconfigured` | The Playground gateway rejected the control plane's signed token (for example, mismatched `LUMEWARP_ENCRYPTION_KEY`). |
-| 502 | `probe_gateway_gone` | The gateway running a saved Test now disconnected before it answered. |
-| 502 | `upstream_unavailable` | An upstream or MCP server the control plane was asked to query (Test now, model list, Discover now) could not be reached. |
+| 502 | `probe_gateway_gone` | The gateway running a saved Test now or model list disconnected before it answered. |
+| 502 | `upstream_unavailable` | A model list failed (the gateway probe failed, the gateway has not applied the upstream's saved configuration or cannot use its credential, or the body is not an OpenAI model list), an unsaved Test now could not open the saved key, or an MCP Discover now failed. |
 | 503 | `authz_unavailable` | The authorization backend did not answer. Never treated as a denial. |
 | 503 | `playground_disabled` | No gateway URL or encryption key is configured for the Playground in that zone. |
 | 503 | `sso_unconfigured` | OIDC login was requested but no issuer is configured. |
-| 504 | `probe_timeout` | A gateway did not answer a saved Test now within the upstream timeout, capped at 15 s. |
+| 504 | `probe_timeout` | A gateway did not answer a saved Test now or model list within the upstream timeout, capped at 15 s, plus a 2 s allowance. |
 
 The [control plane API](./control-plane-api.md) lists the statuses of each operation.

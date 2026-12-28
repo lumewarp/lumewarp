@@ -11,6 +11,7 @@ import { SearchBox } from "../components/Search";
 import { useToast } from "../components/Toast";
 import { DataTable } from "../components/Table";
 import { useCan, useMut, useUpstreams } from "../hooks";
+import { probeLine, savedTestError } from "../lib/probe";
 import { matches } from "../lib/catalog";
 import { MODEL_TYPES, type ModelType, typeLabel } from "../lib/modelType";
 import { SelectControl } from "../components/Form";
@@ -112,20 +113,19 @@ export function Models() {
   );
 }
 
-/** Sends a short probe request to the saved model from the control plane and reports in a toast. */
+/** Probes the saved model on a gateway of this zone and reports in a toast. */
 function TestModelAction({ model, zone }: { model: Model; zone: string }) {
   const toast = useToast();
   const qc = useQueryClient();
   const first = (model.deployments ?? []).find((d) => d.zone === zone);
   const run = useMutation({
-    mutationFn: () => api.testModel({ model_type: model.model_type, upstream_id: first!.upstream_id, upstream_model: first!.upstream_model, default_body: model.default_body ?? null, model_id: model.id, zone }),
+    mutationFn: () => api.testDeployment(model.id, zone),
     onSettled: () => void qc.invalidateQueries({ queryKey: ["models"] }),
     onSuccess: (r) => {
-      const { probe, reply } = r;
-      if (probe.ok) toast("success", `${model.name}: OK · HTTP ${probe.status} · ${probe.latency_ms} ms${reply ? ` · ${reply}` : ""}`);
-      else toast("error", `${model.name}: ${probe.status !== null ? `HTTP ${probe.status}` : (probe.error ?? "Failed")} · ${probe.latency_ms} ms`);
+      const { probe } = r;
+      toast(probe.ok ? "success" : "error", `${model.name}: ${probeLine(probe)}`);
     },
-    onError: (e: Error) => toast("error", `${model.name}: ${e.message}`),
+    onError: (e: Error) => toast("error", `${model.name}: ${savedTestError(e)}`),
   });
   if (!first) return null;
   return <IconAction label="Test" icon={ActivityIcon} busy={run.isPending} onClick={() => run.mutate()} />;

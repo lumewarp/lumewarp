@@ -806,6 +806,7 @@ mod tests {
                     request_id: "missing".into(),
                     upstream: "nope".into(),
                     model: String::new(),
+                    list_models: false,
                 })),
                 ..Default::default()
             });
@@ -850,6 +851,7 @@ mod tests {
                     request_id: "ok".into(),
                     upstream: "u".into(),
                     model: String::new(),
+                    list_models: false,
                 })),
                 ..Default::default()
             });
@@ -859,6 +861,7 @@ mod tests {
                     assert!(result.ok, "{result:?}");
                     assert_eq!(result.status, 200);
                     assert_eq!(result.error_class, "");
+                    assert!(result.models_body.is_empty());
                 }
                 other => panic!("expected ProbeResult, got {other:?}"),
             }
@@ -868,12 +871,39 @@ mod tests {
                 .expect("upstream saw the probe");
             assert!(request.starts_with("GET /v1/models "), "{request}");
 
+            // A list_models probe carries the raw /models body over the stream.
+            conn.send(ConfigUpdate {
+                update: Some(Update::Probe(ProbeRequest {
+                    request_id: "models".into(),
+                    upstream: "u".into(),
+                    model: String::new(),
+                    list_models: true,
+                })),
+                ..Default::default()
+            });
+            match conn.recv().await {
+                Msg::ProbeResult(result) => {
+                    assert_eq!(result.request_id, "models");
+                    assert!(result.ok, "{result:?}");
+                    assert_eq!(result.status, 200);
+                    assert_eq!(result.error_class, "");
+                    assert_eq!(result.models_body, b"ok");
+                }
+                other => panic!("expected ProbeResult, got {other:?}"),
+            }
+            let request = tokio::time::timeout(Duration::from_secs(5), seen_rx.recv())
+                .await
+                .unwrap()
+                .expect("upstream saw the list probe");
+            assert!(request.starts_with("GET /v1/models "), "{request}");
+
             // A model probe runs the type's synthetic body through its endpoint.
             conn.send(ConfigUpdate {
                 update: Some(Update::Probe(ProbeRequest {
                     request_id: "model".into(),
                     upstream: "u".into(),
                     model: "m".into(),
+                    list_models: false,
                 })),
                 ..Default::default()
             });

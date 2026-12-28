@@ -550,8 +550,16 @@ export interface paths {
         };
         /**
          * List Upstream Models
-         * @description The upstream's own `GET /models`, called now with its credential. 502 when it
-         *     cannot be reached or does not answer with an OpenAI model list.
+         * @description The upstream's own `GET <base_url>/models`, fetched now by a gateway of the
+         *     upstream's zone with that gateway's snapshot credential (a WASM auth plugin, stored key,
+         *     env reference or none). Requires a connected gateway advertising `upstream_probe` and
+         *     `upstream_models` (plus `auth:<plugin>` for a plugin upstream); none, or no gateway
+         *     connected to this control-plane process, is 409 `no_gateway_for_probe`; none that has
+         *     applied the saved configuration within 5 s is 409 `gateway_config_pending`; no answer in
+         *     time is 504 `probe_timeout`; a stream that ends first is 502 `probe_gateway_gone`. A
+         *     failed probe, a result saying the gateway has not applied this upstream's saved
+         *     configuration or cannot use its credential, or a body that is not an OpenAI model list
+         *     is 502 `upstream_unavailable`.
          */
         get: operations["listUpstreamModels"];
         put?: never;
@@ -574,9 +582,13 @@ export interface paths {
         /**
          * Test Upstream
          * @description Probe an upstream once now from the control plane, as the form stands (saved or
-         *     not): its health URL (configured or base_url + /models). Reflects the control
-         *     plane's network, not each gateway's. A key typed in the form is used once and never
-         *     stored.
+         *     not): its health URL (configured or `<base_url>/models`). Works directly only in the
+         *     control plane's own zone: the zone is the saved upstream's when `upstream_id` is given
+         *     (a contradicting `zone` is 422), else `zone` (default the default zone). Any other zone
+         *     is 422 `validation_error`, because only that zone's gateway can reach its upstreams:
+         *     save the upstream and use its saved Test now, which runs on a gateway of that zone. A
+         *     WASM auth plugin cannot be probed here (422). A key typed in the form is used once and
+         *     never stored.
          */
         post: operations["testUpstream"];
         delete?: never;
@@ -596,11 +608,17 @@ export interface paths {
         put?: never;
         /**
          * Test Saved Upstream
-         * @description Probe a saved upstream now with the configuration in the database. Without a WASM
-         *     auth plugin the control plane calls it directly; with one, a gateway connected to this
-         *     control-plane process that advertises `upstream_probe` and reports the plugin runs it,
-         *     using the snapshot it currently serves. No such gateway is 409 `no_gateway_for_plugin`,
-         *     and no answer in time is 504 `probe_timeout`.
+         * @description Probe a saved upstream now through a gateway of its zone with the configuration in
+         *     the database, using the snapshot that gateway currently serves. Requires a connected
+         *     gateway advertising `upstream_probe` (plus `auth:<plugin>` when the upstream has a WASM
+         *     auth plugin): none, or no gateway connected to this control-plane process, is 409
+         *     `no_gateway_for_probe`; none that has applied the saved configuration within 5 s is 409
+         *     `gateway_config_pending`; no answer in time is 504 `probe_timeout`; a stream ending first
+         *     is 502 `probe_gateway_gone`. `probe.url` is the URL the gateway probes: its health check
+         *     URL when a periodic health check has one, else `<base_url>/models`. The credential is
+         *     reported from the saved row (`plugin`, `stored`, `env` or `none`); the gateway resolves
+         *     it. A snapshot-class answer (`not_found`, `not_found_model`, `config`) is shown but not
+         *     stored.
          */
         post: operations["testSavedUpstream"];
         delete?: never;
@@ -701,8 +719,11 @@ export interface paths {
         /**
          * Test Model
          * @description Probe the model's endpoint from the control plane with the form's current type
-         *     and settings (saved or not). Uses the upstream's credential and JSON defaults.
-         *     Reflects the control plane's network, not each gateway's.
+         *     and settings (saved or not), using the upstream's credential and JSON defaults. Works
+         *     directly only when the upstream is in the control plane's own zone; an upstream of
+         *     another zone is 422 `validation_error`, because only that zone's gateway can reach it:
+         *     save the model and use its saved Test now, which runs on a gateway of that zone. A WASM
+         *     auth plugin on the upstream is 422.
          */
         post: operations["testModel"];
         delete?: never;
@@ -722,12 +743,16 @@ export interface paths {
         put?: never;
         /**
          * Test Deployment
-         * @description Probe a saved deployment now with the configuration in the database. Without a WASM
-         *     auth plugin on its upstream the control plane calls the typed endpoint directly; with
-         *     one, a gateway of that zone connected to this control-plane process that advertises
-         *     `upstream_probe` and reports the plugin runs it. No such gateway is 409
-         *     `no_gateway_for_plugin`, no answer in time is 504 `probe_timeout`, and the reply is
-         *     never returned (the gateway sends no body).
+         * @description Probe a saved deployment now through a gateway of its zone with the configuration in
+         *     the database, using the snapshot that gateway currently serves. Requires a connected
+         *     gateway advertising `upstream_probe` (plus `auth:<plugin>` when the upstream has a WASM
+         *     auth plugin): none, or no gateway connected to this control-plane process, is 409
+         *     `no_gateway_for_probe`; none that has applied the saved configuration within 5 s is 409
+         *     `gateway_config_pending`; no answer in time is 504 `probe_timeout`; a stream ending first
+         *     is 502 `probe_gateway_gone`. The credential is reported from the upstream's saved row
+         *     (`plugin`, `stored`, `env` or `none`). A snapshot-class answer (`not_found`,
+         *     `not_found_model`, `config`) is shown but not stored. The reply is never returned (the
+         *     gateway sends no body for a model probe).
          */
         post: operations["testDeployment"];
         delete?: never;
@@ -747,9 +772,9 @@ export interface paths {
         put?: never;
         /**
          * Test Saved Model
-         * @description Probe the model's deployment in the default zone now. The same as
-         *     `POST /models/{id}/deployments/{zone}/test` for the default zone; a client that knows
-         *     the deployment's zone uses that endpoint.
+         * @description Probe the model's deployment in the default zone now through a gateway of the
+         *     default zone. The same as `POST /models/{id}/deployments/{zone}/test` for the default
+         *     zone; a client that knows the deployment's zone uses that endpoint.
          */
         post: operations["testSavedModel"];
         delete?: never;
@@ -4625,14 +4650,14 @@ export interface components {
         ModelTestOut: {
             /**
              * Credential
-             * @description How the credential was obtained: a WASM auth plugin, the saved upstream's stored key, the control plane's env var (or missing there), or none.
+             * @description How the credential is obtained: a WASM auth plugin, the saved upstream's stored key, its `api_key_ref` environment variable (in the control plane for a direct unsaved probe, where a missing variable is `env_unset`; resolved by the gateway for a saved probe), or none.
              * @enum {string}
              */
             credential: "plugin" | "stored" | "env" | "env_unset" | "none";
             probe: components["schemas"]["ProbeOut"];
             /**
              * Reply
-             * @description The start of the model's answer (at most 200 characters), on success; null when a gateway ran the probe, since no response body leaves it.
+             * @description The start of the model's answer (at most 200 characters), on success; null when a gateway ran the probe (every saved deployment test), since no response body leaves it.
              */
             reply: string | null;
         };
@@ -5305,7 +5330,10 @@ export interface components {
         };
         /** ProbeOut */
         ProbeOut: {
-            /** Url */
+            /**
+             * Url
+             * @description The URL probed: for an upstream probe, the health check URL when one applies (a saved upstream's `health_url` only with a periodic health check, an unsaved form's `health_url` as sent), else `<base_url>/models`; for a model probe, the model type's endpoint.
+             */
             url: string;
             /**
              * Ok
@@ -5321,9 +5349,14 @@ export interface components {
             latency_ms: number;
             /**
              * Error
-             * @description Why no response arrived (never the response body).
+             * @description Why the probe failed: a fixed gateway error class (such as `connect`, `timeout`, `not_found` or `config`) or the control plane's reason when it probed directly; null on success and when `status` carries a non-2xx answer. Never the response body.
              */
             error: string | null;
+            /**
+             * Gateway Id
+             * @description The gateway that ran the probe; null when the control plane probed directly.
+             */
+            gateway_id?: string | null;
         };
         /**
          * ProbeResultOut
@@ -6408,7 +6441,7 @@ export interface components {
         UpstreamCreate: {
             /**
              * Health Url
-             * @description URL of the active health probe; null = `base_url` without a trailing `/v1`, plus `/health`.
+             * @description URL of the active health probe; null = `base_url` without a trailing slash, plus `/models`.
              */
             health_url?: string | null;
             /**
@@ -6570,19 +6603,24 @@ export interface components {
             api_key?: string | null;
             /**
              * Api Key Ref
-             * @description Name of an environment variable on the gateway that holds the upstream bearer token. Mutually exclusive with `api_key`.
+             * @description Name of an environment variable holding the bearer token for this direct probe, read from the control plane's own environment; a saved upstream's Test now is resolved by its gateway instead. Mutually exclusive with `api_key`.
              */
             api_key_ref?: string | null;
             /** @description A WASM auth plugin named by the form; it cannot be probed from the control plane, so save the upstream first and test it from there. */
             auth?: components["schemas"]["UpstreamAuthIn"] | null;
             /**
              * Upstream Id
-             * @description A saved upstream: its stored key is used when no other is given, and the result is kept on it when the form matches it.
+             * @description A saved upstream: its stored key is used when no other is given, the zone is its zone, and the result is kept on it when the form matches it.
              */
             upstream_id?: string | null;
             /**
+             * Zone
+             * @description Zone of the unsaved upstream when no `upstream_id` is given; null = the default zone. The control plane probes directly only its own zone; another zone is 422 — save the upstream and use its saved Test now.
+             */
+            zone?: string | null;
+            /**
              * Health Url
-             * @description URL of the active health probe; null = `base_url` without a trailing `/v1`, plus `/health`.
+             * @description URL of the active health probe; null = `base_url` without a trailing slash, plus `/models`.
              */
             health_url?: string | null;
         };
@@ -6590,7 +6628,7 @@ export interface components {
         UpstreamTestOut: {
             /**
              * Credential
-             * @description How the credential was obtained: a WASM auth plugin, typed in the form, the saved upstream's stored key, the control plane's own env var (or missing here), or none.
+             * @description How the credential is obtained: a WASM auth plugin, a key typed in the form (`entered`), the saved upstream's stored key, its `api_key_ref` environment variable (in the control plane for a direct unsaved probe, where a missing variable is `env_unset`; resolved by the gateway for a saved probe), or none.
              * @enum {string}
              */
             credential: "plugin" | "entered" | "stored" | "env" | "env_unset" | "none";
@@ -6605,7 +6643,7 @@ export interface components {
         UpstreamUpdate: {
             /**
              * Health Url
-             * @description URL of the active health probe; null = `base_url` without a trailing `/v1`, plus `/health`.
+             * @description URL of the active health probe; null = `base_url` without a trailing slash, plus `/models`.
              */
             health_url?: string | null;
             /**
@@ -13502,7 +13540,7 @@ export interface operations {
     listPlugins: {
         parameters: {
             query?: {
-                /** @description Only this kind; omitted lists all three. */
+                /** @description Only this kind; omitted lists all four. */
                 kind?: components["schemas"]["PluginKind"] | null;
                 /** @description Config zone to inspect. */
                 zone?: string | null;
