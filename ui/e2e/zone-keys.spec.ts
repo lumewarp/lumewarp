@@ -201,14 +201,230 @@ test("usage asks for the header zone, and All zones drops the filter and groups 
   await expect.poll(() => groups.some((group) => group?.startsWith("zone,"))).toBe(true);
 });
 
-test("the Playground says that zone B does not allow it", async ({ page }) => {
+const PG_KEY = (id: string, name: string, zone: string, models = ["gpt-a"]) => ({
+  id,
+  name,
+  zone,
+  display_prefix: `lw_${name.slice(-4)}`,
+  team_id: "22222222-2222-4222-8222-222222222222",
+  team_name: "zk-pg-team",
+  models,
+  owner_kind: "user",
+  service_account_name: null,
+});
+const KEY_A = PG_KEY("11111111-1111-4111-8111-111111111111", "pg-key-a", "default");
+const KEY_B = PG_KEY("44444444-4444-4444-8444-444444444444", "pg-key-b", ZONE, ["gpt-b"]);
+
+/** Mocks `GET /playground`; a later call replaces the earlier answer (the newest route wins). */
+async function mockPlayground(page: Page, body: object) {
+  await page.route(
+    (url) => url.pathname === "/api/v1/playground",
+    (route) => route.fulfill({ json: { enabled: true, ...body } }),
+  );
+}
+
+/** Lets the Playground's data go stale and refetches it as a return to the tab does. Needs `page.clock.install()`. */
+async function returnToTab(page: Page) {
+  await page.clock.fastForward(31_000);
+  const refetched = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/v1/playground");
+  await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
+  await refetched;
+}
+
+const sse = (text: string) =>
+  `data: ${JSON.stringify({ id: "c1", object: "chat.completion.chunk", created: 1, model: "gpt-a", choices: [{ index: 0, delta: { content: text }, finish_reason: null }] })}\n\ndata: [DONE]\n\n`;
+
+async function switchHeaderTo(page: Page, label: string) {
+  await page.getByTestId("zone-switcher").click();
+  await page.getByRole("menuitemradio", { name: new RegExp(label) }).click();
+}
+
+test("the Playground says that zone B does not allow it, and which zone it still chats in", async ({ page }) => {
   await inZone(page, ZONE);
   // Another zone offers the Playground: only then does the page name this zone's reason (with it off
   // everywhere, the "isn't set up yet" notice replaces it).
-  await page.route(
-    (url) => url.pathname === "/api/v1/playground",
-    (route) => route.fulfill({ json: { enabled: true, keys: [] } }),
+  await mockPlayground(page, {
+    keys: [KEY_A],
+    zones: [
+      { id: "default", available: true, reason: null },
+      { id: ZONE, available: false, reason: "not_allowed" },
+    ],
+  });
+  await signIn(page, VIEWER, "/playground");
+  await expect(page.getByTestId("playground-zone-unavailable")).toContainText(
+    new RegExp(`The Playground can't chat in ${LABEL}: the zone does not allow it\\. Still chatting in .+\\.`),
+  );
+  // The key stays, and the chat header names the zone that gets the requests.
+  await expect(page.getByTestId("playground-chat-zone")).toContainText("default", { ignoreCase: true });
+  // With no key at all the reason stands alone.
+  await mockPlayground(page, { keys: [], zones: [{ id: "default", available: true, reason: null }, { id: ZONE, available: false, reason: "no_key" }] });
+  await page.reload();
+  const notice = page.getByTestId("playground-zone-unavailable");
+  await expect(notice).toContainText(`The Playground can't chat in ${LABEL}: you have no usable key there.`);
+  await expect(notice).not.toContainText("Still chatting");
+  await expect(notice.getByRole("link", { name: "Create a key in Home" })).toBeVisible();
+});
+
+test("switching the header zone switches the key; a zone without a key keeps the key and the conversation", async ({ page }) => {
+  const defaultName = (await admin.get<{ items: { id: string; name: string }[] }>("/zones")).items.find((z) => z.id === "default")?.name || "default";
+  await mockPlayground(page, {
+    keys: [KEY_A, KEY_B],
+    zones: [
+      { id: "default", available: true, reason: null },
+      { id: ZONE, available: true, reason: null },
+    ],
+  });
+  const sent: { key: string; model: string }[] = [];
+  await page.route("**/api/v1/playground/v1/chat/completions", (route) => {
+    sent.push({ key: route.request().headers()["x-lumewarp-act-as"]!, model: (route.request().postDataJSON() as { model: string }).model });
+    return route.fulfill({ status: 200, headers: { "content-type": "text/event-stream", "x-lumewarp-request-id": "req-zone" }, body: sse("ok") });
+  });
+  await signIn(page, VIEWER, "/playground");
+  const picker = page.getByRole("combobox", { name: "Key" });
+  await expect(picker).toContainText("pg-key-a");
+  // The chat header's zone explains itself to the keyboard as well as the pointer.
+  const chatZone = page.getByTestId("playground-chat-zone");
+  await page.getByRole("combobox", { name: "Model" }).focus();
+  for (let i = 0; i < 10 && !(await chatZone.evaluate((element) => element === document.activeElement)); i++) await page.keyboard.press("Tab");
+  await expect(chatZone).toBeFocused();
+  await expect(page.getByRole("tooltip", { name: `Requests go through zone ${defaultName}'s Playground gateway` })).toBeVisible();
+
+  await page.getByLabel("Message").fill("Hi");
+  await page.getByLabel("Message").press("Enter");
+  await expect(page.getByTestId("assistant-text")).toHaveText("ok");
+  await expect(page.getByTestId("turn-meta")).toContainText(`Zone${defaultName}`);
+
+  // The header moves to zone B: its key is chosen, and the transcript stays.
+  await switchHeaderTo(page, LABEL);
+  await expect(picker).toContainText("pg-key-b");
+  await expect(page.getByTestId("playground-chat-zone")).toContainText(LABEL);
+  await expect(page.getByTestId("turn-user")).toHaveCount(1);
+  await expect(page.getByTestId("playground-zone-unavailable")).toHaveCount(0);
+
+  // The earlier reply keeps the zone it was sent through; the new one records zone B.
+  await page.getByLabel("Message").fill("Again");
+  await page.getByLabel("Message").press("Enter");
+  await expect(page.getByTestId("assistant-text")).toHaveCount(2);
+  await expect(page.getByTestId("turn-meta").first()).toContainText(`Zone${defaultName}`);
+  await expect(page.getByTestId("turn-meta").nth(1)).toContainText(`Zone${LABEL}`);
+  // Each request went out as the key shown, and the model was reset to one the new key can call.
+  expect(sent).toEqual([
+    { key: KEY_A.id, model: "gpt-a" },
+    { key: KEY_B.id, model: "gpt-b" },
+  ]);
+
+  // Back to the default zone, and the key follows.
+  await switchHeaderTo(page, defaultName);
+  await expect(picker).toContainText("pg-key-a");
+});
+
+test("a header zone without a usable key keeps the key and the conversation, and says why", async ({ page }) => {
+  await mockPlayground(page, {
+    keys: [KEY_A],
+    zones: [
+      { id: "default", available: true, reason: null },
+      { id: ZONE, available: false, reason: "no_key" },
+    ],
+  });
+  await page.route("**/api/v1/playground/v1/chat/completions", (route) =>
+    route.fulfill({ status: 200, headers: { "content-type": "text/event-stream" }, body: sse("ok") }),
   );
   await signIn(page, VIEWER, "/playground");
-  await expect(page.getByTestId("playground-zone-unavailable")).toContainText(`The Playground isn't available in ${LABEL}: the zone does not allow it.`);
+  await page.getByLabel("Message").fill("Hi");
+  await page.getByLabel("Message").press("Enter");
+  await expect(page.getByTestId("assistant-text")).toHaveText("ok");
+
+  await switchHeaderTo(page, LABEL);
+  const notice = page.getByTestId("playground-zone-unavailable");
+  await expect(notice).toContainText(`The Playground can't chat in ${LABEL}: you have no usable key there. Still chatting in`);
+  await expect(notice.getByRole("link", { name: "Create a key in Home" })).toBeVisible();
+  await expect(page.getByRole("combobox", { name: "Key" })).toContainText("pg-key-a");
+  await expect(page.getByTestId("turn-user")).toHaveCount(1);
+  await expect(page.getByTestId("assistant-text")).toHaveText("ok");
+});
+
+test("each zone's last used key is remembered across a reload", async ({ page }) => {
+  const second = PG_KEY("55555555-5555-4555-8555-555555555555", "pg-key-c", ZONE);
+  await mockPlayground(page, {
+    keys: [KEY_A, KEY_B, second],
+    zones: [
+      { id: "default", available: true, reason: null },
+      { id: ZONE, available: true, reason: null },
+    ],
+  });
+  await signIn(page, VIEWER, "/playground");
+  const picker = page.getByRole("combobox", { name: "Key" });
+  // Picking a key moves the header to its zone.
+  await picker.click();
+  await page.getByRole("option", { name: /pg-key-c/ }).click();
+  await expect(page.getByTestId("app-header")).toHaveAttribute("data-zone", ZONE);
+  await picker.click();
+  await page.getByRole("option", { name: /pg-key-a/ }).click();
+  await expect(page.getByTestId("app-header")).toHaveAttribute("data-zone", "default");
+
+  await page.reload();
+  await expect(picker).toContainText("pg-key-a");
+  await switchHeaderTo(page, LABEL);
+  await expect(picker).toContainText("pg-key-c");
+});
+
+test("a refetch never leaves the chat in another zone unsaid", async ({ page }) => {
+  await page.clock.install();
+  await mockPlayground(page, {
+    keys: [KEY_A],
+    zones: [
+      { id: "default", available: true, reason: null },
+      { id: ZONE, available: false, reason: "no_key" },
+    ],
+  });
+  await signIn(page, VIEWER, "/playground");
+  const picker = page.getByRole("combobox", { name: "Key" });
+  await expect(picker).toContainText("pg-key-a");
+  await switchHeaderTo(page, LABEL);
+  const notice = page.getByTestId("playground-zone-unavailable");
+  await expect(notice).toContainText("you have no usable key there");
+
+  // Zone B gets a key while the page is open: the chat stays where it is, and the notice says so.
+  const both = [
+    { id: "default", available: true, reason: null },
+    { id: ZONE, available: true, reason: null },
+  ];
+  await mockPlayground(page, { keys: [KEY_A, KEY_B], zones: both });
+  await returnToTab(page);
+  await expect(notice).toContainText(new RegExp(`Still chatting in .+\\. Pick a key of ${LABEL} to chat there\\.`));
+  await expect(picker).toContainText("pg-key-a");
+
+  // The selected key is gone: the header zone's key takes over instead of an arbitrary or blank one.
+  const other = PG_KEY("00000000-0000-4000-8000-000000000001", "pg-key-0", "default");
+  await mockPlayground(page, { keys: [other, KEY_B], zones: both });
+  await returnToTab(page);
+  await expect(picker).toContainText("pg-key-b");
+  await expect(page.getByTestId("playground-chat-zone")).toContainText(LABEL);
+  await expect(page.getByTestId("playground-chat")).toContainText("gpt-b");
+  await expect(notice).toHaveCount(0);
+});
+
+test("the key list names the zones that cannot be chosen, with their reasons", async ({ page }) => {
+  await mockPlayground(page, {
+    keys: [KEY_A],
+    zones: [
+      { id: "default", available: true, reason: null },
+      { id: ZONE, available: false, reason: "no_gateway_url" },
+    ],
+  });
+  await signIn(page, VIEWER, "/playground");
+  const picker = page.getByRole("combobox", { name: "Key" });
+  await picker.click();
+  const group = page.getByTestId("playground-zones-unavailable");
+  await expect(group).toContainText("Not available");
+  await expect(group).toContainText(LABEL);
+  await expect(group).toContainText("no gateway URL");
+  const row = page.getByTestId(`playground-unavailable-${ZONE}`);
+  await expect(row).toHaveAttribute("aria-disabled", "true");
+  await row.click({ force: true });
+  // The list stays open: a disabled row is not a choice.
+  await expect(group).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(picker).toContainText("pg-key-a");
+  await expect(page.getByTestId("app-header")).not.toHaveAttribute("data-zone", ZONE);
 });

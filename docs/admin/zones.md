@@ -60,9 +60,14 @@ rule does not silently revoke existing keys; keys that fail a tightened rule are
 rule violations. How the rules apply to creation, rotation, resume and the key pages is in
 [Key rules and lifetime](./keys-and-limits.md#key-rules-and-lifetime).
 
-A zone's Playground gateway URL is configured separately for each zone. The Playground
-uses the URL belonging to the selected key's zone; the zone must also allow Playground use.
-An empty URL makes Playground unavailable for that zone.
+A zone's Playground gateway URL is configured separately for each zone. The control plane,
+not the browser, sends Playground requests for that zone's keys to this URL; the zone must
+also allow Playground use. An empty URL makes the Playground unavailable for that zone.
+The URL must be reachable from the control plane, for example an ingress, an internal load
+balancer or a service DNS name. When the control plane and a zone are on different
+networks, each zone needs an entry point the control plane can reach. If the control plane
+cannot reach the URL, the Playground answers 502 `playground_gateway_unreachable`. It is
+separate from the **Public gateway URL** that clients use.
 
 A zone's **Public gateway URL** is the gateway base URL users call for that zone. Home's
 **Connect** snippets use it for the OpenAI, Anthropic, gateway MCP and A2A endpoints; the

@@ -174,7 +174,7 @@ The `http` wire contract and the OpenFGA model are described in
 
 | Environment variable | Default | Meaning |
 | --- | --- | --- |
-| `LUMEWARP_PLAYGROUND_GATEWAY_URL` | unset | Gateway client URL seeded into the default zone's Playground setting when that zone is first created; a zone that already exists keeps its value. Other zones set their URL on the Zones page. |
+| `LUMEWARP_PLAYGROUND_GATEWAY_URL` | unset | Playground gateway URL seeded into the default zone when that zone is first created; a zone that already exists keeps its value. The control plane, not the browser, sends requests to it, so it must be reachable from the control plane. Other zones set their URL on the Zones page; see [Zones](../admin/zones.md#declare-and-configure-a-zone). |
 
 Gateway token rotation is covered with the rest of the contract in
 [Zone tokens](./gateway.md#zone-tokens); sign-in behaviour is in
