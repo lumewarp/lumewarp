@@ -449,8 +449,11 @@ export interface paths {
         /**
          * Get Playground
          * @description The caller's usable keys, their own plus service-account keys of teams they administer,
-         *     and the `llm` names each may call, for the Admin UI Playground. Requires a browser session;
-         *     a personal access token answers 401.
+         *     and the `llm` names each may call, for the Admin UI Playground. `zones` lists every
+         *     unarchived zone sorted by id with whether the Playground is `available` there and, when it
+         *     is not, the first blocking `reason`: `not_allowed` (the zone does not allow the Playground),
+         *     `no_gateway_url` (the zone has no Playground gateway URL) or `no_key` (the caller has no
+         *     usable key in that zone). Requires a browser session; a personal access token answers 401.
          */
         get: operations["getPlayground"];
         put?: never;
@@ -5171,6 +5174,8 @@ export interface components {
             enabled: boolean;
             /** Keys */
             keys: components["schemas"]["PlaygroundKey"][];
+            /** Zones */
+            zones: components["schemas"]["PlaygroundZone"][];
             /**
              * Reasoning
              * @default {}
@@ -5188,6 +5193,15 @@ export interface components {
             levels: string[];
             /** Default Level */
             default_level: string | null;
+        };
+        /** PlaygroundZone */
+        PlaygroundZone: {
+            /** Id */
+            id: string;
+            /** Available */
+            available: boolean;
+            /** Reason */
+            reason: ("not_allowed" | "no_gateway_url" | "no_key") | null;
         };
         /** PluginGatewayOut */
         PluginGatewayOut: {
@@ -13502,7 +13516,7 @@ export interface operations {
     listPlugins: {
         parameters: {
             query?: {
-                /** @description Only this kind; omitted lists all three. */
+                /** @description Only this kind; omitted lists all four. */
                 kind?: components["schemas"]["PluginKind"] | null;
                 /** @description Config zone to inspect. */
                 zone?: string | null;

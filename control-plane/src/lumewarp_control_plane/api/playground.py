@@ -9,6 +9,7 @@ import time
 import uuid
 from collections import defaultdict
 from datetime import UTC, datetime
+from typing import Literal
 
 import httpx
 from cryptography.hazmat.primitives import hashes
@@ -83,9 +84,19 @@ class PlaygroundReasoning(BaseModel):
     default_level: str | None
 
 
+PlaygroundZoneReason = Literal["not_allowed", "no_gateway_url", "no_key"]
+
+
+class PlaygroundZone(BaseModel):
+    id: str
+    available: bool
+    reason: PlaygroundZoneReason | None
+
+
 class PlaygroundOut(BaseModel):
     enabled: bool
     keys: list[PlaygroundKey]
+    zones: list[PlaygroundZone]
     # By callable name: mapped models, routers (their members' intersection) and aliases of
     # either. A name that accepts any level is offered the standard OpenAI levels.
     reasoning: dict[str, PlaygroundReasoning] = {}
@@ -216,6 +227,17 @@ def _usable(key: ApiKey) -> bool:
     )
 
 
+def _zone_entry(zone: Zone, has_key: bool) -> PlaygroundZone:
+    """Whether the Playground can be used in a zone, and the first reason it cannot."""
+    if not zone.playground_allowed:
+        return PlaygroundZone(id=zone.id, available=False, reason="not_allowed")
+    if not zone.playground_gateway_url:
+        return PlaygroundZone(id=zone.id, available=False, reason="no_gateway_url")
+    if not has_key:
+        return PlaygroundZone(id=zone.id, available=False, reason="no_key")
+    return PlaygroundZone(id=zone.id, available=True, reason=None)
+
+
 async def _record_request(
     session: AsyncSession,
     raw_request_id: str | None,
@@ -253,8 +275,11 @@ async def _record_request(
 @router.get("/playground", operation_id="getPlayground")
 async def get_playground(authz: Authz, session: SessionDep, settings: SettingsDep) -> PlaygroundOut:
     """The caller's usable keys, their own plus service-account keys of teams they administer,
-    and the `llm` names each may call, for the Admin UI Playground. Requires a browser session;
-    a personal access token answers 401.
+    and the `llm` names each may call, for the Admin UI Playground. `zones` lists every
+    unarchived zone sorted by id with whether the Playground is `available` there and, when it
+    is not, the first blocking `reason`: `not_allowed` (the zone does not allow the Playground),
+    `no_gateway_url` (the zone has no Playground gateway URL) or `no_key` (the caller has no
+    usable key in that zone). Requires a browser session; a personal access token answers 401.
     """
     _session_only(authz)
     live_team_ids = list(await session.scalars(select(Team.id).where(Team.deleted_at.is_(None))))
@@ -332,9 +357,12 @@ async def get_playground(authz: Authz, session: SessionDep, settings: SettingsDe
         for name, levels in (await _reasoning(session)).items()
         if name in callable_names
     }
+    key_zones = {key.zone for key in keys}
+    zones_out = [_zone_entry(zones[zone_id], zone_id in key_zones) for zone_id in sorted(zones)]
     return PlaygroundOut(
         enabled=bool(usable_zones and settings.encryption_key),
         keys=keys,
+        zones=zones_out,
         reasoning=reasoning,
     )
 

@@ -2,7 +2,7 @@
 
 from datetime import UTC, datetime
 
-from sqlalchemy import delete
+from sqlalchemy import delete, select
 
 from lumewarp_control_plane.models import ModelAccess, TeamMember
 from tests.api.helpers import publish_zones, set_playground_url
@@ -51,8 +51,12 @@ async def test_effective_models_and_live_team(client, committed, api_engine):
     )
     await committed.commit()
     await publish_zones(api_engine)
+    await set_playground_url(client, committed, "http://gateway:4000")
     response = client.get("/api/v1/playground", headers=headers)
     assert response.json()["keys"] == []
+    # The zone is still usable, but the filtered-out key leaves it without one.
+    zone = next(item for item in response.json()["zones"] if item["id"] == own.zone)
+    assert zone == {"id": own.zone, "available": False, "reason": "no_key"}
     response = client.post(
         "/api/v1/playground/v1/chat/completions",
         headers={**headers, "x-lumewarp-act-as": str(own.id)},
@@ -65,7 +69,7 @@ async def test_effective_models_and_live_team(client, committed, api_engine):
 async def test_only_llm_and_typed_effective_models(client, committed, api_engine):
     from pydantic import SecretStr
 
-    from lumewarp_control_plane.models import ModelType
+    from lumewarp_control_plane.models import Alias, CatalogName, Model, ModelType, Router
     from tests.factories import make_alias, make_router
 
     own, _, headers, _ = await setup_keys(committed)
@@ -96,6 +100,22 @@ async def test_only_llm_and_typed_effective_models(client, committed, api_engine
         )
         assert response.status_code == 400, response.text
         assert response.json()["error"]["code"] == "model_type_mismatch"
+    # The catalog is shared with the other API test files: drop these names so a later
+    # alias listing does not see the non-llm rows this test added.
+    names = (
+        await committed.scalars(
+            select(CatalogName.id).where(
+                CatalogName.name.in_(
+                    ["chat", "embed", "chat-alias", "embed-alias", "chat-router", "embed-router"]
+                )
+            )
+        )
+    ).all()
+    await committed.execute(delete(Alias).where(Alias.name_id.in_(names)))
+    await committed.execute(delete(Router).where(Router.name_id.in_(names)))
+    await committed.execute(delete(Model).where(Model.name_id.in_(names)))
+    await committed.execute(delete(CatalogName).where(CatalogName.id.in_(names)))
+    await committed.commit()
 
 
 async def test_missing_encryption_key_disables(client, committed):

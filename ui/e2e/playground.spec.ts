@@ -260,3 +260,16 @@ test("fits the viewport below the status banner, so only the transcript scrolls"
   await page.getByTestId("status-count").click();
   await expect.poll(overflow).toBeLessThanOrEqual(0);
 });
+
+test("reads the single-key localStorage format of older versions, and survives a malformed one", async ({ page }) => {
+  await mockInfo(page, { enabled: true, keys: [KEY, SA_KEY] });
+  await page.addInitScript((value) => localStorage.setItem("lumewarp.playground", value), JSON.stringify({ key: SA_KEY.id, model: "gpt-a" }));
+  await signIn(page, TEAM_ADMIN, "/playground");
+  await expect(page.getByRole("combobox", { name: "Key" })).toContainText("pg-sa-key");
+
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+  await mockInfo(page, { enabled: true, keys: [KEY, SA_KEY] });
+  await page.addInitScript(() => localStorage.setItem("lumewarp.playground", '{"key":7,"keys":["x"]}'));
+  await page.reload();
+  await expect(page.getByRole("combobox", { name: "Key" })).toContainText("pg-key");
+});

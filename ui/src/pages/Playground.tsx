@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { streamText, type ModelMessage } from "ai";
-import { ArrowDownIcon, ArrowUpIcon, BrainIcon, ChevronDownIcon, ChevronRightIcon, CircleHelpIcon, KeyRoundIcon, ClockIcon, GaugeIcon, HashIcon, SendIcon, SigmaIcon, SquareIcon, TimerIcon, TriangleAlertIcon, Trash2Icon, type LucideIcon } from "lucide-react";
+import { ArrowDownIcon, ArrowUpIcon, BrainIcon, ChevronDownIcon, ChevronRightIcon, CircleHelpIcon, GlobeIcon, KeyRoundIcon, ClockIcon, GaugeIcon, HashIcon, SendIcon, SigmaIcon, SquareIcon, TimerIcon, TriangleAlertIcon, Trash2Icon, type LucideIcon } from "lucide-react";
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -22,7 +22,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "../components/ui/toolti
 import { Textarea } from "../components/ui/textarea";
 import { useCan, useMe } from "../hooks";
 import { docsUrl } from "../lib/docs";
-import { useZone } from "../zone";
+import { ZoneBadge, useZone } from "../zone";
 import type { Values } from "../lib/schema";
 import { PageLoading } from "./Access";
 
@@ -45,6 +45,8 @@ interface Turn {
   generationMs?: number;
   totalMs?: number;
   streaming?: boolean;
+  /** The zone of the key this reply was sent with, fixed at send time. */
+  zone?: string;
   /** A user turn whose reply failed: shown, but not sent again. */
   skip?: boolean;
 }
@@ -58,35 +60,50 @@ const EXAMPLES = [
   "Translate \"Good morning, how are you?\" into Japanese and French.",
 ];
 
-function loadChoice(): { key?: string; model?: string } {
+interface Choice {
+  key?: string;
+  model?: string;
+  /** The key last used in each zone. */
+  keys: Record<string, string>;
+}
+
+/** Reads `{ key, model, keys }` and the older `{ key, model }`; anything malformed falls back to defaults. */
+function loadChoice(): Choice {
   try {
-    return JSON.parse(localStorage.getItem(STORE) ?? "{}") as { key?: string; model?: string };
+    const raw: unknown = JSON.parse(localStorage.getItem(STORE) ?? "{}");
+    if (!raw || typeof raw !== "object") return { keys: {} };
+    const r = raw as Record<string, unknown>;
+    const keys: Record<string, string> = {};
+    if (r.keys && typeof r.keys === "object" && !Array.isArray(r.keys)) {
+      for (const [zone, id] of Object.entries(r.keys)) if (typeof id === "string") keys[zone] = id;
+    }
+    return { key: typeof r.key === "string" ? r.key : undefined, model: typeof r.model === "string" ? r.model : undefined, keys };
   } catch {
-    return {};
+    return { keys: {} };
   }
 }
 
-function saveChoice(key: string | undefined, model: string | undefined) {
+function saveChoice(choice: Choice) {
   try {
-    localStorage.setItem(STORE, JSON.stringify({ key, model }));
+    localStorage.setItem(STORE, JSON.stringify(choice));
   } catch {
     // Storage is a convenience only.
   }
 }
+
+type PlaygroundZoneInfo = Schemas["PlaygroundZone"];
+
+const REASONS: Record<string, string> = {
+  not_allowed: "the zone does not allow it",
+  no_gateway_url: "the zone has no Playground gateway URL",
+  no_key: "you have no usable key there",
+};
 
 export function Playground() {
   const me = useMe();
   const perms = useCan();
   const breakGlass = me.data?.kind === "break_glass";
   const zone = useZone();
-  const zoneLabel = zone.zone?.name || zone.id;
-  const zoneReason = zone.zone
-    ? !zone.zone.playground_allowed
-      ? "the zone does not allow it"
-      : !zone.zone.playground_gateway_url
-        ? "the zone has no Playground gateway URL"
-        : null
-    : null;
   const info = useQuery({ queryKey: ["playground"], queryFn: api.playground, staleTime: 30_000, enabled: !breakGlass });
   const manageZones = perms.isInstallationAdmin ? (
     <Link to="/zones" className="font-medium text-primary underline-offset-4 hover:underline">
@@ -97,22 +114,11 @@ export function Playground() {
   return (
     <div className="flex flex-col lg:h-[calc(100dvh-var(--app-top,3.75rem)-3rem)] lg:min-h-[32rem]">
       <PageHeader title="Playground" />
-      {/* Only when another zone can still chat: with the Playground off everywhere, the notice below says it all. */}
-      {zoneReason && !breakGlass && info.data?.enabled && (
-        <Alert className="mb-3" data-testid="playground-zone-unavailable">
-          <AlertDescription>
-            <p>
-              The Playground isn't available in {zoneLabel}: {zoneReason}. Pick a key of another zone below; the header switches to that zone.
-              {manageZones && <> Change this in {manageZones}.</>}
-            </p>
-          </AlertDescription>
-        </Alert>
-      )}
       {breakGlass ? (
         <Alert data-testid="playground-break-glass">
           <AlertDescription>The Playground is not available in the emergency session: it chats as one of your own keys, and that session owns none.</AlertDescription>
         </Alert>
-      ) : info.isPending ? (
+      ) : info.isPending || zone.isLoading ? (
         <PageLoading />
       ) : info.error ? (
         <Alert variant="destructive" data-testid="state-error">
@@ -138,23 +144,71 @@ export function Playground() {
           </EmptyHeader>
         </Empty>
       ) : info.data.keys.length === 0 ? (
-        <Empty className="border" data-testid="playground-no-keys">
-          <EmptyHeader>
-            <EmptyTitle>No usable key</EmptyTitle>
-            <EmptyDescription>
-              The Playground uses an active key of yours or of a service account you administer, in a zone that allows it. Create one in <Link to="/">Home</Link>.
-            </EmptyDescription>
-          </EmptyHeader>
-        </Empty>
+        <>
+          <ZoneNotice zones={info.data.zones} />
+          <Empty className="border" data-testid="playground-no-keys">
+            <EmptyHeader>
+              <EmptyTitle>No usable key</EmptyTitle>
+              <EmptyDescription>
+                The Playground uses an active key of yours or of a service account you administer, in a zone that allows it. Create one in <Link to="/">Home</Link>.
+              </EmptyDescription>
+            </EmptyHeader>
+          </Empty>
+        </>
       ) : (
-        <Chat keys={info.data.keys} reasoning={info.data.reasoning ?? {}} />
+        <Chat keys={info.data.keys} zones={info.data.zones} reasoning={info.data.reasoning ?? {}} />
       )}
     </div>
   );
 }
 
+/**
+ * Says why the header's zone cannot chat, and which zone still does. `keyZone` is the zone of the selected key
+ * (absent when the caller has no key at all). A zone that became usable after the header switched to it does not
+ * take over the chat, so the notice then says how to move there. Nothing when the zones agree or data is missing.
+ */
+function ZoneNotice({ zones, keyZone }: { zones: PlaygroundZoneInfo[] | undefined; keyZone?: string | null }) {
+  const header = useZone();
+  const perms = useCan();
+  const entry = zones?.find((z) => z.id === header.id);
+  if (!entry || (keyZone !== undefined && !keyZone)) return null;
+  const name = (id: string) => header.zones.find((z) => z.id === id)?.name || id;
+  if (entry.available && keyZone && keyZone !== entry.id) {
+    return (
+      <Alert className="mb-3" data-testid="playground-zone-unavailable">
+        <AlertDescription>
+          <p>
+            Still chatting in {name(keyZone)}. Pick a key of {name(entry.id)} to chat there.
+          </p>
+        </AlertDescription>
+      </Alert>
+    );
+  }
+  if (entry.available || !entry.reason) return null;
+  const action =
+    entry.reason === "no_key" ? (
+      <Link to="/" className="font-medium text-primary underline-offset-4 hover:underline">
+        Create a key in Home
+      </Link>
+    ) : perms.isInstallationAdmin ? (
+      <Link to="/zones" className="font-medium text-primary underline-offset-4 hover:underline">
+        Manage zones
+      </Link>
+    ) : null;
+  return (
+    <Alert className="mb-3" data-testid="playground-zone-unavailable">
+      <AlertDescription>
+        <p>
+          The Playground can't chat in {name(entry.id)}: {REASONS[entry.reason] ?? entry.reason}.{keyZone ? <> Still chatting in {name(keyZone)}.</> : null}
+          {action && <> {action}.</>}
+        </p>
+      </AlertDescription>
+    </Alert>
+  );
+}
+
 /** The keys one may act as, grouped by zone; service-account keys name their team and account. */
-function KeySelect({ keys, value, onChange }: { keys: PlaygroundKey[]; value: string; onChange: (id: string) => void }) {
+function KeySelect({ keys, zones: info, value, onChange }: { keys: PlaygroundKey[]; zones: PlaygroundZoneInfo[] | undefined; value: string; onChange: (id: string) => void }) {
   const { zones } = useZone();
   const item = (key: PlaygroundKey) => (
     <SelectItem key={key.id} value={key.id}>
@@ -166,14 +220,26 @@ function KeySelect({ keys, value, onChange }: { keys: PlaygroundKey[]; value: st
     </SelectItem>
   );
   const selected = keys.find((key) => key.id === value);
+  const badge = (id: string, muted = false) => {
+    const z = zones.find((x) => x.id === id);
+    return <ZoneBadge zone={{ id, name: z?.name ?? "", color: z?.color ?? "gray" }} muted={muted} />;
+  };
   // Zones in the header switcher's order; a key whose zone is not listed (archived) still gets a group.
   const names = [...new Set([...zones.map((z) => z.id), ...keys.map((key) => key.zone)])].filter((name) => keys.some((key) => key.zone === name));
+  const unavailable = (info ?? []).filter((z) => !z.available && z.reason);
   return (
     <Field label="Key" hint="The request is limited and metered as this key, in its zone.">
       {(p) => (
         <Select value={value} onValueChange={onChange}>
           <SelectTrigger {...p} className="w-full min-w-0">
-            <SelectValue>{selected && <KeyPill keyRef={selected} tooltip={false} />}</SelectValue>
+            <SelectValue>
+              {selected && (
+                <span className="flex min-w-0 items-center gap-2">
+                  {selected.zone && badge(selected.zone)}
+                  <KeyPill keyRef={selected} tooltip={false} />
+                </span>
+              )}
+            </SelectValue>
           </SelectTrigger>
           <SelectContent position="popper">
             {names.map((name) => {
@@ -186,6 +252,17 @@ function KeySelect({ keys, value, onChange }: { keys: PlaygroundKey[]; value: st
                 </SelectGroup>
               );
             })}
+            {unavailable.length > 0 && (
+              <SelectGroup data-testid="playground-zones-unavailable">
+                <SelectLabel>Not available</SelectLabel>
+                {unavailable.map((z) => (
+                  <SelectItem key={z.id} value={`unavailable:${z.id}`} disabled data-testid={`playground-unavailable-${z.id}`}>
+                    {badge(z.id, true)}
+                    <span className="text-muted-foreground">{z.reason === "no_key" ? "no key of yours" : z.reason === "no_gateway_url" ? "no gateway URL" : "not allowed"}</span>
+                  </SelectItem>
+                ))}
+              </SelectGroup>
+            )}
           </SelectContent>
         </Select>
       )}
@@ -193,10 +270,21 @@ function KeySelect({ keys, value, onChange }: { keys: PlaygroundKey[]; value: st
   );
 }
 
-function Chat({ keys, reasoning }: { keys: PlaygroundKey[]; reasoning: Record<string, Schemas["PlaygroundReasoning"]> }) {
+function Chat({ keys, zones, reasoning }: { keys: PlaygroundKey[]; zones: PlaygroundZoneInfo[] | undefined; reasoning: Record<string, Schemas["PlaygroundReasoning"]> }) {
+  const header = useZone();
   const saved = useMemo(loadChoice, []);
-  const [keyId, setKeyId] = useState(() => (keys.some((k) => k.id === saved.key) ? saved.key! : keys[0]!.id));
-  const key = keys.find((k) => k.id === keyId) ?? keys[0]!;
+  // The key last used in each zone; read on a header switch, written on every change.
+  // The older format knew one key: it counts as the remembered key of its own zone.
+  const remembered = useRef<Record<string, string>>(
+    (() => {
+      const last = keys.find((k) => k.id === saved.key);
+      return last?.zone && !saved.keys[last.zone] ? { ...saved.keys, [last.zone]: last.id } : saved.keys;
+    })(),
+  );
+  const inZone = (zoneId: string) => keys.find((k) => k.zone === zoneId && k.id === remembered.current[zoneId]) ?? keys.find((k) => k.zone === zoneId);
+  const [keyId, setKeyId] = useState(() => inZone(header.id)?.id ?? (keys.some((k) => k.id === saved.key) ? saved.key! : keys[0]!.id));
+  // A refetch can drop the selected key (revoked, expired): the header zone's key takes over, else any key.
+  const key = keys.find((k) => k.id === keyId) ?? inZone(header.id) ?? keys[0]!;
   const [model, setModel] = useState(() => (key.models.includes(saved.model ?? "") ? saved.model! : (key.models[0] ?? "")));
   const [effort, setEffort] = useState<string | undefined>(undefined);
   const levels = reasoning[model];
@@ -213,8 +301,14 @@ function Chat({ keys, reasoning }: { keys: PlaygroundKey[]; reasoning: Record<st
   const input = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
-    saveChoice(keyId, model);
-  }, [keyId, model]);
+    if (key.zone) remembered.current[key.zone] = key.id;
+    saveChoice({ key: key.id, model, keys: remembered.current });
+  }, [model, key.zone, key.id]);
+  useEffect(() => {
+    if (key.id === keyId) return;
+    setKeyId(key.id);
+    if (!key.models.includes(model)) setModel(key.models[0] ?? "");
+  }, [key.id, keyId]);
   useEffect(
     () => () => {
       abort.current?.abort();
@@ -234,6 +328,18 @@ function Chat({ keys, reasoning }: { keys: PlaygroundKey[]; reasoning: Record<st
     if (next && !next.models.includes(model)) setModel(next.models[0] ?? "");
   };
 
+  // The user switched the header: follow it to that zone's key. A zone without a usable key keeps the key (the notice says so).
+  const prevZone = useRef(header.id);
+  useEffect(() => {
+    if (prevZone.current === header.id) return;
+    prevZone.current = header.id;
+    if (key.zone === header.id) return;
+    const next = inZone(header.id);
+    if (!next) return;
+    setKeyId(next.id);
+    if (!next.models.includes(model)) setModel(next.models[0] ?? "");
+  }, [header.id]);
+
   const patch = (id: number, change: Partial<Turn>) =>
     setTurns((all) => all.map((t) => (t.id === id ? { ...t, ...change } : t)));
 
@@ -241,7 +347,7 @@ function Chat({ keys, reasoning }: { keys: PlaygroundKey[]; reasoning: Record<st
     const text = draft.trim();
     if (!text || busy || !model || extraProblem) return;
     const user: Turn = { id: nextId.current++, role: "user", text, reasoning: "" };
-    const reply: Turn = { id: nextId.current++, role: "assistant", text: "", reasoning: "", streaming: true };
+    const reply: Turn = { id: nextId.current++, role: "assistant", text: "", reasoning: "", streaming: true, zone: key.zone };
     const history: ModelMessage[] = [
       ...turns.filter((t) => !t.skip && !t.error && t.text).map((t) => ({ role: t.role, content: t.text }) as ModelMessage),
       { role: "user", content: text },
@@ -328,9 +434,11 @@ function Chat({ keys, reasoning }: { keys: PlaygroundKey[]; reasoning: Record<st
   }
 
   return (
+    <>
+    <ZoneNotice zones={zones} keyZone={key.zone ?? null} />
     <div className="grid min-h-0 min-w-0 flex-1 gap-4 lg:grid-cols-[22rem_minmax(0,1fr)] lg:grid-rows-[minmax(0,1fr)]">
       <Card className="min-h-0 gap-4 overflow-y-auto p-4" data-testid="playground-settings">
-        <KeySelect keys={keys} value={keyId} onChange={chooseKey} />
+        <KeySelect keys={keys} zones={zones} value={key.id} onChange={chooseKey} />
         <CatalogSelect label="Model" value={model} onChange={setModel} scope={key.models} placeholder={key.models.length ? "Select a model…" : "No models"} disabled={key.models.length === 0} />
         {levels && (
           <SelectField
@@ -352,7 +460,10 @@ function Chat({ keys, reasoning }: { keys: PlaygroundKey[]; reasoning: Record<st
 
       <Card className="h-[70dvh] min-w-0 gap-0 p-0 lg:h-auto" data-testid="playground-chat">
         <div className="flex items-center justify-between gap-2 border-b px-4 py-2">
-          <span className="truncate text-sm text-muted-foreground">{model || "No model"}</span>
+          <span className="flex min-w-0 items-center gap-2 text-sm text-muted-foreground">
+            <span className="truncate">{model || "No model"}</span>
+            {key.zone && <ChatZone zoneId={key.zone} />}
+          </span>
           <Button type="button" variant="ghost" size="sm" onClick={() => setTurns([])} disabled={busy || turns.length === 0}>
             <Trash2Icon aria-hidden="true" /> Clear
           </Button>
@@ -415,6 +526,27 @@ function Chat({ keys, reasoning }: { keys: PlaygroundKey[]; reasoning: Record<st
         </div>
       </Card>
     </div>
+    </>
+  );
+}
+
+/** The zone the next request goes through, with the gateway the control plane forwards to. */
+function ChatZone({ zoneId }: { zoneId: string }) {
+  const { zones } = useZone();
+  const z = zones.find((x) => x.id === zoneId);
+  const url = z?.playground_gateway_url;
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Button type="button" variant="ghost" size="sm" className="h-6 shrink-0 px-1.5 text-xs font-normal text-foreground" data-testid="playground-chat-zone">
+          <ZoneBadge zone={{ id: zoneId, name: z?.name ?? "", color: z?.color ?? "gray" }} />
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent className="max-w-none">
+        <span className="block">Requests go through zone {z?.name || zoneId}'s Playground gateway</span>
+        {url && <span className="block whitespace-nowrap">{url}</span>}
+      </TooltipContent>
+    </Tooltip>
   );
 }
 
@@ -514,6 +646,9 @@ const ms = (v: number) => (v < 1000 ? `${Math.round(v)} ms` : `${(v / 1000).toFi
 
 function Details({ turn }: { turn: Turn }) {
   const { requestId, usage } = turn;
+  const zoneId = turn.zone;
+  const { zones } = useZone();
+  const zone = zones.find((z) => z.id === zoneId);
   const rows: [LucideIcon, string, ReactNode][] = [];
   if (turn.ttftMs !== undefined) rows.push([TimerIcon, "Time to first token", ms(turn.ttftMs)]);
   if (turn.generationMs !== undefined) rows.push([GaugeIcon, "Generation time", ms(turn.generationMs)]);
@@ -523,6 +658,7 @@ function Details({ turn }: { turn: Turn }) {
     rows.push([ArrowDownIcon, "Output tokens", usage.output ?? "?"]);
     if (usage.total !== undefined) rows.push([SigmaIcon, "Total tokens", usage.total]);
   }
+  if (zoneId) rows.push([GlobeIcon, "Zone", zone?.name || zoneId]);
   if (requestId) rows.push([HashIcon, "Request id", <code className="whitespace-nowrap">{requestId}</code>]);
   return (
     <span className="grid grid-cols-[auto_auto_auto] items-center gap-x-2 gap-y-1">

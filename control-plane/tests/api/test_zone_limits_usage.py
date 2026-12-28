@@ -11,6 +11,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 import httpx
+import pytest
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -18,7 +19,14 @@ from lumewarp_control_plane._proto.lumewarp.config.v1 import snapshot_pb2 as pb
 from lumewarp_control_plane._proto.lumewarp.usage.v1 import usage_pb2
 from lumewarp_control_plane.auth import sessions
 from lumewarp_control_plane.compiler import compile_zone
-from lumewarp_control_plane.models import CatalogName, ConfigOutbox, ScopeType, TeamRole, Zone
+from lumewarp_control_plane.models import (
+    CatalogName,
+    ConfigOutbox,
+    KeyLifecycle,
+    ScopeType,
+    TeamRole,
+    Zone,
+)
 from lumewarp_control_plane.usage import ingest
 from lumewarp_control_plane.windows import month_window
 from tests.api.helpers import (
@@ -357,6 +365,94 @@ async def test_playground_offers_and_forwards_only_a_zones_playable_keys(
     )
     assert ok.status_code == 200, ok.text
     assert forwarded["url"] == "http://gw-b:4000/v1/chat/completions"
+
+
+async def test_playground_reports_every_zone_and_why_it_is_unavailable(client, committed) -> None:
+    disallowed = await create_zone(
+        client, committed, playground_allowed=False, playground_gateway_url="http://gw-x:4000"
+    )
+    # Both not allowed and without a URL: the first reason in precedence wins.
+    both = await create_zone(client, committed, playground_allowed=False)
+    missing_url = await create_zone(client, committed, playground_allowed=True)
+    no_key = await create_zone(
+        client, committed, playground_allowed=True, playground_gateway_url="http://gw-n:4000"
+    )
+    allowed = await create_zone(
+        client, committed, playground_allowed=True, playground_gateway_url="http://gw-b:4000"
+    )
+    archived = await create_zone(
+        client, committed, playground_allowed=True, playground_gateway_url="http://gw-z:4000"
+    )
+    team = await make_team(committed)
+    user = await make_user(committed)
+    await make_member(committed, team, user)
+    key = await make_key(committed, team, user, zone=allowed["id"])
+    cookie = await sessions.create_session(committed, user.id, 3600)
+    archived_row = await committed.get(Zone, archived["id"])
+    archived_row.archived_at = datetime.now(UTC)
+    await committed.commit()
+
+    response = client.get("/api/v1/playground", headers=auth("session:" + cookie))
+    assert response.status_code == 200, response.text
+    body = response.json()
+    zones = {entry["id"]: entry for entry in body["zones"]}
+    assert [entry["id"] for entry in body["zones"]] == sorted(zones)
+    assert zones[disallowed["id"]] == {
+        "id": disallowed["id"],
+        "available": False,
+        "reason": "not_allowed",
+    }
+    assert zones[both["id"]] == {"id": both["id"], "available": False, "reason": "not_allowed"}
+    assert zones[missing_url["id"]] == {
+        "id": missing_url["id"],
+        "available": False,
+        "reason": "no_gateway_url",
+    }
+    assert zones[no_key["id"]] == {"id": no_key["id"], "available": False, "reason": "no_key"}
+    assert zones[allowed["id"]] == {"id": allowed["id"], "available": True, "reason": None}
+    assert archived["id"] not in zones
+    assert [entry["id"] for entry in body["keys"]] == [str(key.id)]
+    # The gateway URL stays on the zone: it is not echoed back here.
+    assert "http://gw-" not in response.text
+
+
+@pytest.mark.parametrize("state", ["revoked", "suspended", "expired"])
+async def test_playground_zone_whose_only_key_is_unusable_reports_no_key(
+    client, committed, state
+) -> None:
+    zone = await create_zone(
+        client, committed, playground_allowed=True, playground_gateway_url="http://gw-b:4000"
+    )
+    team = await make_team(committed)
+    user = await make_user(committed)
+    await make_member(committed, team, user)
+    now = datetime.now(UTC)
+    if state == "revoked":
+        await make_key(
+            committed, team, user, zone=zone["id"], lifecycle=KeyLifecycle.REVOKED, revoked_at=now
+        )
+    elif state == "suspended":
+        await make_key(
+            committed,
+            team,
+            user,
+            zone=zone["id"],
+            lifecycle=KeyLifecycle.SUSPENDED,
+            suspended_reason="owner",
+        )
+    else:
+        await make_key(
+            committed, team, user, zone=zone["id"], expires_at=now - timedelta(seconds=1)
+        )
+    cookie = await sessions.create_session(committed, user.id, 3600)
+    await committed.commit()
+
+    response = client.get("/api/v1/playground", headers=auth("session:" + cookie))
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["keys"] == []
+    entry = next(item for item in body["zones"] if item["id"] == zone["id"])
+    assert entry == {"id": zone["id"], "available": False, "reason": "no_key"}
 
 
 async def test_playground_lists_only_names_served_in_the_keys_zone(
