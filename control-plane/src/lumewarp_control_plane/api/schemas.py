@@ -2375,11 +2375,29 @@ class UpstreamModelsOut(ReadModel):
 
 
 class ProbeOut(ReadModel):
-    url: str
+    url: str = Field(
+        description=(
+            "The URL probed: for an upstream probe, the health check URL when one applies (a"
+            " saved upstream's `health_url` only with a periodic health check, an unsaved"
+            " form's `health_url` as sent), else `<base_url>/models`; for a model probe, the"
+            " model type's endpoint."
+        )
+    )
     ok: bool = Field(description="2xx within the timeout.")
     status: int | None = Field(description="HTTP status; null when no response arrived.")
     latency_ms: int
-    error: str | None = Field(description="Why no response arrived (never the response body).")
+    error: str | None = Field(
+        description=(
+            "Why the probe failed: a fixed gateway error class (such as `connect`, `timeout`,"
+            " `not_found` or `config`) or the control plane's reason when it probed directly;"
+            " null on success and when `status` carries a non-2xx answer. Never the response"
+            " body."
+        )
+    )
+    gateway_id: str | None = Field(
+        default=None,
+        description="The gateway that ran the probe; null when the control plane probed directly.",
+    )
 
 
 class UpstreamTestIn(ApiModel):
@@ -2403,8 +2421,16 @@ class UpstreamTestIn(ApiModel):
     upstream_id: uuid.UUID | None = Field(
         default=None,
         description=(
-            "A saved upstream: its stored key is used when no other is given, and the"
-            " result is kept on it when the form matches it."
+            "A saved upstream: its stored key is used when no other is given, the zone is"
+            " its zone, and the result is kept on it when the form matches it."
+        ),
+    )
+    zone: ZoneId | None = Field(
+        default=None,
+        description=(
+            "Zone of the unsaved upstream when no `upstream_id` is given; null = the default"
+            " zone. The control plane probes directly only its own zone; another zone is 422"
+            " — save the upstream and use its saved Test now."
         ),
     )
     health_url: str | None = Field(default=None, max_length=2000)
@@ -2472,15 +2498,18 @@ class ModelTestIn(ApiModel):
 class ModelTestOut(ReadModel):
     credential: Literal["plugin", "stored", "env", "env_unset", "none"] = Field(
         description=(
-            "How the credential was obtained: a WASM auth plugin, the saved upstream's"
-            " stored key, the control plane's env var (or missing there), or none."
+            "How the credential is obtained: a WASM auth plugin, the saved upstream's"
+            " stored key, its `api_key_ref` environment variable (in the control plane for a"
+            " direct unsaved probe, where a missing variable is `env_unset`; resolved by the"
+            " gateway for a saved probe), or none."
         )
     )
     probe: ProbeOut
     reply: str | None = Field(
         description=(
             "The start of the model's answer (at most 200 characters), on success; null"
-            " when a gateway ran the probe, since no response body leaves it."
+            " when a gateway ran the probe (every saved deployment test), since no response"
+            " body leaves it."
         )
     )
 
@@ -2488,9 +2517,10 @@ class ModelTestOut(ReadModel):
 class UpstreamTestOut(ReadModel):
     credential: Literal["plugin", "entered", "stored", "env", "env_unset", "none"] = Field(
         description=(
-            "How the credential was obtained: a WASM auth plugin, typed in the form, the"
-            " saved upstream's stored key, the control plane's own env var (or missing"
-            " here), or none."
+            "How the credential is obtained: a WASM auth plugin, a key typed in the form"
+            " (`entered`), the saved upstream's stored key, its `api_key_ref` environment"
+            " variable (in the control plane for a direct unsaved probe, where a missing"
+            " variable is `env_unset`; resolved by the gateway for a saved probe), or none."
         )
     )
     probe: ProbeOut

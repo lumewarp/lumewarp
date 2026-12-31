@@ -9,6 +9,7 @@ import { ConfirmDialog } from "../components/Confirm";
 import { CreateButton, IconAction, RowActions } from "../components/RowActions";
 import { DataTable } from "../components/Table";
 import { useCan, useMut } from "../hooks";
+import { probeLine, savedTestError } from "../lib/probe";
 import { useZone } from "../zone";
 import { useToast } from "../components/Toast";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../components/ui/tooltip";
@@ -108,20 +109,18 @@ export function Upstreams() {
   );
 }
 
-/** Probes the saved upstream from the control plane and reports in a toast. */
+/** Probes the saved upstream on a gateway of its zone and reports in a toast. */
 function TestUpstreamAction({ upstream }: { upstream: Upstream }) {
   const toast = useToast();
   const qc = useQueryClient();
   const run = useMutation({
-    mutationFn: () => api.testUpstream({ base_url: upstream.base_url, health_url: upstream.health_url, upstream_id: upstream.id, api_key_ref: upstream.api_key_ref }),
+    mutationFn: () => api.testSavedUpstream(upstream.id),
     onSettled: () => void qc.invalidateQueries({ queryKey: ["upstreams"] }),
     onSuccess: (r) => {
-      const { probe, credential } = r;
-      const note = credential === "env_unset" ? " · variable not set on the control plane, sent no key" : "";
-      if (probe.ok) toast("success", `${upstream.name}: OK · HTTP ${probe.status} · ${probe.latency_ms} ms${note}`);
-      else toast("error", `${upstream.name}: ${probe.status !== null ? `HTTP ${probe.status}` : (probe.error ?? "Failed")} · ${probe.latency_ms} ms${note}`);
+      const { probe } = r;
+      toast(probe.ok ? "success" : "error", `${upstream.name}: ${probeLine(probe)}`);
     },
-    onError: (e: Error) => toast("error", `${upstream.name}: ${e.message}`),
+    onError: (e: Error) => toast("error", `${upstream.name}: ${savedTestError(e)}`),
   });
   return <IconAction label="Test" icon={ActivityIcon} busy={run.isPending} onClick={() => run.mutate()} />;
 }

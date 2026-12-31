@@ -98,26 +98,46 @@ zone may use its fixed token.
 
 ## Probes from the control plane
 
-A saved Test now for an upstream or model deployment with a WASM auth plugin runs on a gateway, because
-the control plane cannot run WASM. A model probe is sent over a stream for that deployment's zone. The control plane sends `ConfigUpdate.probe` carrying
-`ProbeRequest { request_id, upstream, model }` on an existing stream; it is not a
-configuration version and the gateway never ACKs or NACKs it. `upstream` is an
-`Upstream.name` and `model` is a `Model.name`; an empty `model` probes the upstream with
-`GET <base_url>/models`, otherwise the model's typed endpoint is called.
+A saved Test now for an upstream or model deployment, and `GET /upstreams/{id}/models`, run on
+a gateway of the upstream's zone. The control plane sends `ConfigUpdate.probe` carrying
+`ProbeRequest { request_id, upstream, model, list_models }` on an existing stream for that
+zone; it is not a configuration version and the gateway never ACKs or NACKs it. `upstream`
+is an `Upstream.name` and `model` is a `Model.name`; an empty `model` probes the upstream
+with `GET` on its health check URL when a periodic health check has a `url` in the
+snapshot, else `GET <base_url>/models`. Otherwise the model's typed endpoint is called.
+`list_models` is meaningful only when `model` is empty: it always fetches
+`GET <base_url>/models` and asks for the raw response body.
 
 The gateway answers with `GatewayMessage.probe_result` carrying `ProbeResult { request_id,
-ok, status, latency_ms, error_class }`; it never includes an upstream response body.
-`status` is 0 when no response arrived. `error_class` is empty on success, otherwise one of
+ok, status, latency_ms, error_class, models_body }`. `models_body` is the upstream's raw
+`/models` body, set only for a `list_models` probe answered with 2xx, at most 4 MiB. The
+limit is enforced while streaming; a larger body is `error_class = protocol`, with an empty
+`models_body` and the received `status`. A broken body is `protocol` and a body still unread
+when the upstream timeout expires is `timeout`; neither returns a partial body. Every other
+probe carries no body. `ok` is true for a 2xx answer, and false when a `list_models` body
+exceeds 4 MiB. `status` is 0 when no response arrived. `latency_ms` is the time to the
+response headers, or to the failure. `error_class` is empty when `ok`, otherwise one of
 `not_found` (unknown upstream), `not_found_model` (unknown model, or a model on another
-upstream), `config` (the auth plugin cannot be configured), `auth` (the plugin failed or
-its headers were refused), `connect`, `timeout`, `protocol`, or `upstream_status` (a
-non-2xx answer; `status` carries it).
+upstream), `config` (the auth plugin cannot be configured, a stored key cannot be opened, or
+`api_key_ref` is unset on the gateway), `auth` (the plugin failed or its headers were
+refused), `connect`, `timeout`, `protocol`, or `upstream_status` (a non-2xx answer; `status`
+carries it).
+
+The gateway resolves the upstream's credential from its own snapshot and environment. A
+sealed key needs `LUMEWARP_ENCRYPTION_KEY`, `api_key_ref` names a gateway environment
+variable, a WASM auth plugin supplies its headers, and an upstream with none is called
+without `Authorization`; a static bearer is sent only to the origin of `base_url`.
+Redirects are not followed and the gateway never parses the body. A `list_models` request
+on a gateway that does not advertise `upstream_models` is ignored and answered without a
+body.
 
 The probe runs against the snapshot active when it arrives; a later snapshot does not
 change it. A gateway advertises `upstream_probe` in `Hello.supported_capabilities`. The
-control plane sends a probe only to a connected gateway that advertises it and, for a
-plugin upstream, `auth:<plugin>`, correlates the answer by `request_id` and applies its own
-timeout. A late or unknown `request_id` is ignored, and a gateway disconnect ends the
+control plane sends a probe only to a connected gateway in the zone that advertises it,
+plus `auth:<plugin>` for a plugin upstream and `upstream_models` for `list_models`; it
+first waits, at most 5 s, for such a gateway to hold the zone's saved configuration, then
+correlates the answer by `request_id` and waits up to the upstream's timeout, capped at
+15 s, plus 2 s. A late or unknown `request_id` is ignored, and a gateway disconnect ends the
 outstanding probes. Only gateways connected to the control-plane process serving the
 request are candidates.
 
@@ -347,7 +367,7 @@ The gateway advertises `retry`, `fallbacks`, `health_check`, `circuit_breaker`,
 `traffic_split`, `session_affinity`, `vllm_load`, `rotation_grace`, `encrypted_api_key`,
 `model_limits`, `default_body`, `reasoning_effort`, `router_reasoning_default`,
 `model_chat_check`, `model_types`, `audio_price`, `passthrough`, `guardrail`, `mcp`, `a2a`,
-`upstream_probe`, `budget_guard`, `config_warnings`, plus `strategy:<name>`, `auth:<name>`,
+`upstream_probe`, `upstream_models`, `budget_guard`, `config_warnings`, plus `strategy:<name>`, `auth:<name>`,
 `a2a_middleware:<name>` and `llm_middleware:<name>` for every plugin it has (built-ins
 included). Compilers add a capability to `Snapshot.required_capabilities` only when the
 corresponding field is used (advertised-only capabilities are never added):
@@ -379,6 +399,7 @@ corresponding field is used (advertised-only capabilities are never added):
 | `guardrail` | Nonempty `Snapshot.guardrails` or any `guardrail_ids` |
 | `llm_middleware:<name>` | Any `GuardrailPolicy.plugin.name = <name>` |
 | `upstream_probe` | Advertised only (no snapshot field): gateway can answer a `ProbeRequest` |
+| `upstream_models` | Advertised only (never required): gateway answers a `list_models` `ProbeRequest` with the raw `/models` body (at most 4 MiB); an older gateway ignores `list_models` and answers without a body |
 | `budget_guard` | Advertised only (never required): gateway enforces `EffectivePolicy.budget_scopes` and `Snapshot.budget_as_of_unix_ms` locally |
 | `config_warnings` | Advertised only (never required): gateway reports `Hello.warnings`, `Ack.warnings`, `Hello.visible_env` and `Ack.visible_env` |
 

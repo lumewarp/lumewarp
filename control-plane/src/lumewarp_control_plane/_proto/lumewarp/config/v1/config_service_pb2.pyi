@@ -51,28 +51,32 @@ class GatewayMessage(_message.Message):
     def __init__(self, hello: _Optional[_Union[Hello, _Mapping]] = ..., ack: _Optional[_Union[Ack, _Mapping]] = ..., nack: _Optional[_Union[Nack, _Mapping]] = ..., health: _Optional[_Union[HealthReport, _Mapping]] = ..., catalog: _Optional[_Union[CatalogReport, _Mapping]] = ..., probe_result: _Optional[_Union[ProbeResult, _Mapping]] = ...) -> None: ...
 
 class ProbeRequest(_message.Message):
-    __slots__ = ("request_id", "upstream", "model")
+    __slots__ = ("request_id", "upstream", "model", "list_models")
     REQUEST_ID_FIELD_NUMBER: _ClassVar[int]
     UPSTREAM_FIELD_NUMBER: _ClassVar[int]
     MODEL_FIELD_NUMBER: _ClassVar[int]
+    LIST_MODELS_FIELD_NUMBER: _ClassVar[int]
     request_id: str
     upstream: str
     model: str
-    def __init__(self, request_id: _Optional[str] = ..., upstream: _Optional[str] = ..., model: _Optional[str] = ...) -> None: ...
+    list_models: bool
+    def __init__(self, request_id: _Optional[str] = ..., upstream: _Optional[str] = ..., model: _Optional[str] = ..., list_models: _Optional[bool] = ...) -> None: ...
 
 class ProbeResult(_message.Message):
-    __slots__ = ("request_id", "ok", "status", "latency_ms", "error_class")
+    __slots__ = ("request_id", "ok", "status", "latency_ms", "error_class", "models_body")
     REQUEST_ID_FIELD_NUMBER: _ClassVar[int]
     OK_FIELD_NUMBER: _ClassVar[int]
     STATUS_FIELD_NUMBER: _ClassVar[int]
     LATENCY_MS_FIELD_NUMBER: _ClassVar[int]
     ERROR_CLASS_FIELD_NUMBER: _ClassVar[int]
+    MODELS_BODY_FIELD_NUMBER: _ClassVar[int]
     request_id: str
     ok: bool
     status: int
     latency_ms: int
     error_class: str
-    def __init__(self, request_id: _Optional[str] = ..., ok: _Optional[bool] = ..., status: _Optional[int] = ..., latency_ms: _Optional[int] = ..., error_class: _Optional[str] = ...) -> None: ...
+    models_body: bytes
+    def __init__(self, request_id: _Optional[str] = ..., ok: _Optional[bool] = ..., status: _Optional[int] = ..., latency_ms: _Optional[int] = ..., error_class: _Optional[str] = ..., models_body: _Optional[bytes] = ...) -> None: ...
 
 class HealthReport(_message.Message):
     __slots__ = ("upstreams", "models")

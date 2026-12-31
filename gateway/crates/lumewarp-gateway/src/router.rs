@@ -1871,7 +1871,7 @@ fn chat_check_body(d: &pb::Model, transform: Option<&Transform>) -> Bytes {
 
 /// Same scheme, host and effective port: the only URLs the upstream's bearer token may go
 /// to (an `https` base never sends it to `http` on the same host and port).
-fn same_origin(a: &Uri, b: &Uri) -> bool {
+pub(crate) fn same_origin(a: &Uri, b: &Uri) -> bool {
     let port = |u: &Uri| {
         u.port_u16().or(match u.scheme_str() {
             Some("http") => Some(80),

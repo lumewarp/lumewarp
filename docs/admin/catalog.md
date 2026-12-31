@@ -65,7 +65,8 @@ report the plugin is 422 unless the write has `force`; a forced save is audited 
 `upstream.force_save`, and that gateway NACKs every version that uses the plugin. The plugin
 needs capability `auth:<plugin>` on connected gateways in the upstream's zone that should
 apply the version. It runs for every attempt (retries and fallbacks included), health checks,
-vLLM metric scrapes and saved Test now; `cache-ms` keeps a cached result out of the sandbox.
+vLLM metric scrapes, saved Test now and the model list; `cache-ms` keeps a cached result out
+of the sandbox.
 An attempt whose plugin fails moves on to the router's retry and fallbacks; with none left
 the client gets 502 `upstream_auth_failed`, recorded in the request log as a 502. Full
 contract: [gateway plugins](../plugins.md#upstream-auth).
@@ -142,30 +143,58 @@ name. Guardrails do not run. The Playground does not list it.
 
 ## Test now
 
-Without an auth plugin, **Test now** probes the form as it stands from the control plane:
-`POST /api/v1/upstreams/test` and `POST /api/v1/models/test` work before you save, and a key
-typed into the form is used once and not stored. A model test selects a zone deployment; its
-saved probe result belongs to that deployment.
+**Test now** on a saved upstream or deployment always runs on a gateway of that zone, whether
+or not the upstream has an auth plugin. `POST /api/v1/upstreams/{id}/test`,
+`POST /api/v1/models/{model_id}/deployments/{zone}/test` and `POST /api/v1/models/{id}/test`
+(the default zone) send a probe over the zone's config stream to a connected gateway that
+advertises `upstream_probe`, plus `auth:<plugin>` when the upstream has a WASM auth plugin.
+The gateway runs it against the snapshot it currently serves, and the control plane does not
+fall back to a direct call. The response reports `credential` from the saved row (`plugin`,
+`stored`, `env` or `none`), `probe.gateway_id` (`null` for a direct unsaved probe), and no
+reply text for a model probe.
 
-With an auth plugin, the control plane cannot run the plugin, so save first (the form
-disables Test now until then). `POST /api/v1/upstreams/{id}/test` and
-`POST /api/v1/models/{model_id}/deployments/{zone}/test` send a probe over the config stream
-to a connected gateway in that zone that advertises `upstream_probe` and the upstream's
-plugin; the gateway runs it against the snapshot it currently serves. The response reports
-`credential: "plugin"`; a model probe returns no reply body.
+The gateway resolves the credential in its own environment: a stored key needs
+`LUMEWARP_ENCRYPTION_KEY`, an `api_key_ref` upstream needs that variable there, a WASM auth
+plugin supplies its headers, and an upstream with no credential is called without
+`Authorization`. A stored key that does not open or an unset `api_key_ref` variable on the
+gateway makes the result `config`. A static bearer is sent only to the origin of `base_url`.
+A saved upstream probe calls `health_url` only when the periodic `health_check` is enabled
+and the URL is set; otherwise it calls `<base_url>/models`.
 
-- No such gateway: 409 `no_gateway_for_plugin`.
-- No answer within the upstream's timeout, capped at 15 s: 504 `probe_timeout`.
+- No suitable gateway: 409 `no_gateway_for_probe`.
+- No suitable gateway has applied the saved configuration: 409 `gateway_config_pending`.
+- No answer within the upstream's timeout, capped at 15 s, plus 2 s: 504 `probe_timeout`.
 - The gateway disconnects first: 502 `probe_gateway_gone`.
 
-The gateway probes its current snapshot, so right after a save it may answer `not_found`,
-`not_found_model` or `config` until it applies the new version; retry. Such an answer is shown
-but not stored as the upstream's or deployment's Test now result. The gateway bounds the whole
-probe, plugin call included, to 15 s. Only gateways connected to the control-plane process
-serving the request are candidates, so with more than one replica a request can answer 409
-even while another replica holds a capable gateway. `GET /api/v1/upstreams/{id}/models` calls
-the upstream directly and does not run the plugin; use a saved upstream Test now with no model
-to check `/models` through a gateway instead.
+The gateway probes the snapshot it serves, so right after a save the control plane first waits,
+at most 5 s, until the saved configuration is published and a capable gateway has applied it.
+Otherwise the request is 409 `gateway_config_pending`, and nothing is probed; the same answer
+means that the configuration does not compile or that the gateways refused it. A `not_found`,
+`not_found_model` or `config` answer from the gateway is shown but not stored as the upstream's
+or deployment's Test now result. The upstream's timeout bounds the upstream call and 15 s bounds
+the whole probe, plugin call included; the control plane waits for the upstream's timeout,
+capped at 15 s, plus 2 s. Only gateways connected to the control-plane process serving the request are
+candidates, so with more than one replica a request can answer 409 even while another replica
+holds a capable gateway.
+
+An unsaved form is probed directly from the control plane: `POST /api/v1/upstreams/test` and
+`POST /api/v1/models/test` work before you save, and a key typed into the form is used once
+and not stored. This direct path exists only in the default zone (`LUMEWARP_ZONE`); a form
+for another zone answers 422 `validation_error` and must be saved first, then tested with the
+saved Test now of that zone. A WASM auth plugin cannot be probed directly in any zone, so an
+upstream or model with a plugin must be saved first. A model test selects a zone deployment;
+its saved probe result belongs to that deployment. In the Admin UI a new or modified form is
+tested directly in the default zone (Test now is disabled elsewhere until the form is saved),
+while a saved, unmodified form and the list actions use the saved test.
+
+`GET /api/v1/upstreams/{id}/models` asks a gateway of the upstream's zone for the upstream's
+`GET <base_url>/models`; it has the same gateway requirements as a saved Test now plus
+`upstream_models`, and works with no credential or with a plugin the same way. The gateway
+returns the raw body, at most 4 MiB, and the control plane parses the OpenAI model list;
+there is no direct fallback. It waits for the saved configuration in the same way. No suitable gateway is 409 `no_gateway_for_probe`, including
+when the zone's gateway answers probes but is too old to advertise `upstream_models`; no answer
+in time is 504 `probe_timeout`; a disconnect is 502 `probe_gateway_gone`; a failed probe or a
+body that is not an OpenAI model list is 502 `upstream_unavailable`.
 
 Periodic `chat_check` and Test now probe each type's endpoint: LLM sends a chat completion,
 embedding `input: "ping"`, decision a predicate question, transcription a generated silent WAV

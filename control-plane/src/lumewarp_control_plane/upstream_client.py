@@ -1,10 +1,13 @@
-"""Admin-initiated calls from the control plane to an upstream: list its models
-(`GET <base_url>/models`, OpenAI list format) and probe it once on demand.
+"""One-off calls the control plane makes to an upstream directly, and the OpenAI
+`/models` body parser.
 
-These run only when an administrator asks (Admin UI), never on the gateway request path.
-The bearer token is the stored sealed key or, for `api_key_ref`, the variable of that name
-in the control plane's own environment when it has one. Upstream response bodies are never
-copied into errors: they can echo credentials.
+Saved Test now and `GET /upstreams/{id}/models` always run on a gateway of the upstream's
+zone (`api/routing.py`), which returns the raw `/models` body for `parse_models` here.
+The direct calls remain for the unsaved Test now form, which is allowed only in the
+control plane's own zone. They run only when an administrator asks (Admin UI), never on
+the gateway request path. The bearer token is the stored sealed key or, for `api_key_ref`,
+the variable of that name in the control plane's own environment when it has one.
+Upstream response bodies are never copied into errors: they can echo credentials.
 """
 
 from __future__ import annotations
@@ -123,22 +126,18 @@ def _describe(exc: httpx.HTTPError) -> str:
     return type(exc).__name__
 
 
-async def list_models(settings: Settings, row: Upstream) -> list[UpstreamModelInfo]:
-    token = bearer(settings, row)
-    url = f"{row.base_url.rstrip('/')}/models"
-    try:
-        async with _client() as client:
-            status, body = await _get(client, url, token)
-    except httpx.HTTPError as exc:
-        raise UpstreamCallFailed(f"GET {url}: {_describe(exc)}") from None
-    if status != 200:
-        raise UpstreamCallFailed(f"GET {url} returned HTTP {status}")
+def parse_models(body: bytes) -> list[UpstreamModelInfo]:
+    """An OpenAI `/models` body: a JSON object whose `data` list holds objects with a
+    non-empty string `id`. Entries are de-duplicated by id (first wins), at most MAX_MODELS
+    are read, and the result is sorted by id. Raises UpstreamCallFailed when the body is
+    not a model list; its message never includes the body.
+    """
     try:
         data = json.loads(body).get("data")
-    except (ValueError, AttributeError):
+    except (ValueError, AttributeError, RecursionError):
         data = None
     if not isinstance(data, list):
-        raise UpstreamCallFailed(f"GET {url} did not return an OpenAI model list")
+        raise UpstreamCallFailed("did not return an OpenAI model list")
     out: dict[str, UpstreamModelInfo] = {}
     for item in data[:MAX_MODELS]:
         if not isinstance(item, dict) or not isinstance(item.get("id"), str) or not item["id"]:
@@ -275,8 +274,13 @@ async def _post(
 
 
 def health_url(row: Upstream) -> str:
-    """The URL the gateway probes (router.rs): explicit, or base_url + /models."""
-    return default_health_url(row.base_url, row.health_url)
+    """The URL a gateway probes for a saved upstream's Test now (probe.rs): the health
+    check URL when the upstream has a periodic health check with one, else
+    `<base_url>/models`. Without a health check the gateway has no URL to use, so a
+    `health_url` column alone is not probed by Test now.
+    """
+    explicit = row.health_url if row.health_check_interval_ms is not None else None
+    return default_health_url(row.base_url, explicit)
 
 
 def default_health_url(base_url: str, explicit: str | None) -> str:

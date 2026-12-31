@@ -11,7 +11,7 @@ import pytest
 from sqlalchemy import delete
 
 from lumewarp_control_plane import upstream_client
-from lumewarp_control_plane.models import GatewaySession
+from lumewarp_control_plane.models import GatewaySession, Zone
 from tests.api.helpers import (
     ADMIN_AUTH,
     app_zone,
@@ -275,3 +275,19 @@ def test_test_now_result_is_kept_on_the_saved_row_until_its_settings_change(
     )
     assert patch.status_code == 200 and patch.json()["probe"] is None
     assert probe() is None
+
+
+async def test_unsaved_model_test_for_another_zones_upstream_is_422_before_any_call(
+    client, committed, replies
+) -> None:
+    calls, _ = replies
+    zone = f"other-{suffix()}"
+    committed.add(Zone(id=zone, name=zone))
+    await committed.commit()
+    upstream = _upstream(client, zone=zone, api_key_ref="LW_TEST_MODEL_ZONE_KEY_UNSET")
+    response = _test(client, upstream)
+    assert response.status_code == 422, response.text
+    assert response.json()["error"]["code"] == "validation_error"
+    message = response.json()["error"]["message"]
+    assert "save the model" in message and "gateway" in message
+    assert calls == []

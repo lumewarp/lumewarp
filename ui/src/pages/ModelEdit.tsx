@@ -21,7 +21,8 @@ import { useZone, ZoneBadge } from "../zone";
 import { usedBy } from "../lib/catalog";
 import { MODEL_TYPES, type ModelType, typeLabel } from "../lib/modelType";
 import { PageLoading } from "./Access";
-import { probeErrorText, ProbeRow, savedTestError } from "./UpstreamEdit";
+import { gatewayCredentialText, probeErrorText, savedTestError, testPath, type TestPath } from "../lib/probe";
+import { ProbeRow } from "./UpstreamEdit";
 import { HealthBadge } from "./Upstreams";
 
 type Mode = Model["reasoning"]["mode"];
@@ -283,11 +284,10 @@ function ModelForm({ existing, zone, zoneLabel }: { existing?: Model; zone: stri
     ? upstreams.data?.find((u) => u.id === savedDeployment.upstream_id)
     : undefined;
   const pluginMode = !!selectedUpstream?.auth || !!savedUpstream?.auth;
-  const saveFirst =
-    pluginMode && (!existing || dirty)
-      ? "Save the model first: Test now for an auth plugin upstream runs on a gateway with the saved configuration."
-      : undefined;
-  const test = useChatTest(v, existing?.id, pluginMode, saveFirst, upstreams.isPending, zone, !!savedDeployment);
+  const { defaultId, isLoading: zonesLoading } = useZone();
+  const path = testPath({ saved: !!existing && !!savedDeployment && !dirty, plugin: pluginMode, zonesLoading: zonesLoading || zones.length === 0, defaultZone: zone === defaultId, thing: "model" });
+  const saveFirst = path.kind === "blocked" ? (path.reason ?? undefined) : undefined;
+  const test = useChatTest(v, existing?.id, path, upstreams.isPending, zone, !!savedDeployment);
   const renamed = !!existing && v.name.trim() !== existing.name;
   // The definition is saved first, then this zone's deployment is put or removed.
   // An upstream kind refused for the type is shown on the type when saving the definition, on the upstream when deploying.
@@ -317,8 +317,13 @@ function ModelForm({ existing, zone, zoneLabel }: { existing?: Model; zone: stri
     ...(typed && !listed.some((m) => m.id === typed) ? [{ value: typed, label: `Use “${typed}” (custom)` }] : []),
     ...listed.map((m) => ({ value: m.id, label: m.id })),
   ];
+  const offeredCode = offered.error instanceof ApiError ? offered.error.code : undefined;
   const modelNote = offered.error
-    ? `Could not list the upstream's models (${offered.error.message}); type the name.`
+    ? offeredCode === "no_gateway_for_probe"
+      ? "No connected gateway in this zone can fetch the upstream's models; type the name."
+      : offeredCode === "probe_timeout"
+        ? "The gateway did not answer when fetching the upstream's models; type the name."
+        : `Could not list the upstream's models (${offered.error.message}); type the name.`
     : offered.isFetching
       ? "Loading the upstream's models…"
       : undefined;
@@ -541,27 +546,27 @@ function DeploymentCheck({ values: v, errors, set }: { values: Values; errors: P
 }
 
 const CREDENTIAL: Record<ModelTest["credential"], string> = {
-  plugin: "Tested through a connected gateway with the saved auth plugin.",
+  plugin: "Sent with the saved auth plugin.",
   stored: "Sent with the upstream's stored key.",
   env: "Sent with the variable from the control plane's environment.",
   env_unset: "The upstream's variable is not set on the control plane, so this test sent no key; gateways use their own environment.",
   none: "Sent without a key.",
 };
 /**
- * One probe request now. Without an auth plugin it tests the form as it stands; with one only a
- * saved model can be probed, by a gateway, so the button waits for a save.
+ * One probe request now. A saved, unmodified deployment is probed by a gateway of the zone; a form
+ * that differs is probed directly by the control plane, in the default zone and without an auth
+ * plugin only, so elsewhere the button waits for a save.
  */
-function useChatTest(values: Values, modelId: string | undefined, pluginMode: boolean, saveReason: string | undefined, upstreamsPending: boolean, zone: string, deployed: boolean) {
+function useChatTest(values: Values, modelId: string | undefined, path: TestPath, upstreamsPending: boolean, zone: string, deployed: boolean) {
+  const saveReason = path.kind === "blocked" ? (path.reason ?? undefined) : undefined;
   const [result, setResult] = useState<ModelTest | null>(null);
   const qc = useQueryClient();
   const run = useMutation({
     // The control plane keeps the result on the saved model only when the form matches it.
     onSettled: () => modelId && void qc.invalidateQueries({ queryKey: ["models"] }),
     mutationFn: () => {
-      if (pluginMode) {
-        if (!modelId) throw new Error(saveReason ?? "Save the model first.");
-        return api.testDeployment(modelId, zone);
-      }
+      if (path.kind === "saved") return api.testDeployment(modelId!, zone);
+      if (path.kind === "blocked") throw new Error(saveReason ?? "Save the model first.");
       let defaultBody: Record<string, unknown> | null = null;
       try {
         defaultBody = values.model_type && SHOWS[values.model_type].body ? parseObject(values.default_body) : null;
@@ -571,22 +576,29 @@ function useChatTest(values: Values, modelId: string | undefined, pluginMode: bo
       // A form test is kept on the saved deployment only when one exists.
       return api.testModel({ model_type: values.model_type as ModelType, upstream_id: values.upstream_id, upstream_model: values.upstream_model.trim(), default_body: defaultBody, model_id: deployed ? modelId : undefined, zone });
     },
-    onSuccess: setResult,
   });
-  useEffect(() => setResult(null), [modelId, pluginMode, values.model_type, values.upstream_id]);
+  useEffect(() => {
+    setResult(null);
+    run.reset();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [modelId, path.kind, values.model_type, values.upstream_id]);
   const missing = upstreamsPending
     ? "Loading the upstream…"
-    : pluginMode
-      ? saveReason ?? null
-      : !values.model_type
-        ? "Pick the type first."
-        : !values.upstream_id
-          ? "Pick the upstream first."
-          : !values.upstream_model.trim()
-            ? "Enter the upstream model first."
-            : null;
+    : path.kind === "blocked"
+      ? (path.reason ?? "Loading the zones…")
+      : path.kind === "saved"
+        ? null
+        : !values.model_type
+          ? "Pick the type first."
+          : !values.upstream_id
+            ? "Pick the upstream first."
+            : !values.upstream_model.trim()
+              ? "Enter the upstream model first."
+              : null;
+  // Passed here, not in useMutation: reset() drops it, so a late answer never shows on a changed form.
+  const start = () => run.mutate(undefined, { onSuccess: setResult });
   const button = (
-    <Button type="button" variant="outline" size="sm" title={missing ?? undefined} disabled={!!missing || run.isPending} onClick={() => run.mutate()}>
+    <Button type="button" variant="outline" size="sm" title={missing ?? undefined} disabled={!!missing || run.isPending} onClick={start}>
       {run.isPending ? "Testing…" : "Test now"}
     </Button>
   );
@@ -597,7 +609,7 @@ function useChatTest(values: Values, modelId: string | undefined, pluginMode: bo
           {savedTestError(run.error)}
         </p>
       )}
-      {result && <p className={result.credential === "env_unset" ? "text-sm text-destructive" : "text-sm text-muted-foreground"}>{CREDENTIAL[result.credential]}</p>}
+      {result && <p className={result.credential === "env_unset" ? "text-sm text-destructive" : "text-sm text-muted-foreground"}>{result.probe.gateway_id ? gatewayCredentialText(result.probe.gateway_id, result.credential) : CREDENTIAL[result.credential]}</p>}
       {result && (
         <DescriptionList data-testid="model-test-result">
           <ProbeRow label={typeLabel(values.model_type as ModelType)} probe={result.probe} />

@@ -30,40 +30,58 @@ message GatewayMessage {
     HealthReport health = 4;
     // Any time after Hello; not a reply to an update.
     CatalogReport catalog = 5;
-    // Answer to a ProbeRequest; never carries an upstream response body.
+    // Answer to a ProbeRequest; carries an upstream response body only for a
+    // successful `list_models` probe.
     ProbeResult probe_result = 6;
   }
 }
 
 // A one-off probe of an upstream or model, executed against the gateway's
-// current snapshot because the control plane cannot run WASM auth plugins. The
-// control plane correlates the answer by request_id and may send it to any
-// gateway that advertises the `upstream_probe` capability. A request is not a
-// configuration version: the gateway never ACKs it.
+// current snapshot: the control plane cannot run WASM auth plugins, and a saved
+// Test now or model-list fetch runs on a gateway of the upstream's zone because
+// only that zone can reach the upstream. The control plane correlates the
+// answer by request_id and may send it to any gateway that advertises the
+// `upstream_probe` capability, plus `upstream_models` for a `list_models`
+// request. A request is not a configuration version: the gateway never ACKs
+// it.
 message ProbeRequest {
   // Caller-chosen, unique while the request is outstanding.
   string request_id = 1;
   // Upstream.name in the snapshot.
   string upstream = 2;
   // Model.name to probe through its typed endpoint; empty probes the upstream
-  // itself with GET <base_url>/models.
+  // itself with GET on its HealthCheck.url, or <base_url>/models without one
+  // and for `list_models`.
   string model = 3;
+  // Return the raw `/models` response body in ProbeResult.models_body. Only
+  // meaningful when `model` is empty; with a non-empty `model` it is ignored
+  // and an ordinary model probe runs. Requires the `upstream_models`
+  // capability; an older gateway ignores the field.
+  bool list_models = 4;
 }
 
 message ProbeResult {
   string request_id = 1;
-  // True for a 2xx answer.
+  // True for a 2xx answer; also false when a `list_models` body exceeds the
+  // 4 MiB limit.
   bool ok = 2;
   // Upstream HTTP status; 0 when no response was received.
   uint32 status = 3;
   // Time to the response headers, or to the failure.
   uint32 latency_ms = 4;
-  // Empty on a 2xx. Otherwise a fixed class: not_found (unknown upstream),
+  // Empty when `ok`. Otherwise a fixed class: not_found (unknown upstream),
   // not_found_model (unknown model or a model on another upstream), config
   // (the auth plugin cannot be configured), auth (the plugin failed or its
-  // headers were refused), connect, timeout, protocol, or upstream_status
-  // (a non-2xx answer; `status` carries it).
+  // headers were refused), connect, timeout (also a `list_models` body still
+  // unread when the upstream timeout expires), protocol (including a
+  // `list_models` body over 4 MiB or a broken body), or upstream_status (a
+  // non-2xx answer; `status` carries it).
   string error_class = 5;
+  // The raw body of the upstream's GET <base_url>/models answer, set only for
+  // a `list_models` probe answered with a 2xx, at most 4 MiB; the control plane
+  // parses it. Empty on every other result and when the body is over the
+  // limit.
+  bytes models_body = 6;
 }
 
 // Probe state of every upstream with a health check and every model with a chat

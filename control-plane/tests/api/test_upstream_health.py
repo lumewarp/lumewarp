@@ -10,8 +10,8 @@ import pytest
 from sqlalchemy import delete
 
 from lumewarp_control_plane import upstream_client
-from lumewarp_control_plane.models import GatewaySession
-from tests.api.helpers import ADMIN_AUTH, suffix
+from lumewarp_control_plane.models import GatewaySession, Zone
+from tests.api.helpers import ADMIN_AUTH, app_zone, suffix
 
 HEALTH = {"interval_ms": 5000, "timeout_ms": 1000}
 KEY = "sk-health-test-secret-4411"
@@ -125,6 +125,7 @@ def test_explicit_health_url_on_another_host_gets_no_token(client, replies) -> N
         "status": 204,
         "latency_ms": body["probe"]["latency_ms"],
         "error": None,
+        "gateway_id": None,
     }
     assert len(calls) == 1
     assert "authorization" not in calls[0].headers
@@ -194,3 +195,42 @@ def test_credential_sources(client, replies, monkeypatch) -> None:
     assert _test(client, {**up, "id": str(uuid.uuid4())}).status_code == 404
     bad = {"base_url": "ftp://x"}
     assert client.post("/api/v1/upstreams/test", json=bad, headers=ADMIN_AUTH).status_code == 422
+
+
+async def test_unsaved_upstream_test_zone_rules(client, committed, replies) -> None:
+    calls, table = replies
+    zone = f"other-{suffix()}"
+    committed.add(Zone(id=zone, name=zone))
+    await committed.commit()
+    table["http://new.test/v1/models"] = httpx.Response(200, json={"data": []})
+    # A form in another zone is 422 before any secret read or outbound call.
+    refused = client.post(
+        "/api/v1/upstreams/test",
+        json={
+            "base_url": "http://new.test/v1",
+            "zone": zone,
+            "api_key_ref": "LW_TEST_UNSET_OTHER_ZONE_KEY",
+        },
+        headers=ADMIN_AUTH,
+    )
+    assert refused.status_code == 422, refused.text
+    assert refused.json()["error"]["code"] == "validation_error"
+    message = refused.json()["error"]["message"]
+    assert "save the upstream" in message and "gateway" in message
+    assert calls == []
+    # The control plane's own zone may still be named explicitly and probes directly.
+    direct = client.post(
+        "/api/v1/upstreams/test",
+        json={"base_url": "http://new.test/v1", "zone": app_zone(client)},
+        headers=ADMIN_AUTH,
+    )
+    assert direct.status_code == 200, direct.text
+    assert direct.json()["credential"] == "none"
+    assert direct.json()["probe"]["ok"] is True
+    assert len(calls) == 1
+    # A saved upstream of another zone is refused without an outbound call.
+    other = _upstream(client, zone=zone)
+    saved = _test(client, other)
+    assert saved.status_code == 422, saved.text
+    assert "save the upstream" in saved.json()["error"]["message"]
+    assert len(calls) == 1
