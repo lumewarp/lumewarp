@@ -144,8 +144,21 @@ def _settings(scope: str, **overrides) -> Settings:
     )
 
 
-async def _start(factory: SessionFactory, scope: str, *, ack_timeout: float = 1.0):
-    server = await serve(_settings(scope, ack_timeout_seconds=ack_timeout), factory)
+async def _start(
+    factory: SessionFactory,
+    scope: str,
+    *,
+    ack_timeout: float = 1.0,
+    heartbeat_seconds: float = 15.0,
+):
+    server = await serve(
+        _settings(
+            scope,
+            ack_timeout_seconds=ack_timeout,
+            grpc_heartbeat_seconds=heartbeat_seconds,
+        ),
+        factory,
+    )
     channel = grpc.aio.insecure_channel(f"127.0.0.1:{bound_port(server)}")
     return server, channel, cpb_grpc.ConfigServiceStub(channel)
 
@@ -161,9 +174,10 @@ def _digest(scope: str, version: int) -> bytes:
 class _Stream:
     """A raw gRPC call plus the gateway id the control plane assigned before any update."""
 
-    def __init__(self, call, gateway_id: str) -> None:
+    def __init__(self, call, gateway_id: str, heartbeat_interval_ms: int = 0) -> None:
         self.call = call
         self.gateway_id = gateway_id
+        self.heartbeat_interval_ms = heartbeat_interval_ms
 
     async def read(self):
         return await self.call.read()
@@ -219,7 +233,7 @@ async def _open_stream(
     )
     welcome = await asyncio.wait_for(call.read(), 2)
     assert welcome.WhichOneof("update") == "welcome"
-    return _Stream(call, welcome.welcome.gateway_id)
+    return _Stream(call, welcome.welcome.gateway_id, welcome.welcome.heartbeat_interval_ms)
 
 
 async def _raw_stream(
@@ -2320,6 +2334,175 @@ async def test_a_probe_follows_the_outcome_of_the_newest_compile_request(
             reason = "not published" if status == OutboxStatus.PENDING else "did not compile"
             with pytest.raises(ProbeConfigPending, match=reason):
                 await registry.probe(scope, "vllm", timeout_seconds=1)
+    finally:
+        call.cancel()
+        await channel.close()
+        await server.stop(0)
+
+
+@pytest.mark.asyncio
+async def test_stream_heartbeat_sent_on_idle_stream_for_capable_gateway(
+    session_factory: SessionFactory,
+):
+    scope, tokens = await _seed(session_factory)
+    server, channel, stub = await _start(session_factory, scope, heartbeat_seconds=0.05)
+    call = await _open_stream(
+        stub,
+        tokens["gateway-a"],
+        "gateway-a",
+        zone=scope,
+        capabilities=("stream_heartbeat",),
+    )
+    try:
+        assert call.heartbeat_interval_ms == 50
+        assert (await asyncio.wait_for(call.read(), 2)).WhichOneof("update") == "full"
+        await call.write(cpb.GatewayMessage(ack=cpb.Ack(version=1)))
+
+        for _ in range(2):
+            msg = await asyncio.wait_for(call.read(), 2)
+            assert msg.WhichOneof("update") == "heartbeat"
+
+        async with session_factory() as session:
+            mirror = await session.get(GatewaySession, (scope, call.gateway_id))
+            assert mirror is not None
+            assert mirror.connected is True
+            assert mirror.acked_version == 1
+            assert mirror.pending_version is None
+    finally:
+        call.cancel()
+        await channel.close()
+        await server.stop(0)
+
+
+@pytest.mark.asyncio
+async def test_stream_heartbeat_continues_while_unacked_and_ack_timeout_still_fires(
+    session_factory: SessionFactory,
+):
+    scope, tokens = await _seed(session_factory)
+    server, channel, stub = await _start(
+        session_factory, scope, ack_timeout=1.5, heartbeat_seconds=0.05
+    )
+    call = await _open_stream(
+        stub,
+        tokens["gateway-a"],
+        "gateway-a",
+        zone=scope,
+        capabilities=("stream_heartbeat",),
+    )
+    try:
+        assert call.heartbeat_interval_ms == 50
+        assert (await asyncio.wait_for(call.read(), 2)).WhichOneof("update") == "full"
+
+        heartbeats = 0
+        with pytest.raises(grpc.aio.AioRpcError) as exc_info:
+            while True:
+                msg = await asyncio.wait_for(call.read(), 3)
+                assert msg.WhichOneof("update") == "heartbeat"
+                heartbeats += 1
+
+        assert exc_info.value.code() == grpc.StatusCode.DEADLINE_EXCEEDED
+        assert heartbeats >= 2
+    finally:
+        call.cancel()
+        await channel.close()
+        await server.stop(0)
+
+
+@pytest.mark.asyncio
+async def test_stream_heartbeat_not_starved_by_frequent_gateway_messages(
+    session_factory: SessionFactory,
+):
+    scope, tokens = await _seed(session_factory)
+    server, channel, stub = await _start(session_factory, scope, heartbeat_seconds=0.05)
+    call = await _open_stream(
+        stub,
+        tokens["gateway-a"],
+        "gateway-a",
+        zone=scope,
+        capabilities=("stream_heartbeat",),
+    )
+    stop = asyncio.Event()
+
+    async def chatter():
+        while not stop.is_set():
+            await call.write(
+                cpb.GatewayMessage(
+                    health=cpb.HealthReport(upstreams=[cpb.TargetHealth(name="vllm", healthy=True)])
+                )
+            )
+            await asyncio.sleep(0.005)
+
+    sender: asyncio.Task[None] | None = None
+    try:
+        assert (await asyncio.wait_for(call.read(), 2)).WhichOneof("update") == "full"
+        await call.write(cpb.GatewayMessage(ack=cpb.Ack(version=1)))
+        sender = asyncio.create_task(chatter())
+
+        for _ in range(2):
+            msg = await asyncio.wait_for(call.read(), 2)
+            assert msg.WhichOneof("update") == "heartbeat"
+    finally:
+        stop.set()
+        if sender is not None:
+            sender.cancel()
+            await asyncio.gather(sender, return_exceptions=True)
+        call.cancel()
+        await channel.close()
+        await server.stop(0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("capabilities", "heartbeat_seconds"),
+    [
+        ((), 0.05),
+        (("stream_heartbeat",), 0.0),
+    ],
+)
+async def test_stream_heartbeat_disabled_without_capability_or_zero_setting(
+    session_factory: SessionFactory,
+    capabilities: tuple[str, ...],
+    heartbeat_seconds: float,
+):
+    scope, tokens = await _seed(session_factory)
+    server, channel, stub = await _start(
+        session_factory, scope, heartbeat_seconds=heartbeat_seconds
+    )
+    call = await _open_stream(
+        stub,
+        tokens["gateway-a"],
+        "gateway-a",
+        zone=scope,
+        capabilities=capabilities,
+    )
+    try:
+        assert call.heartbeat_interval_ms == 0
+        assert (await asyncio.wait_for(call.read(), 2)).WhichOneof("update") == "full"
+        await call.write(cpb.GatewayMessage(ack=cpb.Ack(version=1)))
+
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(call.read(), 0.25)
+    finally:
+        call.cancel()
+        await channel.close()
+        await server.stop(0)
+
+
+@pytest.mark.asyncio
+async def test_stream_heartbeat_welcome_interval_at_least_one_ms(
+    session_factory: SessionFactory,
+):
+    scope, tokens = await _seed(session_factory)
+    server, channel, stub = await _start(session_factory, scope, heartbeat_seconds=0.0001)
+    call = await _open_stream(
+        stub,
+        tokens["gateway-a"],
+        "gateway-a",
+        zone=scope,
+        capabilities=("stream_heartbeat",),
+    )
+    try:
+        assert call.heartbeat_interval_ms == 1
     finally:
         call.cancel()
         await channel.close()

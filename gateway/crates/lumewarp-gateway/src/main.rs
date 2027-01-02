@@ -160,6 +160,15 @@ struct Args {
         default_value_t = usage_spool::DEFAULT_MAX_BYTES
     )]
     usage_spool_max_bytes: u64,
+    /// Fail admin `/healthz` with 503 `config_stream_stale` when the
+    /// control-plane config stream has had no proof of liveness for longer than
+    /// this duration in milliseconds (0 = off). Ignored in standalone mode.
+    #[arg(
+        long,
+        env = "LUMEWARP_CONFIG_STREAM_LIVENESS_TIMEOUT_MS",
+        default_value_t = 0
+    )]
+    config_stream_liveness_timeout_ms: u64,
 }
 
 #[derive(Subcommand)]
@@ -336,6 +345,9 @@ async fn main() -> anyhow::Result<()> {
                 sink,
                 runtime::EnvOptions::from_env(),
             );
+            runtime.liveness.set_timeout(Duration::from_millis(
+                args.config_stream_liveness_timeout_ms,
+            ));
             // Before the cached snapshot is compiled, so its budget scopes find
             // the spend a previous process recorded.
             let path = state_dir.join("budget-ledger");

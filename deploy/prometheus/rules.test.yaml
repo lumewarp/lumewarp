@@ -570,15 +570,127 @@
       ]
     },
     {
+      "name": "LumewarpConfigStreamStale fires after hold when the timestamp stops moving",
+      "interval": "1m",
+      "input_series": [
+        {
+          "series": "lumewarp_config_stream_connected{namespace=\"demo\",job=\"lumewarp-gateway\",instance=\"gw:9464\"}",
+          "values": "1+0x40"
+        },
+        {
+          "series": "lumewarp_config_stream_last_message_timestamp_seconds{namespace=\"demo\",job=\"lumewarp-gateway\",instance=\"gw:9464\"}",
+          "values": "0+0x40"
+        }
+      ],
+      "alert_rule_test": [
+        {
+          "eval_time": "0m",
+          "alertname": "LumewarpConfigStreamStale",
+          "exp_alerts": []
+        },
+        {
+          "eval_time": "4m",
+          "alertname": "LumewarpConfigStreamStale",
+          "exp_alerts": []
+        },
+        {
+          "eval_time": "5m",
+          "alertname": "LumewarpConfigStreamStale",
+          "exp_alerts": [
+            {
+              "exp_labels": {
+                "namespace": "demo",
+                "job": "lumewarp-gateway",
+                "instance": "gw:9464",
+                "severity": "warning"
+              },
+              "exp_annotations": {
+                "summary": "Gateway config stream is stale",
+                "description": "Gateway gw:9464 has received no control-plane config-stream message for over 2 minutes.",
+                "runbook": "Check the L7 proxy or load balancer path and the control-plane gRPC service; cached config still serves traffic."
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "LumewarpConfigStreamStale stays quiet while the timestamp advances",
+      "interval": "1m",
+      "input_series": [
+        {
+          "series": "lumewarp_config_stream_connected{namespace=\"demo\",job=\"lumewarp-gateway\",instance=\"gw:9464\"}",
+          "values": "1+0x40"
+        },
+        {
+          "series": "lumewarp_config_stream_last_message_timestamp_seconds{namespace=\"demo\",job=\"lumewarp-gateway\",instance=\"gw:9464\"}",
+          "values": "0+60x40"
+        }
+      ],
+      "alert_rule_test": [
+        {
+          "eval_time": "30m",
+          "alertname": "LumewarpConfigStreamStale",
+          "exp_alerts": []
+        }
+      ]
+    },
+    {
+      "name": "LumewarpConfigStreamStale stays quiet when the series is absent",
+      "interval": "1m",
+      "input_series": [
+        {
+          "series": "lumewarp_config_stream_connected{namespace=\"demo\",job=\"lumewarp-gateway\",instance=\"gw:9464\"}",
+          "values": "1+0x40"
+        }
+      ],
+      "alert_rule_test": [
+        {
+          "eval_time": "30m",
+          "alertname": "LumewarpConfigStreamStale",
+          "exp_alerts": []
+        }
+      ]
+    },
+    {
+      "name": "LumewarpConfigStreamStale stays quiet for a standalone YAML gateway",
+      "interval": "1m",
+      "input_series": [
+        {
+          "series": "lumewarp_config_stream_connected{namespace=\"demo\",job=\"lumewarp-gateway\",instance=\"gw:9464\"}",
+          "values": "1+0x40"
+        },
+        {
+          "series": "lumewarp_config_stream_last_message_timestamp_seconds{namespace=\"demo\",job=\"lumewarp-gateway\",instance=\"gw:9464\"}",
+          "values": "0+0x40"
+        },
+        {
+          "series": "lumewarp_config_info{namespace=\"demo\",job=\"lumewarp-gateway\",instance=\"gw:9464\",source=\"yaml\",sha256=\"abc\"}",
+          "values": "1+0x40"
+        }
+      ],
+      "alert_rule_test": [
+        {
+          "eval_time": "30m",
+          "alertname": "LumewarpConfigStreamStale",
+          "exp_alerts": []
+        }
+      ]
+    },
+    {
       "name": "LumewarpConfigVersionMismatch fires after hold",
       "interval": "1m",
       "input_series": [
+        {
+          "series": "lumewarp_gateway_info{namespace=\"demo\",job=\"lumewarp-gateway\",instance=\"gw:9464\",zone=\"z1\",gateway_id=\"gw-abc123\",version=\"0.4.0\"}",
+          "values": "1+0x40"
+        },
         {
           "series": "lumewarp_config_version{namespace=\"demo\",job=\"lumewarp-gateway\",instance=\"gw:9464\"}",
           "values": "1+0x40"
         },
         {
-          "series": "lumewarp_cp_config_version{namespace=\"demo\",job=\"lumewarp-control-plane\",instance=\"cp:8091\"}",
+          "series": "lumewarp_cp_config_version{namespace=\"demo\",job=\"lumewarp-control-plane\",instance=\"cp:8091\",zone=\"z1\"}",
           "values": "2+0x40"
         }
       ],
@@ -597,11 +709,12 @@
                 "namespace": "demo",
                 "job": "lumewarp-gateway",
                 "instance": "gw:9464",
+                "zone": "z1",
                 "severity": "warning"
               },
               "exp_annotations": {
                 "summary": "Gateway config version differs from control plane",
-                "description": "Gateway gw:9464 has not converged to the control-plane config version for 5 minutes.",
+                "description": "Gateway gw:9464 in zone z1 has not converged to its control-plane config version for 5 minutes.",
                 "runbook": "Inspect stream status, NACK codes and CP compilation; verify zone and intended canary version."
               }
             }
@@ -614,11 +727,15 @@
       "interval": "1m",
       "input_series": [
         {
+          "series": "lumewarp_gateway_info{namespace=\"demo\",job=\"lumewarp-gateway\",instance=\"gw:9464\",zone=\"z1\",gateway_id=\"gw-abc123\",version=\"0.4.0\"}",
+          "values": "1+0x40"
+        },
+        {
           "series": "lumewarp_config_version{namespace=\"demo\",job=\"lumewarp-gateway\",instance=\"gw:9464\"}",
           "values": "2+0x40"
         },
         {
-          "series": "lumewarp_cp_config_version{namespace=\"demo\",job=\"lumewarp-control-plane\",instance=\"cp:8091\"}",
+          "series": "lumewarp_cp_config_version{namespace=\"demo\",job=\"lumewarp-control-plane\",instance=\"cp:8091\",zone=\"z1\"}",
           "values": "2+0x40"
         }
       ],
@@ -627,6 +744,108 @@
           "eval_time": "30m",
           "alertname": "LumewarpConfigVersionMismatch",
           "exp_alerts": []
+        }
+      ]
+    },
+    {
+      "name": "LumewarpConfigVersionMismatch compares each zone with its own control-plane version",
+      "interval": "1m",
+      "input_series": [
+        {
+          "series": "lumewarp_gateway_info{namespace=\"demo\",job=\"lumewarp-gateway\",instance=\"gw-z1:9464\",zone=\"z1\",gateway_id=\"gw-z1-abc123\",version=\"0.4.0\"}",
+          "values": "1+0x40"
+        },
+        {
+          "series": "lumewarp_config_version{namespace=\"demo\",job=\"lumewarp-gateway\",instance=\"gw-z1:9464\"}",
+          "values": "3+0x40"
+        },
+        {
+          "series": "lumewarp_cp_config_version{namespace=\"demo\",job=\"lumewarp-control-plane\",instance=\"cp:8091\",zone=\"z1\"}",
+          "values": "3+0x40"
+        },
+        {
+          "series": "lumewarp_gateway_info{namespace=\"demo\",job=\"lumewarp-gateway\",instance=\"gw-z2:9464\",zone=\"z2\",gateway_id=\"gw-z2-def456\",version=\"0.4.0\"}",
+          "values": "1+0x40"
+        },
+        {
+          "series": "lumewarp_config_version{namespace=\"demo\",job=\"lumewarp-gateway\",instance=\"gw-z2:9464\"}",
+          "values": "2+0x40"
+        },
+        {
+          "series": "lumewarp_cp_config_version{namespace=\"demo\",job=\"lumewarp-control-plane\",instance=\"cp:8091\",zone=\"z2\"}",
+          "values": "2+0x40"
+        }
+      ],
+      "alert_rule_test": [
+        {
+          "eval_time": "30m",
+          "alertname": "LumewarpConfigVersionMismatch",
+          "exp_alerts": []
+        }
+      ]
+    },
+    {
+      "name": "LumewarpConfigVersionMismatch fires only for the gateway lagging its own zone",
+      "interval": "1m",
+      "input_series": [
+        {
+          "series": "lumewarp_gateway_info{namespace=\"demo\",job=\"lumewarp-gateway\",instance=\"gw-z1:9464\",zone=\"z1\",gateway_id=\"gw-z1-abc123\",version=\"0.4.0\"}",
+          "values": "1+0x40"
+        },
+        {
+          "series": "lumewarp_config_version{namespace=\"demo\",job=\"lumewarp-gateway\",instance=\"gw-z1:9464\"}",
+          "values": "3+0x40"
+        },
+        {
+          "series": "lumewarp_cp_config_version{namespace=\"demo\",job=\"lumewarp-control-plane\",instance=\"cp:8091\",zone=\"z1\"}",
+          "values": "3+0x40"
+        },
+        {
+          "series": "lumewarp_gateway_info{namespace=\"demo\",job=\"lumewarp-gateway\",instance=\"gw-z2-a:9464\",zone=\"z2\",gateway_id=\"gw-z2-a-def456\",version=\"0.4.0\"}",
+          "values": "1+0x40"
+        },
+        {
+          "series": "lumewarp_config_version{namespace=\"demo\",job=\"lumewarp-gateway\",instance=\"gw-z2-a:9464\"}",
+          "values": "1+0x40"
+        },
+        {
+          "series": "lumewarp_gateway_info{namespace=\"demo\",job=\"lumewarp-gateway\",instance=\"gw-z2-b:9464\",zone=\"z2\",gateway_id=\"gw-z2-b-789abc\",version=\"0.4.0\"}",
+          "values": "1+0x40"
+        },
+        {
+          "series": "lumewarp_config_version{namespace=\"demo\",job=\"lumewarp-gateway\",instance=\"gw-z2-b:9464\"}",
+          "values": "2+0x40"
+        },
+        {
+          "series": "lumewarp_cp_config_version{namespace=\"demo\",job=\"lumewarp-control-plane\",instance=\"cp:8091\",zone=\"z2\"}",
+          "values": "2+0x40"
+        }
+      ],
+      "alert_rule_test": [
+        {
+          "eval_time": "0m",
+          "alertname": "LumewarpConfigVersionMismatch",
+          "exp_alerts": []
+        },
+        {
+          "eval_time": "30m",
+          "alertname": "LumewarpConfigVersionMismatch",
+          "exp_alerts": [
+            {
+              "exp_labels": {
+                "namespace": "demo",
+                "job": "lumewarp-gateway",
+                "instance": "gw-z2-a:9464",
+                "zone": "z2",
+                "severity": "warning"
+              },
+              "exp_annotations": {
+                "summary": "Gateway config version differs from control plane",
+                "description": "Gateway gw-z2-a:9464 in zone z2 has not converged to its control-plane config version for 5 minutes.",
+                "runbook": "Inspect stream status, NACK codes and CP compilation; verify zone and intended canary version."
+              }
+            }
+          ]
         }
       ]
     },
@@ -1258,11 +1477,19 @@
           "values": "0+0x40"
         },
         {
+          "series": "lumewarp_config_stream_last_message_timestamp_seconds{namespace=\"demo\",job=\"lumewarp-gateway\",instance=\"gw:9464\"}",
+          "values": "0+0x40"
+        },
+        {
+          "series": "lumewarp_gateway_info{namespace=\"demo\",job=\"lumewarp-gateway\",instance=\"gw:9464\",zone=\"z1\",gateway_id=\"gw-abc123\",version=\"0.4.0\"}",
+          "values": "1+0x40"
+        },
+        {
           "series": "lumewarp_config_info{namespace=\"demo\",job=\"lumewarp-gateway\",instance=\"gw:9464\",source=\"yaml\",sha256=\"abc\"}",
           "values": "1+0x40"
         },
         {
-          "series": "lumewarp_cp_config_version{namespace=\"demo\",job=\"lumewarp-control-plane\",instance=\"cp:8091\"}",
+          "series": "lumewarp_cp_config_version{namespace=\"demo\",job=\"lumewarp-control-plane\",instance=\"cp:8091\",zone=\"z1\"}",
           "values": "2+0x40"
         }
       ],
@@ -1270,6 +1497,11 @@
         {
           "eval_time": "30m",
           "alertname": "LumewarpConfigStreamDisconnected",
+          "exp_alerts": []
+        },
+        {
+          "eval_time": "30m",
+          "alertname": "LumewarpConfigStreamStale",
           "exp_alerts": []
         },
         {

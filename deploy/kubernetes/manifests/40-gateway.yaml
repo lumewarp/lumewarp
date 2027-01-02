@@ -119,7 +119,9 @@ spec:
                   key: encryption-key
           # /readyz is 503 until a valid snapshot is loaded (cold boot with the control
           # plane unreachable) or after a rejected snapshot. Liveness stays 200 so the
-          # pod is not restarted for being unready.
+          # pod is not restarted for being unready; it answers 503 config_stream_stale
+          # only when LUMEWARP_CONFIG_STREAM_LIVENESS_TIMEOUT_MS is set and the config
+          # stream has had no proof of liveness for that long.
           readinessProbe:
             httpGet:
               path: /readyz

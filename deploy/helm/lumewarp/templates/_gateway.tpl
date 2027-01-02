@@ -85,6 +85,18 @@ Usage: include "lumewarp.gateway.workload" (dict "root" $ "kind" "Deployment")
 {{- fail (printf "gateway.sharedLimits.syncMs must be an integer number of milliseconds from 10 to 1000, got %s" $syncMs) }}
 {{- end }}
 {{- end }}
+{{- /* Format numbers as a plain decimal: Helm renders large values such as 600000 in scientific notation. */}}
+{{- $livenessValue := $values.configStreamLivenessTimeoutMs | default 0 }}
+{{- $liveness := "" }}
+{{- if or (kindIs "float64" $livenessValue) (kindIs "int" $livenessValue) (kindIs "int64" $livenessValue) }}
+{{- $liveness = printf "%.0f" (float64 $livenessValue) }}
+{{- else if kindIs "string" $livenessValue }}
+{{- $liveness = $livenessValue }}
+{{- end }}
+{{- if not (regexMatch "^[0-9]+$" $liveness) }}
+{{- fail (printf "gateway.configStreamLivenessTimeoutMs must be a non-negative integer number of milliseconds, got %v" $livenessValue) }}
+{{- end }}
+{{- $livenessMs := int64 $liveness }}
 apiVersion: apps/v1
 kind: {{ $kind }}
 metadata:
@@ -242,6 +254,10 @@ spec:
             - name: LUMEWARP_SHARED_LIMITS_NAMESPACE
               value: {{ . | quote }}
             {{- end }}
+            {{- if ne $livenessMs 0 }}
+            - name: LUMEWARP_CONFIG_STREAM_LIVENESS_TIMEOUT_MS
+              value: {{ $livenessMs | quote }}
+            {{- end }}
             {{- with $values.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -255,7 +271,9 @@ spec:
           {{- end }}
           # /readyz is 503 until a valid snapshot is loaded (cold boot with the control
           # plane unreachable) or after a rejected snapshot. Liveness stays 200 so the
-          # pod is not restarted for being unready.
+          # pod is not restarted for being unready; it answers 503 config_stream_stale
+          # only when LUMEWARP_CONFIG_STREAM_LIVENESS_TIMEOUT_MS is set and the config
+          # stream has had no proof of liveness for that long.
           readinessProbe:
             httpGet:
               path: /readyz

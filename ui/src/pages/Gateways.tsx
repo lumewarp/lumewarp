@@ -54,13 +54,18 @@ function sharingLabel(g: Gateway): string {
 }
 
 /**
- * The problems the fleet has right now, one sentence each: connected gateways on different builds
- * or shared-limits settings, each connected gateway's NACK, and the zone's quarantined version.
- * Disconnected rows are history and never raise a warning.
+ * The problems the fleet has right now, one sentence each: a zone with no connected gateway,
+ * connected gateways on different builds or shared-limits settings, each connected gateway's NACK,
+ * and the zone's quarantined version. Disconnected rows are history and raise no per-gateway
+ * warnings, though a loaded list with no connected row warns that the zone has no connected
+ * gateway.
  */
-export function gatewayWarnings(rows: Gateway[], quarantined: Set<number>): string[] {
-  const live = rows.filter((g) => g.connected).sort((a, b) => a.gateway_id.localeCompare(b.gateway_id));
+export function gatewayWarnings(rows: Gateway[] | undefined, quarantined: Set<number>, zoneLabel: string): string[] {
+  const live = (rows ?? []).filter((g) => g.connected).sort((a, b) => a.gateway_id.localeCompare(b.gateway_id));
   const warnings: string[] = [];
+  if (rows !== undefined && live.length === 0) {
+    warnings.push(`No gateway is connected to zone ${zoneLabel}.`);
+  }
   const versions = [...new Set(live.map((g) => g.gateway_version).filter(Boolean))];
   if (versions.length > 1) {
     const described = live
@@ -134,7 +139,8 @@ function Config({ g, latest, quarantined }: { g: Gateway; latest: number | undef
 }
 
 export function Gateways() {
-  const { id: zone } = useZone();
+  const { id: zone, zone: zoneRow } = useZone();
+  const zoneLabel = zoneRow?.name || zone;
   const gateways = useQuery({ queryKey: ["gateways", zone], queryFn: () => api.gateways(zone), refetchInterval: 10_000 });
   const versions = useQuery({ queryKey: ["config-versions", zone], queryFn: () => api.configVersions(zone) });
   const [deleting, setDeleting] = useState<Gateway | null>(null);
@@ -145,7 +151,7 @@ export function Gateways() {
   const rows = gateways.data
     ? [...gateways.data].sort((a, b) => Number(b.connected) - Number(a.connected) || a.gateway_id.localeCompare(b.gateway_id))
     : undefined;
-  const warnings = gatewayWarnings(gateways.data ?? [], quarantined);
+  const warnings = gatewayWarnings(gateways.data, quarantined, zoneLabel);
 
   return (
     <>

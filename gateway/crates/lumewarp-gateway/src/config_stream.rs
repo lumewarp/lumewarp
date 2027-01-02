@@ -5,7 +5,7 @@
 
 use std::{
     path::PathBuf,
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -34,12 +34,145 @@ use crate::{
 const MAX_MESSAGE_BYTES: usize = snapshot::MAX_SNAPSHOT_BYTES;
 const BACKOFF_MIN: Duration = Duration::from_millis(500);
 const BACKOFF_MAX: Duration = Duration::from_secs(30);
+/// Upper bound from connect through the first `Welcome` message.
+const ESTABLISH_TIMEOUT: Duration = Duration::from_secs(30);
 /// Probe state changes are coalesced into at most one report per interval.
 const HEALTH_REPORT_INTERVAL: Duration = Duration::from_secs(1);
 /// Catalog observations are coalesced the same way; the registry already drops
 /// repeats within its own 10-minute window, so this only avoids one message per
 /// observed tool while `tools/list` answers.
 const CATALOG_REPORT_INTERVAL: Duration = Duration::from_secs(1);
+
+/// Monotonic liveness tracker for the opt-in admin `/healthz` check. Never
+/// touched on the request path: written by the config-stream task and read by
+/// admin `/healthz`.
+pub struct Liveness {
+    inner: Mutex<LivenessState>,
+}
+
+struct LivenessState {
+    timeout: Duration,
+    last_proof: Instant,
+    /// True while a stream whose `Welcome.heartbeat_interval_ms == 0` is open:
+    /// an established interval-0 session counts as proof until it ends.
+    established_without_heartbeat: bool,
+    /// Ensures one warning is logged per stale period rather than per probe.
+    stale_logged: bool,
+}
+
+impl Liveness {
+    pub fn new(timeout: Duration) -> Self {
+        Self {
+            inner: Mutex::new(LivenessState {
+                timeout,
+                last_proof: Instant::now(),
+                established_without_heartbeat: false,
+                stale_logged: false,
+            }),
+        }
+    }
+
+    pub fn set_timeout(&self, timeout: Duration) {
+        let mut state = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        state.timeout = timeout;
+    }
+
+    /// Welcome with `heartbeat_interval_ms > 0`: proves liveness now and
+    /// switches back to message-driven proof.
+    pub fn on_heartbeat_established(&self) {
+        let mut state = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        state.last_proof = Instant::now();
+        state.established_without_heartbeat = false;
+        state.stale_logged = false;
+    }
+
+    /// Welcome with `heartbeat_interval_ms == 0`: the established session
+    /// counts as proof until it ends.
+    pub fn on_interval_zero_established(&self) {
+        let mut state = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        state.last_proof = Instant::now();
+        state.established_without_heartbeat = true;
+        state.stale_logged = false;
+    }
+
+    /// Any control-plane message on the stream proves liveness.
+    pub fn on_message(&self) {
+        let mut state = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        state.last_proof = Instant::now();
+        state.stale_logged = false;
+    }
+
+    /// Called when an established session ends. If it was an interval-0
+    /// session, the silence clock starts now; otherwise the clock keeps
+    /// running from the last control-plane message.
+    pub fn on_session_ended(&self) {
+        let mut state = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if state.established_without_heartbeat {
+            state.established_without_heartbeat = false;
+            state.last_proof = Instant::now();
+        }
+    }
+
+    /// True when the timeout is enabled (> 0) and no proof of a live stream
+    /// has been observed within it. Logs one warning per stale period.
+    pub fn is_stale(&self) -> bool {
+        let mut state = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if state.timeout.is_zero() || state.established_without_heartbeat {
+            return false;
+        }
+        let elapsed = state.last_proof.elapsed();
+        if elapsed > state.timeout {
+            if !state.stale_logged {
+                state.stale_logged = true;
+                tracing::warn!(
+                    elapsed_ms = elapsed.as_millis() as u64,
+                    timeout_ms = state.timeout.as_millis() as u64,
+                    "config stream liveness timeout exceeded; admin /healthz will return 503"
+                );
+            }
+            true
+        } else {
+            false
+        }
+    }
+}
+
+struct SessionLivenessGuard(Arc<Runtime>);
+
+impl Drop for SessionLivenessGuard {
+    fn drop(&mut self) {
+        self.0.liveness.on_session_ended();
+    }
+}
+
+#[derive(Debug)]
+enum SendFailure {
+    Closed(Box<GatewayMessage>),
+    Watchdog(Box<GatewayMessage>),
+}
+
+/// Reserves outbound channel capacity and sends `message`, bounded by
+/// `watchdog_deadline` when set. Uses `reserve()` so `message` is returned
+/// intact on failure (preserving lossless catalog restoration).
+async fn send_bounded(
+    tx: &mpsc::Sender<GatewayMessage>,
+    message: GatewayMessage,
+    watchdog_deadline: Option<tokio::time::Instant>,
+) -> Result<(), SendFailure> {
+    let permit = match watchdog_deadline {
+        Some(deadline) => match tokio::time::timeout_at(deadline, tx.reserve()).await {
+            Ok(Ok(permit)) => permit,
+            Ok(Err(_)) => return Err(SendFailure::Closed(Box::new(message))),
+            Err(_) => return Err(SendFailure::Watchdog(Box::new(message))),
+        },
+        None => match tx.reserve().await {
+            Ok(permit) => permit,
+            Err(_) => return Err(SendFailure::Closed(Box::new(message))),
+        },
+    };
+    permit.send(message);
+    Ok(())
+}
 
 pub struct StreamConfig {
     pub url: String,
@@ -77,6 +210,26 @@ pub fn spawn(
     slot: server::Snapshot,
     runtime: Arc<Runtime>,
 ) -> anyhow::Result<JoinHandle<()>> {
+    spawn_with_establish_timeout(
+        config,
+        current,
+        digest,
+        has_base,
+        slot,
+        runtime,
+        ESTABLISH_TIMEOUT,
+    )
+}
+
+fn spawn_with_establish_timeout(
+    config: StreamConfig,
+    current: Snapshot,
+    digest: Vec<u8>,
+    has_base: bool,
+    slot: server::Snapshot,
+    runtime: Arc<Runtime>,
+    establish_timeout: Duration,
+) -> anyhow::Result<JoinHandle<()>> {
     let mut endpoint = Endpoint::from_shared(config.url.clone())?
         .connect_timeout(Duration::from_secs(10))
         .tcp_nodelay(true)
@@ -108,6 +261,7 @@ pub fn spawn(
         slot,
         runtime,
         plugins: plugin_descriptors(),
+        establish_timeout,
     };
     Ok(tokio::spawn(client.run()))
 }
@@ -129,6 +283,8 @@ struct Client {
     runtime: Arc<Runtime>,
     /// Sent in every Hello; fixed at startup.
     plugins: Vec<PluginDescriptor>,
+    /// Total deadline from connect through the first `Welcome`.
+    establish_timeout: Duration,
 }
 
 /// Exponential backoff with full jitter.
@@ -160,65 +316,95 @@ impl Client {
         }
     }
 
-    /// Returns whether at least one update was received.
+    /// Returns whether at least one update (including `Welcome`) was received.
     async fn session(&mut self) -> anyhow::Result<bool> {
-        let channel = self.endpoint.connect().await?;
-        let mut client = ConfigServiceClient::new(channel)
-            .max_decoding_message_size(MAX_MESSAGE_BYTES)
-            .max_encoding_message_size(MAX_MESSAGE_BYTES);
-        let (tx, rx) = mpsc::channel::<GatewayMessage>(4);
         let have = self.current.version;
-        // What the table already serving (an on-disk one at boot) reports.
-        let (warnings, visible_env) = self
-            .slot
-            .load_full()
-            .map(|table| (table.warnings().to_vec(), table.visible_env().to_vec()))
-            .unwrap_or_default();
-        tx.send(GatewayMessage {
-            msg: Some(Msg::Hello(Hello {
-                have_version: have,
-                gateway_version: env!("CARGO_PKG_VERSION").into(),
-                supported_capabilities: snapshot::supported_capabilities(),
-                have_digest: if have > 0 {
-                    self.digest.clone()
-                } else {
-                    Vec::new()
-                },
-                zone: self.config.zone.clone(),
-                plugins: self.plugins.clone(),
-                plugin_abi: lumewarp_plugin_host::ABI,
-                hostname: gateway_id::hostname(),
-                shared_limits: Some(SharedLimits {
-                    enabled: self.config.shared_limits_namespace.is_some(),
-                    namespace: self
-                        .config
-                        .shared_limits_namespace
-                        .clone()
-                        .unwrap_or_default(),
-                }),
-                warnings,
-                visible_env,
-            })),
+        // Everything from connect through the first `Welcome` is bounded by
+        // `self.establish_timeout` in total; `config_stream_connected` stays 0
+        // until `Welcome` arrives.
+        let (tx, mut inbound, welcome) = tokio::time::timeout(self.establish_timeout, async {
+            let channel = self.endpoint.connect().await?;
+            let mut client = ConfigServiceClient::new(channel)
+                .max_decoding_message_size(MAX_MESSAGE_BYTES)
+                .max_encoding_message_size(MAX_MESSAGE_BYTES);
+            let (tx, rx) = mpsc::channel::<GatewayMessage>(4);
+            // What the table already serving (an on-disk one at boot) reports.
+            let (warnings, visible_env) = self
+                .slot
+                .load_full()
+                .map(|table| (table.warnings().to_vec(), table.visible_env().to_vec()))
+                .unwrap_or_default();
+            tx.send(GatewayMessage {
+                msg: Some(Msg::Hello(Hello {
+                    have_version: have,
+                    gateway_version: env!("CARGO_PKG_VERSION").into(),
+                    supported_capabilities: snapshot::supported_capabilities(),
+                    have_digest: if have > 0 {
+                        self.digest.clone()
+                    } else {
+                        Vec::new()
+                    },
+                    zone: self.config.zone.clone(),
+                    plugins: self.plugins.clone(),
+                    plugin_abi: lumewarp_plugin_host::ABI,
+                    hostname: gateway_id::hostname(),
+                    shared_limits: Some(SharedLimits {
+                        enabled: self.config.shared_limits_namespace.is_some(),
+                        namespace: self
+                            .config
+                            .shared_limits_namespace
+                            .clone()
+                            .unwrap_or_default(),
+                    }),
+                    warnings,
+                    visible_env,
+                })),
+            })
+            .await?;
+            let mut request = Request::new(ReceiverStream::new(rx));
+            request
+                .metadata_mut()
+                .insert("authorization", self.bearer.clone());
+            request
+                .metadata_mut()
+                .insert("x-lumewarp-zone", self.zone_header.clone());
+            let mut inbound = client.stream(request).await?.into_inner();
+            let welcome = match inbound.message().await? {
+                Some(ConfigUpdate {
+                    update: Some(Update::Welcome(welcome)),
+                    ..
+                }) => welcome,
+                Some(_) => anyhow::bail!("expected Welcome as first config stream message"),
+                None => anyhow::bail!("config stream closed before Welcome"),
+            };
+            Ok::<_, anyhow::Error>((tx, inbound, welcome))
         })
-        .await?;
-        let mut request = Request::new(ReceiverStream::new(rx));
-        request
-            .metadata_mut()
-            .insert("authorization", self.bearer.clone());
-        request
-            .metadata_mut()
-            .insert("x-lumewarp-zone", self.zone_header.clone());
-        let mut inbound = client.stream(request).await?.into_inner();
+        .await
+        .map_err(|_| {
+            anyhow::anyhow!(
+                "config stream did not receive Welcome within {}ms",
+                self.establish_timeout.as_millis()
+            )
+        })??;
+
+        let mut watchdog_timeout = self.apply_welcome(&welcome);
         self.runtime.metrics.config_stream_connected(true);
+        let _liveness_guard = SessionLivenessGuard(self.runtime.clone());
         tracing::info!(have_version = have, "config stream connected");
 
-        let mut received = false;
+        let mut watchdog_deadline = watchdog_timeout.map(|d| tokio::time::Instant::now() + d);
         // Report once right away: the state may come from the on-disk snapshot.
         let mut report_at = Some(tokio::time::Instant::now());
         // Catalog observations wake the loop like probe changes do; a report is
         // only sent when something was queued (`drain_report` is lossless).
         let mut catalog_at: Option<tokio::time::Instant> = None;
         loop {
+            let watchdog_due = async {
+                match watchdog_deadline {
+                    Some(at) => tokio::time::sleep_until(at).await,
+                    None => std::future::pending().await,
+                }
+            };
             let report_due = async {
                 match report_at {
                     Some(at) => tokio::time::sleep_until(at).await,
@@ -232,29 +418,50 @@ impl Client {
                 }
             };
             tokio::select! {
+                // Poll `inbound.message()` before `watchdog_due` so a queued
+                // control-plane message always wins over a simultaneously due
+                // watchdog timer (e.g. after a slow snapshot apply).
+                biased;
+
                 update = inbound.message() => {
                     let Some(update) = update? else { break };
-                    received = true;
+                    if let Some(Update::Welcome(welcome)) = &update.update {
+                        watchdog_timeout = self.apply_welcome(welcome);
+                        watchdog_deadline =
+                            watchdog_timeout.map(|d| tokio::time::Instant::now() + d);
+                        continue;
+                    }
+                    if watchdog_timeout.is_some() {
+                        self.runtime.metrics.record_config_stream_last_message();
+                    }
+                    self.runtime.liveness.on_message();
+                    watchdog_deadline = watchdog_timeout.map(|d| tokio::time::Instant::now() + d);
                     // A probe is not a config version: answer it with
                     // ProbeResult on the same stream, never ACK/NACK.
                     if let Some(Update::Probe(request)) = &update.update {
                         self.spawn_probe(request.clone(), tx.clone());
                         continue;
                     }
-                    // Welcome is not a config version either: it names this
-                    // stream's gateway and is never ACK/NACKed.
-                    if let Some(Update::Welcome(welcome)) = &update.update {
-                        tracing::info!(gateway_id = %welcome.gateway_id, "gateway id assigned");
-                        self.config.identity.assign(welcome.gateway_id.clone());
-                        self.runtime
-                            .metrics
-                            .set_gateway_info(&self.config.zone, &welcome.gateway_id);
+                    // Heartbeat is not a config version; never ACK/NACKed.
+                    if matches!(&update.update, Some(Update::Heartbeat(_))) {
                         continue;
                     }
+                    // Run `handle` to completion without cancelling mid-apply;
+                    // reset the watchdog afterwards so apply time never counts
+                    // as silence.
                     let reply = self.handle(update).await;
+                    watchdog_deadline = watchdog_timeout.map(|d| tokio::time::Instant::now() + d);
                     let acked = matches!(reply.msg, Some(Msg::Ack(_)));
-                    if tx.send(reply).await.is_err() {
-                        break;
+                    match send_bounded(&tx, reply, watchdog_deadline).await {
+                        Ok(()) => {}
+                        Err(SendFailure::Closed(_)) => break,
+                        Err(SendFailure::Watchdog(_)) => {
+                            tracing::warn!(
+                                timeout_ms = watchdog_timeout.unwrap_or_default().as_millis() as u64,
+                                "config stream watchdog expired while sending reply; reconnecting"
+                            );
+                            anyhow::bail!("config stream watchdog expired");
+                        }
                     }
                     if acked {
                         report_at.get_or_insert_with(tokio::time::Instant::now);
@@ -265,6 +472,13 @@ impl Client {
                         }
                     }
                 }
+                () = watchdog_due => {
+                    tracing::warn!(
+                        timeout_ms = watchdog_timeout.unwrap_or_default().as_millis() as u64,
+                        "config stream watchdog expired; reconnecting"
+                    );
+                    anyhow::bail!("config stream watchdog expired");
+                }
                 () = self.runtime.health.changed(), if report_at.is_none() => {
                     report_at = Some(tokio::time::Instant::now() + HEALTH_REPORT_INTERVAL);
                 }
@@ -273,8 +487,16 @@ impl Client {
                 }
                 () = report_due => {
                     report_at = None;
-                    if tx.send(self.health_report()).await.is_err() {
-                        break;
+                    match send_bounded(&tx, self.health_report(), watchdog_deadline).await {
+                        Ok(()) => {}
+                        Err(SendFailure::Closed(_)) => break,
+                        Err(SendFailure::Watchdog(_)) => {
+                            tracing::warn!(
+                                timeout_ms = watchdog_timeout.unwrap_or_default().as_millis() as u64,
+                                "config stream watchdog expired while sending health report; reconnecting"
+                            );
+                            anyhow::bail!("config stream watchdog expired");
+                        }
                     }
                 }
                 () = catalog_due => {
@@ -283,15 +505,28 @@ impl Client {
                         let message = GatewayMessage {
                             msg: Some(Msg::Catalog(report)),
                         };
-                        if let Err(error) = tx.send(message).await {
-                            // The message never left this gateway: put what it
-                            // carried back so the next session reports it
-                            // (M5). The queue is bounded, so this cannot grow
-                            // without limit.
-                            if let Some(Msg::Catalog(report)) = error.0.msg {
-                                self.runtime.catalog.restore(report);
+                        match send_bounded(&tx, message, watchdog_deadline).await {
+                            Ok(()) => {}
+                            Err(SendFailure::Closed(msg)) => {
+                                // The message never left this gateway: put what it
+                                // carried back so the next session reports it
+                                // (M5). The queue is bounded, so this cannot grow
+                                // without limit.
+                                if let Some(Msg::Catalog(report)) = msg.msg {
+                                    self.runtime.catalog.restore(report);
+                                }
+                                break;
                             }
-                            break;
+                            Err(SendFailure::Watchdog(msg)) => {
+                                if let Some(Msg::Catalog(report)) = msg.msg {
+                                    self.runtime.catalog.restore(report);
+                                }
+                                tracing::warn!(
+                                    timeout_ms = watchdog_timeout.unwrap_or_default().as_millis() as u64,
+                                    "config stream watchdog expired while sending catalog report; reconnecting"
+                                );
+                                anyhow::bail!("config stream watchdog expired");
+                            }
                         }
                         // A batch may have been size- or count-limited; drain
                         // the rest right away instead of waiting a second.
@@ -302,7 +537,29 @@ impl Client {
                 }
             }
         }
-        Ok(received)
+        Ok(true)
+    }
+
+    fn apply_welcome(&self, welcome: &lumewarp_proto::config::v1::Welcome) -> Option<Duration> {
+        tracing::info!(
+            gateway_id = %welcome.gateway_id,
+            heartbeat_interval_ms = welcome.heartbeat_interval_ms,
+            "gateway id assigned"
+        );
+        self.config.identity.assign(welcome.gateway_id.clone());
+        self.runtime
+            .metrics
+            .set_gateway_info(&self.config.zone, &welcome.gateway_id);
+        if welcome.heartbeat_interval_ms > 0 {
+            let interval = Duration::from_millis(u64::from(welcome.heartbeat_interval_ms));
+            self.runtime.metrics.record_config_stream_last_message();
+            self.runtime.liveness.on_heartbeat_established();
+            Some(interval.saturating_mul(3))
+        } else {
+            self.runtime.metrics.clear_config_stream_last_message();
+            self.runtime.liveness.on_interval_zero_established();
+            None
+        }
     }
 
     /// Runs one probe against the snapshot active when the request arrived,
@@ -368,7 +625,7 @@ impl Client {
             Some(Update::Full(full)) => full.version,
             Some(Update::Delta(delta)) => delta.version,
             // Intercepted by the session loop; never applied, never ACK/NACKed.
-            Some(Update::Probe(_)) | Some(Update::Welcome(_)) => 0,
+            Some(Update::Probe(_)) | Some(Update::Welcome(_)) | Some(Update::Heartbeat(_)) => 0,
             None => 0,
         };
         let target_digest = update.target_digest.clone();
@@ -569,6 +826,7 @@ mod tests {
                     let _ = out_tx.send(Ok(ConfigUpdate {
                         update: Some(Update::Welcome(Welcome {
                             gateway_id: WELCOME_ID.into(),
+                            heartbeat_interval_ms: 0,
                         })),
                         target_digest: Vec::new(),
                     }));
@@ -965,6 +1223,411 @@ mod tests {
                 other => panic!("expected Hello, got {other:?}"),
             }
             handle.abort();
+        }
+    }
+
+    mod watchdog {
+        use super::super::*;
+        use lumewarp_proto::config::v1::{
+            config_update::Update, gateway_message::Msg, Heartbeat, ObservedDefinition, Welcome,
+        };
+        use std::{
+            convert::Infallible,
+            net::SocketAddr,
+            pin::Pin,
+            sync::{Arc, Mutex},
+            task::{Context, Poll},
+        };
+        use tokio::sync::mpsc;
+        use tokio_stream::{wrappers::TcpListenerStream, Stream};
+        use tonic::{
+            codegen::{http, BoxFuture, Service},
+            server::NamedService,
+            Request, Response, Status, Streaming,
+        };
+
+        struct Conn {
+            inbound: mpsc::UnboundedReceiver<GatewayMessage>,
+            outbound: mpsc::UnboundedSender<Result<ConfigUpdate, Status>>,
+        }
+
+        impl Conn {
+            fn send(&self, update: ConfigUpdate) {
+                let _ = self.outbound.send(Ok(update));
+            }
+
+            async fn recv_hello(&mut self) -> Hello {
+                let msg = tokio::time::timeout(Duration::from_secs(5), self.inbound.recv())
+                    .await
+                    .expect("gateway sent nothing")
+                    .expect("gateway closed stream");
+                match msg.msg {
+                    Some(Msg::Hello(hello)) => hello,
+                    other => panic!("expected Hello, got {other:?}"),
+                }
+            }
+        }
+
+        type WelcomeScript = Arc<Mutex<std::collections::VecDeque<Option<u32>>>>;
+
+        #[derive(Clone)]
+        struct Svc {
+            conns: mpsc::UnboundedSender<Conn>,
+            welcomes: WelcomeScript,
+        }
+
+        impl NamedService for Svc {
+            const NAME: &'static str = "lumewarp.config.v1.ConfigService";
+        }
+
+        struct Updates(mpsc::UnboundedReceiver<Result<ConfigUpdate, Status>>);
+        impl Stream for Updates {
+            type Item = Result<ConfigUpdate, Status>;
+            fn poll_next(
+                mut self: Pin<&mut Self>,
+                cx: &mut Context<'_>,
+            ) -> Poll<Option<Self::Item>> {
+                self.0.poll_recv(cx)
+            }
+        }
+
+        struct StreamImpl {
+            conns: mpsc::UnboundedSender<Conn>,
+            welcomes: WelcomeScript,
+        }
+
+        impl tonic::server::StreamingService<GatewayMessage> for StreamImpl {
+            type Response = ConfigUpdate;
+            type ResponseStream = Updates;
+            type Future = BoxFuture<Response<Updates>, Status>;
+
+            fn call(&mut self, request: Request<Streaming<GatewayMessage>>) -> Self::Future {
+                let conns = self.conns.clone();
+                let welcome_interval = self.welcomes.lock().unwrap().pop_front().unwrap_or(Some(0));
+                Box::pin(async move {
+                    let mut incoming = request.into_inner();
+                    let (in_tx, in_rx) = mpsc::unbounded_channel();
+                    let (out_tx, out_rx) = mpsc::unbounded_channel();
+                    if let Some(interval_ms) = welcome_interval {
+                        let _ = out_tx.send(Ok(ConfigUpdate {
+                            update: Some(Update::Welcome(Welcome {
+                                gateway_id: "watchdog-test-0123abcd".into(),
+                                heartbeat_interval_ms: interval_ms,
+                            })),
+                            target_digest: Vec::new(),
+                        }));
+                    }
+                    tokio::spawn(async move {
+                        while let Ok(Some(message)) = incoming.message().await {
+                            if in_tx.send(message).is_err() {
+                                break;
+                            }
+                        }
+                    });
+                    let _ = conns.send(Conn {
+                        inbound: in_rx,
+                        outbound: out_tx,
+                    });
+                    Ok(Response::new(Updates(out_rx)))
+                })
+            }
+        }
+
+        impl Service<http::Request<tonic::body::Body>> for Svc {
+            type Response = http::Response<tonic::body::Body>;
+            type Error = Infallible;
+            type Future = BoxFuture<Self::Response, Self::Error>;
+
+            fn poll_ready(&mut self, _: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+                Poll::Ready(Ok(()))
+            }
+
+            fn call(&mut self, req: http::Request<tonic::body::Body>) -> Self::Future {
+                let conns = self.conns.clone();
+                let welcomes = self.welcomes.clone();
+                Box::pin(async move {
+                    let mut grpc = tonic::server::Grpc::new(tonic_prost::ProstCodec::default());
+                    Ok(grpc.streaming(StreamImpl { conns, welcomes }, req).await)
+                })
+            }
+        }
+
+        async fn scripted_cp(
+            welcomes: impl IntoIterator<Item = Option<u32>>,
+        ) -> (SocketAddr, mpsc::UnboundedReceiver<Conn>) {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let (tx, conns) = mpsc::unbounded_channel();
+            let welcomes = Arc::new(Mutex::new(welcomes.into_iter().collect()));
+            tokio::spawn(async move {
+                let _ = tonic::transport::Server::builder()
+                    .add_service(Svc {
+                        conns: tx,
+                        welcomes,
+                    })
+                    .serve_with_incoming_shutdown(TcpListenerStream::new(listener), async {
+                        std::future::pending::<()>().await
+                    })
+                    .await;
+            });
+            (addr, conns)
+        }
+
+        fn last_message_ts(runtime: &Runtime) -> Option<f64> {
+            let text = runtime.encode_metrics().unwrap();
+            text.lines().find_map(|line| {
+                line.strip_prefix("lumewarp_config_stream_last_message_timestamp_seconds ")
+                    .and_then(|v| v.parse::<f64>().ok())
+            })
+        }
+
+        fn connected_gauge(runtime: &Runtime) -> i64 {
+            let text = runtime.encode_metrics().unwrap();
+            text.lines()
+                .find_map(|line| {
+                    line.strip_prefix("lumewarp_config_stream_connected ")
+                        .and_then(|v| v.parse::<i64>().ok())
+                })
+                .expect("lumewarp_config_stream_connected metric present")
+        }
+
+        fn spawn_test_client(
+            addr: SocketAddr,
+            dir: &std::path::Path,
+            runtime: Arc<Runtime>,
+            establish_timeout: Duration,
+        ) -> JoinHandle<()> {
+            let slot: server::Snapshot = Arc::new(arc_swap::ArcSwapOption::empty());
+            spawn_with_establish_timeout(
+                StreamConfig {
+                    url: format!("http://{addr}"),
+                    token: "gw-token".into(),
+                    zone: "zone-a".into(),
+                    state_dir: dir.to_owned(),
+                    identity: crate::gateway_id::Identity::new(),
+                    shared_limits_namespace: None,
+                },
+                Snapshot {
+                    zone: "zone-a".into(),
+                    ..Default::default()
+                },
+                Vec::new(),
+                false,
+                slot,
+                runtime,
+                establish_timeout,
+            )
+            .unwrap()
+        }
+
+        #[tokio::test]
+        async fn heartbeats_keep_session_open_past_three_intervals() {
+            let (addr, mut conns) = scripted_cp([Some(400)]).await;
+            let dir = tempfile::tempdir().unwrap();
+            let runtime = Runtime::new();
+            let handle =
+                spawn_test_client(addr, dir.path(), runtime.clone(), Duration::from_secs(5));
+
+            let mut conn = tokio::time::timeout(Duration::from_secs(5), conns.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            let hello = conn.recv_hello().await;
+            assert!(hello
+                .supported_capabilities
+                .iter()
+                .any(|c| c == "stream_heartbeat"));
+
+            // Wait for Welcome to be processed by the gateway.
+            let first_ts = tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    if let Some(ts) = last_message_ts(&runtime) {
+                        return ts;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("last_message timestamp set on Welcome");
+            assert_eq!(connected_gauge(&runtime), 1);
+
+            // Send heartbeats every 200 ms for 1600 ms (past the 1200 ms watchdog).
+            for _ in 0..8 {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                conn.send(ConfigUpdate {
+                    update: Some(Update::Heartbeat(Heartbeat {})),
+                    target_digest: Vec::new(),
+                });
+            }
+            // Longer than the first reconnect backoff, shorter than the watchdog: a
+            // reconnect caused by ignored heartbeats would have arrived by now.
+            tokio::time::sleep(BACKOFF_MIN + Duration::from_millis(100)).await;
+
+            assert!(
+                conns.try_recv().is_err(),
+                "session must stay open while heartbeats arrive"
+            );
+            assert_eq!(connected_gauge(&runtime), 1);
+            let later_ts = last_message_ts(&runtime).expect("timestamp still present");
+            assert!(
+                later_ts > first_ts,
+                "timestamp must advance: {first_ts} -> {later_ts}"
+            );
+            handle.abort();
+        }
+
+        #[tokio::test]
+        async fn silence_past_three_intervals_reconnects_and_interval_zero_clears_gauge() {
+            // First session: 60 ms heartbeat (watchdog = 180 ms). Second: interval 0.
+            let (addr, mut conns) = scripted_cp([Some(60), Some(0)]).await;
+            let dir = tempfile::tempdir().unwrap();
+            let runtime = Runtime::new();
+            let handle =
+                spawn_test_client(addr, dir.path(), runtime.clone(), Duration::from_secs(5));
+
+            let mut conn1 = tokio::time::timeout(Duration::from_secs(5), conns.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            let _ = conn1.recv_hello().await;
+
+            // Wait for Welcome to populate the timestamp gauge.
+            let ts_before = tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    if let Some(ts) = last_message_ts(&runtime) {
+                        return ts;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("timestamp set");
+            assert!(ts_before > 0.0);
+
+            // Stay silent: watchdog must close conn1 and reconnect as conn2.
+            let mut conn2 = tokio::time::timeout(Duration::from_secs(5), conns.recv())
+                .await
+                .expect("watchdog did not reconnect in time")
+                .unwrap();
+            let _ = conn2.recv_hello().await;
+
+            // Second Welcome has interval 0, which removes the timestamp series.
+            tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    if last_message_ts(&runtime).is_none() {
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("interval 0 Welcome must remove last_message timestamp series");
+            handle.abort();
+        }
+
+        #[tokio::test]
+        async fn interval_zero_never_times_out() {
+            let (addr, mut conns) = scripted_cp([Some(0)]).await;
+            let dir = tempfile::tempdir().unwrap();
+            let runtime = Runtime::new();
+            let handle =
+                spawn_test_client(addr, dir.path(), runtime.clone(), Duration::from_secs(5));
+
+            let mut conn = tokio::time::timeout(Duration::from_secs(5), conns.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            let _ = conn.recv_hello().await;
+
+            tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    if connected_gauge(&runtime) == 1 {
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("connected gauge becomes 1 on Welcome");
+
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert!(
+                conns.try_recv().is_err(),
+                "interval 0 stream must not time out"
+            );
+            assert_eq!(connected_gauge(&runtime), 1);
+            assert_eq!(last_message_ts(&runtime), None);
+            handle.abort();
+        }
+
+        #[tokio::test]
+        async fn headers_without_welcome_times_out_and_connected_stays_zero() {
+            // None = send response headers, never send Welcome.
+            let (addr, mut conns) = scripted_cp([None, None]).await;
+            let dir = tempfile::tempdir().unwrap();
+            let runtime = Runtime::new();
+            let handle = spawn_test_client(
+                addr,
+                dir.path(),
+                runtime.clone(),
+                Duration::from_millis(150),
+            );
+
+            let mut conn1 = tokio::time::timeout(Duration::from_secs(5), conns.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            let _ = conn1.recv_hello().await;
+            assert_eq!(connected_gauge(&runtime), 0);
+            assert_eq!(last_message_ts(&runtime), None);
+
+            // Establish timeout fires and reconnects; connected gauge stays 0 throughout.
+            let mut conn2 = tokio::time::timeout(Duration::from_secs(5), conns.recv())
+                .await
+                .expect("establish timeout did not reconnect")
+                .unwrap();
+            let _ = conn2.recv_hello().await;
+            assert_eq!(connected_gauge(&runtime), 0);
+            assert_eq!(last_message_ts(&runtime), None);
+            handle.abort();
+        }
+
+        #[tokio::test]
+        async fn send_bounded_fires_watchdog_on_blocked_channel_and_preserves_message() {
+            let (tx, _rx) = mpsc::channel::<GatewayMessage>(1);
+            // Fill the channel so the next send would block forever.
+            tx.send(GatewayMessage { msg: None }).await.unwrap();
+            let report = CatalogReport {
+                definitions: vec![ObservedDefinition {
+                    server: "mcp-a".into(),
+                    name: "tool-1".into(),
+                    ..Default::default()
+                }],
+                cards: Vec::new(),
+            };
+            let deadline = tokio::time::Instant::now() + Duration::from_millis(50);
+            let result = tokio::time::timeout(
+                Duration::from_secs(2),
+                send_bounded(
+                    &tx,
+                    GatewayMessage {
+                        msg: Some(Msg::Catalog(report)),
+                    },
+                    Some(deadline),
+                ),
+            )
+            .await
+            .expect("send_bounded must not hang past watchdog");
+            match result {
+                Err(SendFailure::Watchdog(msg)) => match msg.msg {
+                    Some(Msg::Catalog(returned)) => {
+                        assert_eq!(returned.definitions.len(), 1);
+                        assert_eq!(returned.definitions[0].name, "tool-1");
+                    }
+                    other => panic!("expected CatalogReport, got {other:?}"),
+                },
+                other => panic!("expected Watchdog with intact CatalogReport, got {other:?}"),
+            }
         }
     }
 }

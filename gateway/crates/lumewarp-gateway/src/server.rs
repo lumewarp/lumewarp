@@ -224,7 +224,17 @@ fn admin_response(
     req: &Request<Incoming>,
 ) -> Response<ProxyBody> {
     match (req.method(), req.uri().path()) {
-        (&Method::GET, "/healthz") => Response::new(full_body(Bytes::from_static(b"ok"))),
+        (&Method::GET, "/healthz") => {
+            if runtime.liveness.is_stale() {
+                error::json(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "config_stream_stale",
+                    "Config stream has had no recent messages",
+                )
+            } else {
+                Response::new(full_body(Bytes::from_static(b"ok")))
+            }
+        }
         (&Method::GET, "/readyz") => match routing_table {
             Some(_) => Response::new(full_body(Bytes::from_static(b"ready"))),
             None => error::json(

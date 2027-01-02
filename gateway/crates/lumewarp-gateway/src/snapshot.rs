@@ -56,6 +56,9 @@ pub const SUPPORTED_CAPABILITIES: &[&str] = &[
     // Pre-request guardrails (`guardrail.rs`); each policy's plugin also needs
     // "llm_middleware:<plugin>".
     "guardrail",
+    // Application-level config-stream Heartbeat messages; advertised only,
+    // never required by a snapshot.
+    "stream_heartbeat",
 ];
 
 /// The strategy of a pool that came from a `Model`, not a `Router`.
@@ -830,6 +833,7 @@ pub fn apply(base: &Snapshot, update: ConfigUpdate) -> Result<Snapshot, ApplyErr
         // reaching here is a bug in the caller, never a configuration version.
         Some(Update::Probe(_)) => Err(ApplyError::invalid("probe request is not a config update")),
         Some(Update::Welcome(_)) => Err(ApplyError::invalid("welcome is not a config update")),
+        Some(Update::Heartbeat(_)) => Err(ApplyError::invalid("heartbeat is not a config update")),
         Some(Update::Full(full)) => {
             if !base.zone.is_empty() && full.zone != base.zone {
                 return Err(ApplyError::invalid("full snapshot is for a different zone"));
@@ -1321,6 +1325,7 @@ pub(crate) mod tests {
                 | "upstream_models"
                 | "budget_guard"
                 | "config_warnings"
+                | "stream_heartbeat"
                 // Required by a model type, not by a field:
                 | "passthrough"
                 // Covered by `guardrail_ids_are_resolved_and_capabilities_required`:

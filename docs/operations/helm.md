@@ -122,7 +122,10 @@ Readiness/liveness:
   gRPC/compiler/rollover tasks; `/healthz` is liveness.
 - Gateway: `/readyz` on the admin port requires a loaded snapshot; `/healthz` stays
   healthy during a control-plane outage so Kubernetes does not restart a gateway that is
-  correctly serving its cached config.
+  correctly serving its cached config. With `gateway.configStreamLivenessTimeoutMs` set,
+  `/healthz` answers 503 `config_stream_stale` after that long without proof of a live
+  config stream, and the kubelet restarts the pod
+  ([Config stream liveness](./gateway.md#config-stream-liveness)).
 
 ## Day 2: operate
 
@@ -550,6 +553,7 @@ the gateway take `extraEnv`. `nameOverride` and `fullnameOverride` are top-level
 | `gateway.controlPlaneUrl` | empty | Defaults to this release's control-plane gRPC Service; required with `controlPlane.enabled=false`. |
 | `gateway.server.shutdownGraceMs` / `.headerReadTimeoutMs` / `.bodyReadTimeoutMs` | `25000` / `30000` / `30000` | Listener timeouts; the listen addresses follow `service.port` and `service.adminPort`. |
 | `gateway.server.streamIdleTimeoutMs` | `300000` | `server.stream_idle_timeout_ms`: longest gap between two frames of an upstream response before the gateway aborts it; `0` disables ([Gateway settings](./gateway.md#stream-idle-timeout)). |
+| `gateway.configStreamLivenessTimeoutMs` | `0` | `LUMEWARP_CONFIG_STREAM_LIVENESS_TIMEOUT_MS` on the gateway: fail the admin `/healthz` with 503 `config_stream_stale` after this many milliseconds without proof of a live config stream; `0` leaves the variable unset (off). The kubelet restarts the pod while the stream stays silent, so 10 minutes (`600000`) or more is recommended ([Config stream liveness](./gateway.md#config-stream-liveness)). |
 | `gateway.usageSpool.maxBytes` | `""` | `LUMEWARP_USAGE_SPOOL_MAX_BYTES`: size at which the [usage spool](./gateway.md#usage-spool) drops the newest events; `0` is unlimited; empty = the gateway default, 1 GiB. The spool lives in the state directory. |
 | `controlPlane.usageRetentionDays` | `""` | `LUMEWARP_USAGE_RETENTION_DAYS`: days of per-request usage events kept besides the current UTC day; empty or `0` keeps everything ([Usage retention](./control-plane.md#usage-retention)). |
 | `gateway.persistence.enabled` | `false` | `false` = Deployment with a per-pod `emptyDir`; `true` = StatefulSet with one ReadWriteOnce claim per pod. |

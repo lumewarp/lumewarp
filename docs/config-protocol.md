@@ -35,7 +35,7 @@ sequenceDiagram
 
   GW->>CP: Hello {have_version, zone, hostname, supported_capabilities, plugins, plugin_abi, shared_limits, warnings, visible_env}
   Note over CP: Authenticate zone token & x-lumewarp-zone;<br/>assign gateway_id
-  CP-->>GW: Welcome {gateway_id}
+  CP-->>GW: Welcome {gateway_id, heartbeat_interval_ms}
   CP-->>GW: ConfigUpdate: full(desired) or delta(have_version -> desired)
   Note over GW: Apply privately, validate, persist, ArcSwap
   alt Accepted (active and durable)
@@ -44,12 +44,13 @@ sequenceDiagram
     GW->>CP: Nack {version, code, have_version, reason}
   end
   CP-->>GW: Next update (only after Ack/Nack of previous)
+  CP-->>GW: ConfigUpdate: heartbeat (every heartbeat_interval_ms; never ACKed)
 ```
 
 - **At most one un-ACKed update per session.** If several versions are published while one is pending, the next update goes straight from the session's ACKed version to the current desired version (delta if the base is retained, otherwise full).
-- Besides updates, the control plane may send a `ProbeRequest` on the same stream. It is not a configuration version and is never ACKed or NACKed ([Probes from the control plane](#probes-from-the-control-plane)).
+- Besides updates, the control plane may send a `ProbeRequest` on the same stream. It is not a configuration version and is never ACKed or NACKed ([Probes from the control plane](#probes-from-the-control-plane)). It also sends `ConfigUpdate.heartbeat` on streams whose gateway advertises `stream_heartbeat`, which is likewise never ACKed or NACKed ([Heartbeats and stream liveness](#heartbeats-and-stream-liveness)).
 - The base of a delta is always the session's ACKed version (or Hello.have_version before the first ACK) — never a global "last sent" version.
-- `Welcome` is the first message on every accepted stream and carries the control-plane-assigned gateway id. The first config update follows it. A delta is sent only when `Hello.zone` matches the authenticated metadata zone, `have_version` is retained there, `have_version <= desired` and `Hello.have_digest` equals that zone's stored digest for `have_version`; otherwise full. Until the first ACK after a full, the session has **no** delta base (a NACKed full is never followed by a delta).
+- `Welcome` is the first message on every accepted stream and carries the control-plane-assigned gateway id and `heartbeat_interval_ms` (`0` = no heartbeats on this stream). The first config update follows it. A delta is sent only when `Hello.zone` matches the authenticated metadata zone, `have_version` is retained there, `have_version <= desired` and `Hello.have_digest` equals that zone's stored digest for `have_version`; otherwise full. Until the first ACK after a full, the session has **no** delta base (a NACKed full is never followed by a delta).
 - Digest = `config_versions.digest` (sha256 of the control plane's serialized payload). It is sent as `ConfigUpdate.target_digest`; the gateway treats it as opaque, persists it with the snapshot and echoes it in `Hello.have_digest` (serialization is not byte-identical across languages, so the gateway never recomputes it). `have_version > desired` (control plane restored from backup) → full.
 
 - `Hello.plugins` lists a `PluginDescriptor` per plugin the gateway has: built-ins and the WASM components loaded from its four plugin directories at startup. A descriptor carries the kind (`router-strategy`, `upstream-auth`, `a2a-middleware`, `llm-middleware`), name, title, description, `builtin`, the params JSON Schema, the router-only `uses_weight`/`needs`/member schema, the component's `wasm_sha256` (empty for built-ins) and a `digest` that changes whenever any other field does. `Hello.plugin_abi` is the WIT package major version the gateway hosts (1). The list is untrusted and only informs the API and UI, which validate writes against its schemas: nothing in it can end the stream, and it does not gate snapshots, which `supported_capabilities` and the gateway's own `configure` still do. [Gateway plugins](plugins.md) has the manifest and schema rules.
@@ -65,8 +66,16 @@ sequenceDiagram
   - `UNSUPPORTED_FEATURE` → only this gateway skips the version; the other gateways in the zone still receive it. It keeps its previous config and NACKs each later version that needs the missing plugin or capability. Surface it on that gateway's row.
   - `PERSIST_FAILED` → retry the same version with exponential backoff (1 s → 60 s).
 - ACK timeout: 30 s, then the control plane closes the stream; the gateway reconnects with backoff (0.5 s → 30 s, full jitter).
-- Keepalive: the gateway sends an HTTP/2 PING every 30 s, also while the stream is idle, and drops the connection if no ACK arrives within 10 s. The control plane must accept pings without data at least every 10 s (`grpc.http2.min_ping_interval_without_data_ms`, `grpc.keepalive_permit_without_calls`); gRPC core's default (5 min) answers them with GOAWAY `too_many_pings` and resets the stream every few minutes. The control plane pings every 60 s (20 s timeout) to notice gateways that vanished. Any L7 proxy between them must allow the same ping rate.
+- Keepalive: the gateway sends an HTTP/2 PING every 30 s, also while the stream is idle, and drops the connection if no ACK arrives within 10 s. The control plane must accept pings without data at least every 10 s (`grpc.http2.min_ping_interval_without_data_ms`, `grpc.keepalive_permit_without_calls`); gRPC core's default (5 min) answers them with GOAWAY `too_many_pings` and resets the stream every few minutes. The control plane pings every 60 s (20 s timeout) to notice gateways that vanished. Any L7 proxy between them must allow the same ping rate. An L7 proxy answers HTTP/2 PINGs itself, so a half-open stream can look alive; the application-level heartbeat is the end-to-end liveness check.
 - Delta semantics: upserts replace the whole entity by key (name / key_id / team id); removes delete by key; MCP servers and A2A agents are keyed by name, and removing one drops its grants from the next compile; guardrails are keyed by `id`; `created_at_unix_ms`, `required_capabilities` and `budget_as_of_unix_ms` replace the target metadata. Removing an entity that does not exist is not an error. A delta whose result fails validation is NACKed `INVALID_CONFIG`.
+
+### Heartbeats and stream liveness
+
+HTTP/2 keepalive PINGs are answered by an L7 proxy, not by the control plane, so a half-open stream can look alive indefinitely. The control plane therefore sends an application-level `ConfigUpdate.heartbeat` (an empty `Heartbeat` message) to a gateway whose `Hello` advertises the `stream_heartbeat` capability, every `LUMEWARP_GRPC_HEARTBEAT_SECONDS` (default 15, `0` disables). `Welcome.heartbeat_interval_ms` tells the gateway the interval on that stream; `0` means the stream receives no heartbeats.
+
+- A heartbeat is not a configuration version: it changes no state, is never ACKed or NACKed and does not affect the ACK timeout.
+- The gateway watchdog is always on and has no setting. Connecting and receiving `Welcome` is bounded by 30 s. With an interval greater than 0, a stream that receives no control-plane message of any kind for three intervals (45 s at the default) is closed; the gateway reconnects with the normal backoff, keeps its ACKed version as the delta base, and like every reconnect gets a new gateway id. `lumewarp_config_stream_connected` becomes `1` on `Welcome`.
+- Mixed versions: a new control plane with an old gateway sends no heartbeats (the capability is absent). A new gateway with an old control plane receives interval `0`, runs no watchdog, and liveness counts only disconnects.
 
 ### Credential warnings
 
@@ -367,7 +376,7 @@ The gateway advertises `retry`, `fallbacks`, `health_check`, `circuit_breaker`,
 `traffic_split`, `session_affinity`, `vllm_load`, `rotation_grace`, `encrypted_api_key`,
 `model_limits`, `default_body`, `reasoning_effort`, `router_reasoning_default`,
 `model_chat_check`, `model_types`, `audio_price`, `passthrough`, `guardrail`, `mcp`, `a2a`,
-`upstream_probe`, `upstream_models`, `budget_guard`, `config_warnings`, plus `strategy:<name>`, `auth:<name>`,
+`upstream_probe`, `upstream_models`, `budget_guard`, `config_warnings`, `stream_heartbeat`, plus `strategy:<name>`, `auth:<name>`,
 `a2a_middleware:<name>` and `llm_middleware:<name>` for every plugin it has (built-ins
 included). Compilers add a capability to `Snapshot.required_capabilities` only when the
 corresponding field is used (advertised-only capabilities are never added):
@@ -402,6 +411,7 @@ corresponding field is used (advertised-only capabilities are never added):
 | `upstream_models` | Advertised only (never required): gateway answers a `list_models` `ProbeRequest` with the raw `/models` body (at most 4 MiB); an older gateway ignores `list_models` and answers without a body |
 | `budget_guard` | Advertised only (never required): gateway enforces `EffectivePolicy.budget_scopes` and `Snapshot.budget_as_of_unix_ms` locally |
 | `config_warnings` | Advertised only (never required): gateway reports `Hello.warnings`, `Ack.warnings`, `Hello.visible_env` and `Ack.visible_env` |
+| `stream_heartbeat` | Advertised only (never required): control plane sends `ConfigUpdate.heartbeat` on the stream at `Welcome.heartbeat_interval_ms` |
 
 Using a field without its capability is `INVALID_CONFIG`; requiring an
 unsupported capability is `UNSUPPORTED_FEATURE`, and so is a `Router.strategy`

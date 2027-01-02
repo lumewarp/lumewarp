@@ -139,6 +139,13 @@ docker run --rm -u 65532:65532 -v lumewarp_gateway-plugins:/p -v "$PWD":/s:ro bu
 The gateway keeps serving its last config while the control plane is stopped, and a
 restarted gateway boots from the snapshot in its volume.
 
+Compose does not restart a container because its health check fails. A gateway given
+`LUMEWARP_CONFIG_STREAM_LIVENESS_TIMEOUT_MS` (add it to the gateway's `environment` in
+`compose.yaml`) therefore only answers 503 `config_stream_stale` on its admin `/healthz`; it
+keeps running, and nothing restarts it unless something outside Compose acts on that
+status. On Kubernetes the kubelet restarts it
+([Config stream liveness](./gateway.md#config-stream-liveness)).
+
 Both containers run as non-root users without a shell in the gateway image (distroless), so
 debug from the logs and the admin endpoints.
 

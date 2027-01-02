@@ -85,6 +85,7 @@ pub const CODES: &[Code] = &[
     code(502, "upstream_auth_failed", Scope::Llm, "The upstream's WASM auth plugin failed, timed out, trapped or returned a header the gateway must not send, after any retries and fallbacks."),
     upstream(502, "invalid_agent_card", Scope::A2a, "The agent's card is not a JSON object."),
     code(503, "not_ready", Scope::Any, "The gateway has no config snapshot yet."),
+    code(503, "config_stream_stale", Scope::Admin, "The control-plane config stream has had no proof of liveness within `--config-stream-liveness-timeout-ms`."),
     code(503, "upstream_unavailable", Scope::Llm, "The model's circuit breaker is open and its recovery trial is already in progress."),
     gateway(503, "upstream_credential_missing", Scope::Any, "Every upstream that could serve the request lacks its credential on this gateway (an unset `api_key_ref` environment variable, a sealed key that does not open, an unresolved MCP or A2A `secret_ref`); the config version was accepted with a warning. Also answered for an MCP server or A2A agent in that state."),
     guardrail(503, "guardrail_unavailable", Scope::Llm, "A guardrail failed (timeout, trap, open breaker, oversized body or rewrite) and its policy is fail_closed, or it asked for a rewrite that changes `model` or `stream`."),

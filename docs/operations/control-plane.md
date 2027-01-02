@@ -160,6 +160,7 @@ The `http` wire contract and the OpenFGA model are described in
 | `LUMEWARP_MAX_SNAPSHOT_KEYS` | `200000` | Compilation fails above this key count. |
 | `LUMEWARP_GRPC_MAX_MESSAGE_BYTES` | `67108864` (64 MiB) | gRPC send/receive limit, additionally capped by grpcio's hard limit. |
 | `LUMEWARP_ACK_TIMEOUT_SECONDS` | `30` | Close a config session that has not ACKed/NACKed within this time. |
+| `LUMEWARP_GRPC_HEARTBEAT_SECONDS` | `15` | Interval between `ConfigUpdate.heartbeat` messages on a config stream whose gateway advertises `stream_heartbeat`; `0` disables heartbeats, at most `3600`. Keep three intervals at or above `LUMEWARP_ACK_TIMEOUT_SECONDS`: a gateway reconnects after three silent intervals and a snapshot still in transfer counts as silence, so a shorter interval can cut a slow transfer again on every reconnect. `Welcome.heartbeat_interval_ms` carries the interval to the gateway ([protocol](../config-protocol.md#heartbeats-and-stream-liveness)). |
 | `LUMEWARP_CONFIG_VERSIONS_RETAINED` | `50` | Versions whose payloads compaction keeps (the latest is always kept; session-pinned bases are kept too). |
 
 ### Usage

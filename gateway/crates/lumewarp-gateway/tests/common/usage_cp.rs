@@ -87,6 +87,7 @@ impl tonic::server::StreamingService<GatewayMessage> for StreamImpl {
             tx.send(Ok(ConfigUpdate {
                 update: Some(Update::Welcome(Welcome {
                     gateway_id: WELCOME_GATEWAY_ID.into(),
+                    heartbeat_interval_ms: 0,
                 })),
                 target_digest: Vec::new(),
             }))
