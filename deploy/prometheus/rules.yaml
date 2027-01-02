@@ -114,15 +114,28 @@ groups:
           summary: "Gateway config stream is disconnected"
           description: "Gateway {{ $labels.instance }} has not connected to the control plane for 5 minutes."
           runbook: "Check control-plane gRPC service, gateway token, TLS and network; cached config still serves traffic."
-      # One CP installation per namespace; five minutes allows normal propagation.
+      # The stream can look connected while nothing arrives from the control plane.
+      # The gauge is absent for standalone YAML and for control planes without heartbeats.
+      - alert: LumewarpConfigStreamStale
+        expr: "((time() - lumewarp_config_stream_last_message_timestamp_seconds) > 120) unless on (namespace, job, instance) lumewarp_config_info{source=\"yaml\"}"
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Gateway config stream is stale"
+          description: "Gateway {{ $labels.instance }} has received no control-plane config-stream message for over 2 minutes."
+          runbook: "Check the L7 proxy or load balancer path and the control-plane gRPC service; cached config still serves traffic."
+      # Each zone has its own version counter, so compare each gateway with its own zone;
+      # a namespace-wide max leaves lower-numbered zones permanently behind.
+      # Five minutes allows normal propagation.
       - alert: LumewarpConfigVersionMismatch
-        expr: "(lumewarp_config_version != on (namespace) group_left max by (namespace) (lumewarp_cp_config_version)) unless on (namespace, job, instance) lumewarp_config_info{source=\"yaml\"}"
+        expr: "((lumewarp_config_version * on (namespace, instance) group_left(zone) max by (namespace, instance, zone) (lumewarp_gateway_info)) != on (namespace, zone) group_left max by (namespace, zone) (lumewarp_cp_config_version)) unless on (namespace, job, instance) lumewarp_config_info{source=\"yaml\"}"
         for: 5m
         labels:
           severity: warning
         annotations:
           summary: "Gateway config version differs from control plane"
-          description: "Gateway {{ $labels.instance }} has not converged to the control-plane config version for 5 minutes."
+          description: "Gateway {{ $labels.instance }} in zone {{ $labels.zone }} has not converged to its control-plane config version for 5 minutes."
           runbook: "Inspect stream status, NACK codes and CP compilation; verify zone and intended canary version."
       # Any apply failure sustained over two minutes may prevent config convergence.
       - alert: LumewarpConfigApplyFailures

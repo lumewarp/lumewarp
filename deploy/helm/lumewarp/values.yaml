@@ -152,6 +152,8 @@ gateway:
     bodyReadTimeoutMs: 30000
     # Longest gap between two frames of an upstream response body (LLM stream, MCP, A2A) before the response is aborted; 0 disables. Gateway-local.
     streamIdleTimeoutMs: 300000
+  # Fail the admin /healthz probe with 503 config_stream_stale after this many milliseconds without proof of a live config stream (LUMEWARP_CONFIG_STREAM_LIVENESS_TIMEOUT_MS); 0 disables. Every gateway restarts once per timeout during a control-plane outage, so 600000 or more is recommended.
+  configStreamLivenessTimeoutMs: 0
   # Off = a Deployment with an emptyDir state directory (a new pod is unready until the control plane sends a snapshot).
   # On = a StatefulSet with one ReadWriteOnce claim per pod, so a restarted pod serves its cached snapshot at once.
   persistence:

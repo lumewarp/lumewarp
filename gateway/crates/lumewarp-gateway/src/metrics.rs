@@ -298,6 +298,46 @@ struct SharedLimitsReasonLabels {
     reason: &'static str,
 }
 
+/// Unlabelled float gauge whose series is absent from `/metrics` until set,
+/// and removed again if cleared.
+#[derive(Clone, Debug)]
+struct OptionalGauge(Arc<AtomicU64>);
+
+impl OptionalGauge {
+    const ABSENT: u64 = f64::NAN.to_bits();
+
+    fn new() -> Self {
+        Self(Arc::new(AtomicU64::new(Self::ABSENT)))
+    }
+
+    fn set(&self, value: f64) {
+        self.0
+            .store(value.to_bits(), std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn clear(&self) {
+        self.0
+            .store(Self::ABSENT, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+impl prometheus_client::encoding::EncodeMetric for OptionalGauge {
+    fn encode(
+        &self,
+        mut encoder: prometheus_client::encoding::MetricEncoder,
+    ) -> Result<(), std::fmt::Error> {
+        let value = f64::from_bits(self.0.load(std::sync::atomic::Ordering::Relaxed));
+        if !value.is_nan() {
+            encoder.encode_gauge(&value)?;
+        }
+        Ok(())
+    }
+
+    fn metric_type(&self) -> prometheus_client::metrics::MetricType {
+        prometheus_client::metrics::MetricType::Gauge
+    }
+}
+
 /// `lumewarp_guardrail_decisions_total{guardrail,action}` values; also the
 /// values recorded in `UsageEvent.guardrail_action`.
 pub const GUARDRAIL_ACTIONS: [&str; 6] = [
@@ -616,6 +656,10 @@ pub struct Metrics {
     // registered here so their series exist from boot.
     config_apply_failures: Family<NackLabels, Counter>,
     config_stream_connected: Gauge,
+    /// Unix time in seconds of the last control-plane config-stream message.
+    /// Absent until a heartbeat-enabled Welcome arrives, preserved across
+    /// disconnects, and cleared if a later Welcome disables heartbeats (0).
+    config_stream_last_message_timestamp_seconds: OptionalGauge,
     usage_dropped: Counter,
     usage_reported: Counter,
     usage_failed: Counter,
@@ -692,6 +736,7 @@ impl Metrics {
         let config_version = Gauge::default();
         let config_apply_failures = Family::default();
         let config_stream_connected = Gauge::default();
+        let config_stream_last_message_timestamp_seconds = OptionalGauge::new();
         let usage_dropped = Counter::default();
         let usage_reported = Counter::default();
         let usage_failed = Counter::default();
@@ -916,6 +961,11 @@ impl Metrics {
             config_stream_connected.clone(),
         );
         registry.register(
+            "lumewarp_config_stream_last_message_timestamp_seconds",
+            "Unix timestamp in seconds of the last control-plane config stream message",
+            config_stream_last_message_timestamp_seconds.clone(),
+        );
+        registry.register(
             "lumewarp_usage_events_dropped",
             "Usage events dropped because the report queue was full",
             usage_dropped.clone(),
@@ -1123,6 +1173,7 @@ impl Metrics {
             config_version,
             config_apply_failures,
             config_stream_connected,
+            config_stream_last_message_timestamp_seconds,
             usage_dropped,
             usage_reported,
             usage_failed,
@@ -1453,6 +1504,17 @@ impl Metrics {
 
     pub fn config_stream_connected(&self, connected: bool) {
         self.config_stream_connected.set(i64::from(connected));
+    }
+
+    pub fn record_config_stream_last_message(&self) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0.0, |d| d.as_secs_f64());
+        self.config_stream_last_message_timestamp_seconds.set(now);
+    }
+
+    pub fn clear_config_stream_last_message(&self) {
+        self.config_stream_last_message_timestamp_seconds.clear();
     }
 
     pub fn usage_dropped(&self) {
@@ -2454,5 +2516,38 @@ routers:
         crate::catalog::Drops::catalog_dropped(&metrics, "invalid");
         let text = metrics.encode(&InFlightRegistry::default()).unwrap();
         assert!(text.contains("lumewarp_mcp_catalog_reports_dropped_total{reason=\"invalid\"} 1"));
+    }
+
+    #[test]
+    fn config_stream_last_message_timestamp_series_lifecycle() {
+        let metrics = Metrics::new();
+        let sample_line = |text: &str| {
+            text.lines()
+                .find(|l| l.starts_with("lumewarp_config_stream_last_message_timestamp_seconds "))
+                .map(str::to_owned)
+        };
+
+        // Absent before any heartbeat-enabled Welcome (and in standalone YAML mode).
+        let text = metrics.encode(&InFlightRegistry::default()).unwrap();
+        assert_eq!(sample_line(&text), None, "series must be absent:\n{text}");
+
+        // Present with no labels once recorded.
+        metrics.record_config_stream_last_message();
+        let text = metrics.encode(&InFlightRegistry::default()).unwrap();
+        let line = sample_line(&text).expect("series must be present after recording");
+        let value: f64 = line
+            .strip_prefix("lumewarp_config_stream_last_message_timestamp_seconds ")
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(
+            value > 1_700_000_000.0,
+            "expected Unix seconds, got {value}"
+        );
+
+        // Removed if a later Welcome disables heartbeats (interval 0).
+        metrics.clear_config_stream_last_message();
+        let text = metrics.encode(&InFlightRegistry::default()).unwrap();
+        assert_eq!(sample_line(&text), None, "series must be removed:\n{text}");
     }
 }

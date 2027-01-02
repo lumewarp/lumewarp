@@ -99,7 +99,10 @@ type Conns = mpsc::UnboundedSender<Conn>;
 pub const WELCOME_GATEWAY_ID: &str = "fake-host-0123abcd";
 
 #[derive(Clone)]
-struct Svc(Conns);
+struct Svc {
+    conns: Conns,
+    heartbeat_interval_ms: u32,
+}
 
 impl NamedService for Svc {
     const NAME: &'static str = "lumewarp.config.v1.ConfigService";
@@ -113,14 +116,18 @@ impl Stream for Updates {
     }
 }
 
-struct StreamImpl(Conns);
+struct StreamImpl {
+    conns: Conns,
+    heartbeat_interval_ms: u32,
+}
 impl tonic::server::StreamingService<GatewayMessage> for StreamImpl {
     type Response = ConfigUpdate;
     type ResponseStream = Updates;
     type Future = BoxFuture<Response<Updates>, Status>;
 
     fn call(&mut self, request: Request<Streaming<GatewayMessage>>) -> Self::Future {
-        let conns = self.0.clone();
+        let conns = self.conns.clone();
+        let heartbeat_interval_ms = self.heartbeat_interval_ms;
         Box::pin(async move {
             let authorization = request
                 .metadata()
@@ -140,6 +147,7 @@ impl tonic::server::StreamingService<GatewayMessage> for StreamImpl {
             let _ = out_tx.send(Ok(ConfigUpdate {
                 update: Some(Update::Welcome(Welcome {
                     gateway_id: WELCOME_GATEWAY_ID.into(),
+                    heartbeat_interval_ms,
                 })),
                 target_digest: Vec::new(),
             }));
@@ -173,13 +181,22 @@ impl Service<http::Request<tonic::body::Body>> for Svc {
     }
 
     fn call(&mut self, req: http::Request<tonic::body::Body>) -> Self::Future {
-        let conns = self.0.clone();
+        let conns = self.conns.clone();
+        let heartbeat_interval_ms = self.heartbeat_interval_ms;
         Box::pin(async move {
             if req.uri().path() != "/lumewarp.config.v1.ConfigService/Stream" {
                 return Ok(Status::unimplemented("unknown method").into_http());
             }
             let mut grpc = tonic::server::Grpc::new(tonic_prost::ProstCodec::default());
-            Ok(grpc.streaming(StreamImpl(conns), req).await)
+            Ok(grpc
+                .streaming(
+                    StreamImpl {
+                        conns,
+                        heartbeat_interval_ms,
+                    },
+                    req,
+                )
+                .await)
         })
     }
 }
@@ -193,10 +210,18 @@ pub struct FakeCp {
 
 impl FakeCp {
     pub async fn start() -> Self {
-        Self::start_on(None).await
+        Self::start_with(None, 0).await
     }
 
     pub async fn start_on(addr: Option<SocketAddr>) -> Self {
+        Self::start_with(addr, 0).await
+    }
+
+    pub async fn start_with_heartbeat(heartbeat_interval_ms: u32) -> Self {
+        Self::start_with(None, heartbeat_interval_ms).await
+    }
+
+    async fn start_with(addr: Option<SocketAddr>, heartbeat_interval_ms: u32) -> Self {
         let listener = TcpListener::bind(addr.unwrap_or(([127, 0, 0, 1], 0).into()))
             .await
             .expect("bind fake control plane");
@@ -205,7 +230,10 @@ impl FakeCp {
         let (stop, stopped) = oneshot::channel::<()>();
         let task = tokio::spawn(async move {
             let _ = tonic::transport::Server::builder()
-                .add_service(Svc(tx))
+                .add_service(Svc {
+                    conns: tx,
+                    heartbeat_interval_ms,
+                })
                 .serve_with_incoming_shutdown(TcpListenerStream::new(listener), async {
                     let _ = stopped.await;
                 })

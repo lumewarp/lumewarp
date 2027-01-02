@@ -65,6 +65,8 @@ Admin UI 的呈現層全部是 shadcn/ui 元件（底層 Radix），版面用 Ta
 5. 最後一份成功快照寫到本地磁碟，control plane 掛掉仍可重啟服務。
 6. 回滾是 installation-wide：還原該版本的 catalog state，再依每個 zone 的資源重新編譯；不是只重播一個 zone 的舊快照。
 
+串流活性靠應用層 heartbeat：control plane 只對在 Hello 宣告 `stream_heartbeat` 的 gateway 送 `ConfigUpdate.heartbeat`（空訊息，不是版本、不 ACK／NACK，也不影響 ACK timeout），`Welcome.heartbeat_interval_ms` 告知間隔，0 表示這條串流不送。Gateway 的 watchdog 永遠開啟、沒有設定：連線到收到 Welcome 限 30 秒；間隔大於 0 時，3 個間隔（預設 45 秒）內收不到任何 control plane 訊息就結束 session，依正常 backoff 重連（保留 ACKed 版本作為 delta base，重連照例取得新 gateway id）。原因是 HTTP/2 keepalive 的 PING 由 L7 proxy 回應，半開串流原本會一直看似存活。舊 control plane 下 gateway 收到間隔 0、沒有 watchdog，活性只看斷線；舊 gateway 沒有 `stream_heartbeat`，control plane 不送 heartbeat。
+
 反方向：用量、token、花費、稽核由 gateway 非同步批次送出（OTLP / NATS），MVP 寫入 Postgres，之後換 ClickHouse。限流計數在 gateway 本地累加，設定 Redis 時背景每 100 ms 與 Redis 對帳（見「跨 gateway 共享限流與多個 gateway」）；預算由 control plane 從用量推導。
 
 另有 standalone 模式：gateway 直接讀同格式 YAML，不需 control plane（GitOps、本機開發）。
@@ -304,7 +306,7 @@ gateway 原生輸出 Prometheus `/metrics` 與（選用）OTLP traces；control 
 | `lumewarp_upstream_credential_missing` | upstream | 1 表示此 gateway 沒有該 upstream 的憑證而把它排除出路由（每次 config swap 重寫） |
 | `lumewarp_target_credential_missing` | kind（mcp／a2a）, target | 同上，對象是 MCP server／A2A agent |
 | `lumewarp_budget_guard_rejections_total`、`lumewarp_budget_guard_scopes` | `scope_kind`（org／team／member／service_account／other，只有 rejections） | 本機預算守門拒絕的請求數、追蹤中的預算 scope 數 |
-| `lumewarp_config_version`、`lumewarp_config_apply_failures_total` | gateway | 設定同步 |
+| `lumewarp_config_version`、`lumewarp_config_apply_failures_total`、`lumewarp_config_stream_connected`、`lumewarp_config_stream_last_message_timestamp_seconds` | gateway | 設定同步與串流活性；連線 gauge 在收到 `Welcome` 才變 1，最後訊息時間只在有 heartbeat 的串流存在（standalone YAML 與不送 heartbeat 的 control plane 沒有） |
 | `lumewarp_cp_compile_duration_seconds`、`lumewarp_cp_compile_failures_total` | — | 設定編譯（CP） |
 | `lumewarp_cp_config_version`、`lumewarp_cp_outbox_pending` | `zone` | 每個 zone 的最新發布版本與 outbox 積壓（CP） |
 | `lumewarp_cp_gateway_sessions`、`lumewarp_cp_gateway_acks_total` | `zone`；acks 另有 `result`（ack／nack） | config stream 連線與回覆（CP） |
@@ -326,7 +328,7 @@ gateway 原生輸出 Prometheus `/metrics` 與（選用）OTLP traces；control 
 
 `endpoint` metric label 的有界值為 `chat_completions`、`completions`、`responses`、`messages`、`embeddings`、`audio_transcriptions`、`audio_translations`、`decisions`、`systemone`、`vllm_rerank`、`vllm_v1_rerank`、`vllm_v2_rerank`、`vllm_score`、`vllm_v1_score`、`vllm_pooling`、`vllm_classify`、`vllm_tokenize`、`vllm_detokenize`，以及本地的 `models`、`healthz`、`metrics`、`other`；proxy dispatch、預先建立的上游 URI、usage 與 metrics 共用同一份 endpoint table。每個 model 只預建自身型別端點的 metric handles，不為其他型別擴增 series。
 
-LLM upstream auth 另輸出 `upstream_auth` span（upstream、plugin、method、result、cached）；`lumewarp_upstream_auth_total` 的 `cached` 代表 cache hit，`ok` 代表 WASM 回答。API key 級細節不進 metrics（避免標籤爆炸）。Alert：Helm chart 可選 ServiceMonitor（gateway admin port 與 control plane metrics port）；Prometheus 告警規則（`deploy/prometheus/rules.yaml`，27 條 alert、4 條 recording rule，附 promtool 測試）與五張 Grafana dashboard（`deploy/grafana/dashboards/`，Helm 可選安裝）；每個請求一條 OTel trace，接續 W3C `traceparent`。log 預設不記 prompt/response。錯誤的 `type` 欄位：401 `authentication_error`、403 `permission_error`、429 依碼分 `insufficient_quota`／`rate_limit_error`、502／504 `upstream_error`，408 與其他 5xx 為 `api_error`，其餘 4xx 為 `invalid_request_error`。
+LLM upstream auth 另輸出 `upstream_auth` span（upstream、plugin、method、result、cached）；`lumewarp_upstream_auth_total` 的 `cached` 代表 cache hit，`ok` 代表 WASM 回答。API key 級細節不進 metrics（避免標籤爆炸）。Alert：Helm chart 可選 ServiceMonitor（gateway admin port 與 control plane metrics port）；Prometheus 告警規則（`deploy/prometheus/rules.yaml`，32 條 alert、4 條 recording rule，附 promtool 測試）與五張 Grafana dashboard（`deploy/grafana/dashboards/`，Helm 可選安裝）；每個請求一條 OTel trace，接續 W3C `traceparent`。log 預設不記 prompt/response。錯誤的 `type` 欄位：401 `authentication_error`、403 `permission_error`、429 依碼分 `insufficient_quota`／`rate_limit_error`、502／504 `upstream_error`，408 與其他 5xx 為 `api_error`，其餘 4xx 為 `invalid_request_error`。
 
 ### Alertmanager、狀態橫幅與 incident（已實作）
 
@@ -383,6 +385,7 @@ Lumewarp 自己不判斷「壅塞」或「掛了」；那是 Prometheus 規則�
 - **預算守門。** 編譯器為每把 key 的 org／team／member／service account 層級（沒有 key 層級）發出 `EffectivePolicy.budget_scopes`（`BudgetScope{id, remaining_nano_usd, window_end_unix_ms}`，id 與限流 scope 相同）與 `Snapshot.budget_as_of_unix_ms`（讀花費前取的編譯時間）；`budget_guard` 只在 `Hello` 宣告，不列為必要 capability，舊 gateway 忽略欄位。Gateway 的 `budget.rs` 對每個 scope 累計 as_of 之後完成的 LLM 事件花費（請求路徑只有 atomic 加減），認證後、路由前檢查，超額回 429 `insufficient_quota`；以 as_of 前 3 秒起算（若本機仍有控制面尚未接受的用量，例如斷線後 spool 尚未重送完，則從其中最早一筆的完成時間起算）、每秒取樣，刻意偏向提早拒絕；帳本每秒寫入 `<state-dir>/budget-ledger`，重啟後保留。CP 離線時預算仍然成立。跨 gateway：沒有共享限流 Redis 時每個 gateway 各算一份（N 倍）；設定時由同一個背景同步以獨立腳本 `shared_limits/budget.lua` 共享，每個 scope 每月一個 hash `{lw:<ns>}:b:<window_end_ms>:<scope>`（TTL 到月底後 3 天），各 gateway 以 ledger 的 lineage id 為 field 寫入絕對累計與最多 16 個取樣，讀取端以同一個 as_of−3 秒基準計算其他 gateway 的增量（只會多算），每 max(同步間隔, 250 ms) 一次；同步間隔內 zone 最多超支約（gateway 數−1）× 一個間隔的花費；Redis 斷線 1 秒後退回各算一份。ledger 遺失會開新 lineage，舊 field 留到月底，該 gateway 當月先前的花費被重複計算（偏向提早拒絕）。新 gauge `lumewarp_shared_limits_budget_scopes`。
 - **憑證降級。** 壞掉的 `api_key_ref`、打不開的 sealed key、MCP／A2A 的 `secret_ref` 不再讓整個 zone 收到 `INVALID_CONFIG`：gateway 照常 ACK，只降級該 upstream／target，`Ack.warnings` 與 `Hello.warnings`（`ConfigWarning{kind, name, reason}`）回報，`Hello.visible_env` 回報可見的環境變數名稱。LLM 路由的 `model_eligible` 在嚴格與寬鬆兩階段都排除它，fallback 照常；全部排除回 503 `upstream_credential_missing`；MCP 直連 503、聚合端點略過該 server；A2A 在 grant 檢查後回 503 `CREDENTIAL_MISSING` 並自 `GET /a2a` 移除。指標 `lumewarp_upstream_credential_missing`／`lumewarp_target_credential_missing` 與告警 `LumewarpCredentialMissing`。Control plane（遷移 `0006`）在 `gateway_sessions` 存 `config_warnings`、`visible_env`，API 的 `credential_missing_gateways`／`credential_env_visible` 與 UI badge、編輯頁提示由此而來。Plugin `configure` 失敗仍是 `INVALID_CONFIG`；standalone YAML 模式仍在啟動時失敗。
 - **Stream idle timeout。** `server.stream_idle_timeout_ms`／`LUMEWARP_STREAM_IDLE_TIMEOUT_MS`（預設 300000，0 停用，env 優先，gateway 本機設定）限制 upstream 回應 body 相鄰兩個 frame 的間隔；套用於 LLM、MCP relay 與 A2A pump。逾時時 body 出錯、guards 釋放、usage `error_code=stream_idle_timeout`、`lumewarp_upstream_errors_total{kind="stream"}` 增加。
+- **Config stream 活性。** Control plane 對宣告 `stream_heartbeat` 的 gateway 每 `LUMEWARP_GRPC_HEARTBEAT_SECONDS`（預設 15，0 停用）送 `ConfigUpdate.heartbeat`，`Welcome.heartbeat_interval_ms` 告知間隔（0 = 不送）；heartbeat 不 ACK／NACK，不影響 ACK timeout。Gateway watchdog 永遠開啟：連線到 Welcome 限 30 秒，間隔大於 0 時 3 個間隔（預設 45 秒）內沒有任何 control plane 訊息就結束 session、依正常 backoff 重連（保留 base 得到 delta，重連取得新 gateway id）；`lumewarp_config_stream_connected` 在收到 Welcome 時才變 1。新 CP 配舊 gateway 不送 heartbeat；新 gateway 配舊 CP 收到間隔 0、沒有 watchdog。Gauge `lumewarp_config_stream_last_message_timestamp_seconds` 是最後一則 control plane 訊息的 Unix 時間，standalone YAML 與不送 heartbeat 的 CP 沒有這個序列；告警 `LumewarpConfigStreamStale`（超過 2 分鐘、for 2m、warning）。`LumewarpConfigVersionMismatch` 以 `lumewarp_gateway_info` 補上 gateway 的 zone，各 zone 與自己的 `lumewarp_cp_config_version` 比較，alert 帶 `zone` label。選用 `--config-stream-liveness-timeout-ms`／`LUMEWARP_CONFIG_STREAM_LIVENESS_TIMEOUT_MS`（預設 0 停用，standalone YAML 忽略）：超過該時間沒有存活證明，只有 admin listener 的 `/healthz`（9464，kubelet 探測的）回 503 `config_stream_stale`，client listener 的 `/healthz`（4000）與 `/readyz` 不變；存活證明是任何 control plane 訊息，或 CP 不送 heartbeat 時已建立的 session；從行程啟動開始計時，恢復後自行好轉。取捨：control plane 中斷期間每個 gateway 每 timeout 重啟一次，重啟切斷進行中的 SSE、MCP、A2A 串流並清掉記憶體中的限流、熔斷與 affinity 狀態，即使快取設定原本可繼續服務，因此預設關閉，建議 10 分鐘（600000）以上；Helm 值 `gateway.configStreamLivenessTimeoutMs`，Docker Compose 不會重啟 unhealthy 容器，timeout 只在 admin `/healthz` 顯示。Gateways 頁在 zone 沒有任何已連線 gateway 時顯示 `No gateway is connected to zone <name>.`。
 
 ### 跨 gateway 共享限流與多個 gateway
 
@@ -432,7 +435,7 @@ Lumewarp 自己不判斷「壅塞」或「掛了」；那是 Prometheus 規則�
 **可觀測性**
 
 - gateway 新指標見上表；control plane 在獨立 listener 輸出 `lumewarp_cp_*`。
-- 27 條告警規則（另有 4 條 recording rule）與 promtool 測試、五張 dashboard、Helm 可選 PrometheusRule／dashboard ConfigMap／兩個 ServiceMonitor。
+- 32 條告警規則（另有 4 條 recording rule）與 promtool 測試、五張 dashboard、Helm 可選 PrometheusRule／dashboard ConfigMap／兩個 ServiceMonitor。
 
 **驗收**
 

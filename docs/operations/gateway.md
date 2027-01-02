@@ -84,6 +84,7 @@ upstreams, routers, teams and keys (including `server.api_keys`) are ignored in 
 | `--shared-limits-namespace NAME` | `LUMEWARP_SHARED_LIMITS_NAMESPACE` | `--zone` in control-plane mode | Redis key namespace. Required with a URL in standalone mode; gateways share counters only when both the Redis endpoint and the namespace match. |
 | `--usage-spool-dir DIR` | `LUMEWARP_USAGE_SPOOL_DIR` | `<state-dir>/usage-spool` | Directory of the [usage spool](#usage-spool), created `0700`. Control-plane mode only; standalone mode has no usage reporting and ignores it with a warning. |
 | `--usage-spool-max-bytes N` | `LUMEWARP_USAGE_SPOOL_MAX_BYTES` | `1073741824` (1 GiB) | Size at which the spool drops the newest events; `0` is unlimited. |
+| `--config-stream-liveness-timeout-ms MS` | `LUMEWARP_CONFIG_STREAM_LIVENESS_TIMEOUT_MS` | `0` | Fail the admin `/healthz` with 503 `config_stream_stale` after this long without proof of a live config stream; `0` disables it and standalone YAML ignores it ([Config stream liveness](#config-stream-liveness)). |
 
 A minimal local config only needs the listeners:
 
@@ -161,6 +162,39 @@ upstream-auth plugin reads its secret from `LUMEWARP_PLUGIN_SECRET_<NAME>`. See
 - Reconnects use exponential backoff from 0.5 s to 30 s with full jitter.
   `lumewarp_config_stream_connected`, `lumewarp_config_version` and
   `lumewarp_config_apply_failures_total{code}` expose the stream state.
+
+### Config stream liveness
+
+The control plane sends an application-level heartbeat on the config stream when the gateway
+advertises `stream_heartbeat`, by default every 15 s; `Welcome.heartbeat_interval_ms` carries
+the interval and `0` means this stream receives none
+([protocol](../config-protocol.md#heartbeats-and-stream-liveness)). HTTP/2 keepalive alone
+does not prove the control plane is alive, because an L7 proxy answers the PING.
+
+- **Watchdog (always on, no setting).** Connecting and receiving `Welcome` must finish
+  within 30 s. With a heartbeat interval greater than 0, receiving no control-plane message
+  of any kind for three intervals (45 s by default) ends the session; the gateway reconnects
+  with the normal backoff and keeps its ACKed version as the delta base, and like every
+  reconnect it gets a new gateway id. `lumewarp_config_stream_connected` becomes `1` on
+  `Welcome`. With an old control plane (interval `0`) there is no watchdog and liveness
+  counts only disconnects.
+- **Gauge.** `lumewarp_config_stream_last_message_timestamp_seconds` is the Unix time of the
+  last control-plane message on the stream. It is absent in standalone YAML and when the
+  control plane sends no heartbeats; the `LumewarpConfigStreamStale` alert fires when it is
+  more than two minutes old.
+- **Opt-in liveness timeout.** `--config-stream-liveness-timeout-ms` /
+  `LUMEWARP_CONFIG_STREAM_LIVENESS_TIMEOUT_MS` (default `0`, off; ignored in standalone YAML)
+  makes the admin listener's `/healthz` (port 9464, the probe Kubernetes runs) answer 503
+  `config_stream_stale` once that long has passed without proof of a live stream. Proof is
+  any control-plane message, or an established session while the control plane sends no
+  heartbeats; the client listener's `/healthz` (port 4000) and `/readyz` do not change. The
+  time is counted from process start, and the gateway recovers by itself when proof arrives.
+
+  During a control-plane outage every gateway restarts once per timeout. A restart drops
+  in-flight SSE, MCP and A2A streams and resets in-memory limiter, circuit-breaker and
+  affinity state, although the cached config would have kept serving. That is why the
+  timeout is opt-in: leave it off, or set it to 10 minutes (`600000`) or more. In Docker
+  Compose it only shows on the admin `/healthz` ([Docker](./docker.md#operating-it)).
 
 ### A missing credential degrades one upstream
 

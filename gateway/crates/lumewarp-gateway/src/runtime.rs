@@ -157,6 +157,9 @@ pub struct Runtime {
     /// Atomic because a standalone YAML file is applied after construction when
     /// the environment did not override it; 0 disables the deadline.
     stream_idle_timeout_ms: AtomicU64,
+    /// Config-stream liveness tracker for the opt-in admin `/healthz` check;
+    /// disabled in standalone mode and never touched on the request path.
+    pub liveness: crate::config_stream::Liveness,
 }
 
 impl Runtime {
@@ -240,6 +243,7 @@ impl Runtime {
             balance: balance::Registry::default(),
             client: proxy::client(),
             stream_idle_timeout_ms: AtomicU64::new(stream_idle_timeout_ms),
+            liveness: crate::config_stream::Liveness::new(Duration::ZERO),
         })
     }
 

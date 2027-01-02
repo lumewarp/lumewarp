@@ -131,10 +131,16 @@ class Hello(_message.Message):
     def __init__(self, have_version: _Optional[int] = ..., gateway_version: _Optional[str] = ..., supported_capabilities: _Optional[_Iterable[str]] = ..., zone: _Optional[str] = ..., have_digest: _Optional[bytes] = ..., plugins: _Optional[_Iterable[_Union[PluginDescriptor, _Mapping]]] = ..., plugin_abi: _Optional[int] = ..., shared_limits: _Optional[_Union[SharedLimits, _Mapping]] = ..., hostname: _Optional[str] = ..., warnings: _Optional[_Iterable[_Union[ConfigWarning, _Mapping]]] = ..., visible_env: _Optional[_Iterable[str]] = ...) -> None: ...
 
 class Welcome(_message.Message):
-    __slots__ = ("gateway_id",)
+    __slots__ = ("gateway_id", "heartbeat_interval_ms")
     GATEWAY_ID_FIELD_NUMBER: _ClassVar[int]
+    HEARTBEAT_INTERVAL_MS_FIELD_NUMBER: _ClassVar[int]
     gateway_id: str
-    def __init__(self, gateway_id: _Optional[str] = ...) -> None: ...
+    heartbeat_interval_ms: int
+    def __init__(self, gateway_id: _Optional[str] = ..., heartbeat_interval_ms: _Optional[int] = ...) -> None: ...
+
+class Heartbeat(_message.Message):
+    __slots__ = ()
+    def __init__(self) -> None: ...
 
 class SharedLimits(_message.Message):
     __slots__ = ("enabled", "namespace")
@@ -245,18 +251,20 @@ class Nack(_message.Message):
     def __init__(self, version: _Optional[int] = ..., reason: _Optional[str] = ..., have_version: _Optional[int] = ..., code: _Optional[_Union[NackCode, str]] = ...) -> None: ...
 
 class ConfigUpdate(_message.Message):
-    __slots__ = ("full", "delta", "probe", "welcome", "target_digest")
+    __slots__ = ("full", "delta", "probe", "welcome", "heartbeat", "target_digest")
     FULL_FIELD_NUMBER: _ClassVar[int]
     DELTA_FIELD_NUMBER: _ClassVar[int]
     PROBE_FIELD_NUMBER: _ClassVar[int]
     WELCOME_FIELD_NUMBER: _ClassVar[int]
+    HEARTBEAT_FIELD_NUMBER: _ClassVar[int]
     TARGET_DIGEST_FIELD_NUMBER: _ClassVar[int]
     full: _snapshot_pb2.Snapshot
     delta: Delta
     probe: ProbeRequest
     welcome: Welcome
+    heartbeat: Heartbeat
     target_digest: bytes
-    def __init__(self, full: _Optional[_Union[_snapshot_pb2.Snapshot, _Mapping]] = ..., delta: _Optional[_Union[Delta, _Mapping]] = ..., probe: _Optional[_Union[ProbeRequest, _Mapping]] = ..., welcome: _Optional[_Union[Welcome, _Mapping]] = ..., target_digest: _Optional[bytes] = ...) -> None: ...
+    def __init__(self, full: _Optional[_Union[_snapshot_pb2.Snapshot, _Mapping]] = ..., delta: _Optional[_Union[Delta, _Mapping]] = ..., probe: _Optional[_Union[ProbeRequest, _Mapping]] = ..., welcome: _Optional[_Union[Welcome, _Mapping]] = ..., heartbeat: _Optional[_Union[Heartbeat, _Mapping]] = ..., target_digest: _Optional[bytes] = ...) -> None: ...
 
 class Delta(_message.Message):
     __slots__ = ("base_version", "version", "upsert_upstreams", "remove_upstreams", "upsert_models", "remove_models", "upsert_routers", "remove_routers", "upsert_api_keys", "remove_api_keys", "upsert_teams", "remove_teams", "created_at_unix_ms", "required_capabilities", "upsert_aliases", "remove_aliases", "upsert_mcp_servers", "remove_mcp_servers", "upsert_a2a_agents", "remove_a2a_agents", "budget_as_of_unix_ms", "upsert_guardrails", "remove_guardrails")

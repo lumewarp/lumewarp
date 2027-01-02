@@ -208,7 +208,8 @@ Config, credentials and usage delivery:
 | Alert | Fires when | For | Severity | Banner |
 | --- | --- | --- | --- | --- |
 | `LumewarpConfigStreamDisconnected` | A gateway has no config stream (standalone YAML excluded) | 5m | warning | admins |
-| `LumewarpConfigVersionMismatch` | A gateway has not converged to the control-plane version (YAML excluded) | 5m | warning | admins |
+| `LumewarpConfigStreamStale` | A gateway's config stream has received no control-plane message for over 2 minutes (standalone YAML and streams without heartbeats excluded) | 2m | warning | admins |
+| `LumewarpConfigVersionMismatch` | A gateway has not converged to its own zone's control-plane version (YAML excluded); carries the `zone` label | 5m | warning | admins |
 | `LumewarpConfigApplyFailures` | A gateway rejects config with any NACK code | 2m | warning | admins |
 | `LumewarpCredentialMissing` | An upstream, MCP server or A2A agent lacks its credential on a gateway | 2m | warning | `down` |
 | `LumewarpSharedLimitsFallback` | A gateway has counted limits per process for 2m | 2m | warning | admins |
@@ -239,8 +240,10 @@ MCP, A2A and plugins:
 | `LumewarpMCPDefinitionPendingReview` | New MCP definitions are waiting for review | 0m | warning | admins |
 | `LumewarpMCPCatalogReportsDiscarded` | MCP catalog reports are discarded | 5m | warning | admins |
 
-Preserve the `namespace`, `job` and `instance` scrape labels. Version comparison
-assumes one control-plane installation per namespace (no cross-installation joins).
+Preserve the `namespace`, `job` and `instance` scrape labels. Version comparison joins
+each gateway's zone from `lumewarp_gateway_info` and compares it with that zone's
+`lumewarp_cp_config_version`; it assumes one control-plane installation per namespace
+(no cross-installation joins).
 The gateway-down alert selects `up{job=~".*lumewarp.*gateway.*"}`, matching chart
 gateway Service names; custom scrape jobs must follow that naming or adjust the
 selector. Missing targets are not detected by `up == 0`; configure scrape target

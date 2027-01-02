@@ -251,3 +251,47 @@ test("credential warnings: a gateway lists its warnings, an upstream shows the b
   await expect(page.getByTestId("credential-missing")).toBeVisible();
   await expect(page.getByText("No connected gateway in this zone sees this environment variable.")).toBeVisible();
 });
+
+test("gateways: warns when no gateway is connected to the zone, unless one is connected or the list failed", async ({ page }) => {
+  await signIn(page);
+  const body = (await (await page.request.get("/api/v1/gateways?limit=200")).json()) as { items: GatewayRow[]; next_cursor: string | null };
+  const zonesBody = (await (await page.request.get("/api/v1/zones")).json()) as { items: { id: string; name: string }[] };
+  const namedZones = structuredClone(zonesBody);
+  const def = namedZones.items.find((z) => z.id === "default")!;
+  def.name = "Primary";
+  await page.route("**/api/v1/zones*", (route) => route.fulfill({ json: namedZones }));
+
+  // All rows disconnected: warns with the zone's display name, placed first ahead of other warnings.
+  const allDisconnected = structuredClone(body.items).map((g) => ({ ...g, connected: false }));
+  await routeGateways(page, body, allDisconnected);
+  await routeVersions(page, [{ version: 6, quarantined: true }]);
+  await page.goto("/gateways");
+  const warnings = page.getByTestId("gateway-warnings");
+  await expect(warnings.locator("li").first()).toHaveText("No gateway is connected to zone Primary.");
+  await expect(warnings).toContainText("Config v6 is quarantined and withheld from every gateway in this zone.");
+
+  // Empty list (no gateway has ever joined): warns with the zone's display name.
+  await routeVersions(page, [{ version: 6, quarantined: false }]);
+  await routeGateways(page, body, []);
+  await page.reload();
+  await expect(warnings.locator("li")).toHaveText(["No gateway is connected to zone Primary."]);
+
+  // One connected row beside a disconnected row: no warning.
+  const oneConnected = structuredClone(body.items);
+  const connected = oneConnected.find((g) => g.gateway_id === "e2e-gw")!;
+  const disconnected = oneConnected.find((g) => g.gateway_id === "e2e-gw-old")!;
+  connected.connected = true;
+  connected.last_nack_version = null;
+  disconnected.connected = false;
+  await routeGateways(page, body, [connected, disconnected]);
+  await page.reload();
+  await expect(page.getByTestId("gateway-e2e-gw")).toBeVisible();
+  await expect(warnings).toHaveCount(0);
+
+  // Failed list request: shows the error state and no "no gateway connected" warning.
+  await page.unroute("**/api/v1/gateways*");
+  await page.route("**/api/v1/gateways*", (route) => route.fulfill({ status: 500, json: { error: { code: "internal", message: "boom" } } }));
+  await page.reload();
+  await expect(page.getByRole("button", { name: "Retry" })).toBeVisible({ timeout: 10_000 });
+  await expect(warnings).toHaveCount(0);
+});

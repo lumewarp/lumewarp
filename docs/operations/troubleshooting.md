@@ -51,6 +51,28 @@ state is in `lumewarp_config_version`, `lumewarp_config_apply_failures_total{cod
 - **`lumewarp_config_stream_connected` is 0**: the gateway cannot reach the control plane's
   gRPC port, or its token was revoked.
 
+### New keys stay missing while the stream looks connected
+
+A half-open stream through an L7 proxy can look connected while no message from the control
+plane reaches the gateway. The control plane sends a heartbeat on streams whose gateway
+advertises `stream_heartbeat`; when none arrives for three intervals the gateway closes the
+stream and reconnects ([Config stream liveness](./gateway.md#config-stream-liveness)).
+
+1. Check `lumewarp_config_stream_last_message_timestamp_seconds` on the gateway: it is the
+   Unix time of the last control-plane message. It not advancing while config versions are
+   published means nothing is arriving; `LumewarpConfigStreamStale` fires after two minutes.
+   The series is absent when the control plane sends no heartbeats, so upgrade the control
+   plane too.
+2. Check the L7 proxy or load balancer path to the control-plane gRPC port: idle stream
+   timeouts, response buffering and HTTP/2 settings can hold or drop the stream. A proxy
+   that answers HTTP/2 PINGs keeps a half-open stream looking connected; only the
+   application-level heartbeat proves the control plane is reachable end to end.
+3. Check the control-plane gRPC service itself: its log and `lumewarp_cp_gateway_sessions`
+   show whether the session is alive there.
+4. If the zone has no connected gateway at all, the Gateways page warns
+   `No gateway is connected to zone <name>.`. A gateway that is behind may also be on an old
+   build without the watchdog: upgrade it.
+
 ### A stored upstream key does not open
 
 A missing or different `LUMEWARP_ENCRYPTION_KEY` does **not** NACK the version. The gateway

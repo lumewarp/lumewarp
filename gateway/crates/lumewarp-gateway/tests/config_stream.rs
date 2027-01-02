@@ -20,8 +20,8 @@ use http_body_util::Full;
 use hyper::Request;
 use lumewarp_proto::config::v1::{
     config_update::Update, gateway_message::Msg, Alias, ApiKey, ConfigUpdate, Delta,
-    EffectivePolicy, KeyStatus, Model, ModelType, NackCode, PluginKind, Router, RouterMember,
-    Snapshot, Upstream, UpstreamKind,
+    EffectivePolicy, Heartbeat, KeyStatus, Model, ModelType, NackCode, PluginKind, Router,
+    RouterMember, Snapshot, Upstream, UpstreamKind,
 };
 use prost::Message;
 use sha2::{Digest, Sha256};
@@ -1068,4 +1068,156 @@ async fn a_missing_credential_acks_with_warnings_and_degrades_only_that_upstream
     assert!(ack.warnings.is_empty());
     let (status, _) = chat(&gw2, "only_d").await;
     assert_eq!(status, 200);
+}
+
+#[tokio::test]
+async fn config_stream_heartbeat_advertised_and_watchdog_reconnects_with_base() {
+    let env = env();
+    let mut cp = FakeCp::start_with_heartbeat(400).await;
+    let gw = Gw::spawn(&cp.url(), &env.state, &env.work, "gw-hb");
+
+    let mut conn1 = cp.accept().await;
+    let h1 = hello(&mut conn1).await;
+    assert!(
+        h1.supported_capabilities
+            .iter()
+            .any(|c| c == "stream_heartbeat"),
+        "Hello must advertise stream_heartbeat: {:?}",
+        h1.supported_capabilities
+    );
+    conn1.send(full(snapshot(1, &[("k1", "secret-1")])));
+    assert_eq!(recv_ack(&mut conn1).await.version, 1);
+
+    let (status, text) = gw.get(gw.admin, "/metrics", None).await;
+    assert_eq!(status, 200);
+    assert!(
+        text.lines()
+            .any(|l| l.starts_with("lumewarp_config_stream_last_message_timestamp_seconds ")),
+        "last_message timestamp series must exist after heartbeat-enabled Welcome:\n{text}"
+    );
+
+    // Go silent past 3x400ms: the gateway must reconnect and keep its base for a delta.
+    let mut conn2 = cp.accept().await;
+    let h2 = hello(&mut conn2).await;
+    assert_eq!(h2.have_version, 1);
+    assert_eq!(h2.have_digest, digest(1));
+    drop((conn1, conn2, gw));
+}
+
+#[tokio::test]
+async fn config_stream_liveness_timeout_fails_admin_healthz_and_recovers() {
+    let env = env();
+    // Long heartbeat interval so the watchdog does not fire before the liveness check.
+    let mut cp = FakeCp::start_with_heartbeat(30_000).await;
+    let gw = Gw::spawn_with_env(
+        &cp.url(),
+        &env.state,
+        &env.work,
+        "gw-live",
+        &[("LUMEWARP_CONFIG_STREAM_LIVENESS_TIMEOUT_MS", "1500")],
+    );
+
+    let mut conn = cp.accept().await;
+    let _ = hello(&mut conn).await;
+    conn.send(full(snapshot(1, &[("k1", "secret-1")])));
+    assert_eq!(recv_ack(&mut conn).await.version, 1);
+
+    assert_eq!(gw.get(gw.admin, "/healthz", None).await.0, 200);
+    assert_eq!(gw.get(gw.addr, "/healthz", None).await.0, 200);
+    assert_eq!(gw.get(gw.admin, "/readyz", None).await.0, 200);
+
+    // Past the 1500 ms liveness timeout with no CP messages: admin /healthz is 503,
+    // main /healthz and admin /readyz stay 200.
+    tokio::time::sleep(Duration::from_millis(1800)).await;
+    let (status, body) = gw.get(gw.admin, "/healthz", None).await;
+    assert_eq!(status, 503, "{body}");
+    assert!(body.contains("config_stream_stale"), "{body}");
+    assert_eq!(gw.get(gw.addr, "/healthz", None).await.0, 200);
+    assert_eq!(gw.get(gw.admin, "/readyz", None).await.0, 200);
+
+    // A Heartbeat from the CP recovers admin /healthz.
+    conn.send(ConfigUpdate {
+        update: Some(Update::Heartbeat(Heartbeat {})),
+        target_digest: Vec::new(),
+    });
+    let recovered = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let (status, _) = gw.get(gw.admin, "/healthz", None).await;
+            if status == 200 {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert!(
+        recovered.is_ok(),
+        "admin /healthz did not recover after Heartbeat"
+    );
+    drop((conn, gw));
+}
+
+#[tokio::test]
+async fn config_stream_liveness_zero_setting_and_interval_zero_session_stay_healthy() {
+    let env1 = env();
+    // Case 1: interval-0 Welcome stays healthy while connected, and starts the
+    // liveness clock once the session ends.
+    let mut cp = FakeCp::start().await;
+    let gw = Gw::spawn_with_env(
+        &cp.url(),
+        &env1.state,
+        &env1.work,
+        "gw-int0",
+        &[("LUMEWARP_CONFIG_STREAM_LIVENESS_TIMEOUT_MS", "1500")],
+    );
+
+    let mut conn = cp.accept().await;
+    let _ = hello(&mut conn).await;
+    conn.send(full(snapshot(1, &[("k1", "secret-1")])));
+    assert_eq!(recv_ack(&mut conn).await.version, 1);
+
+    // Wait past the 1500 ms timeout while the interval-0 session stays open.
+    tokio::time::sleep(Duration::from_millis(1800)).await;
+    assert_eq!(gw.get(gw.admin, "/healthz", None).await.0, 200);
+    let (status, text) = gw.get(gw.admin, "/metrics", None).await;
+    assert_eq!(status, 200);
+    assert!(
+        !text
+            .lines()
+            .any(|l| l.starts_with("lumewarp_config_stream_last_message_timestamp_seconds ")),
+        "last_message series must be absent for interval 0:\n{text}"
+    );
+
+    // End the session and stop the CP so the gateway cannot reconnect; the clock starts now.
+    drop(conn);
+    cp.shutdown().await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let (status, body) = gw.get(gw.admin, "/healthz", None).await;
+            if status == 503 {
+                assert!(body.contains("config_stream_stale"), "{body}");
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("admin /healthz must fail once the interval-0 session has ended");
+    drop(gw);
+
+    // Case 2: liveness timeout 0 (disabled) never fails admin /healthz.
+    let env2 = env();
+    let mut cp2 = FakeCp::start_with_heartbeat(30_000).await;
+    let gw2 = Gw::spawn_with_env(
+        &cp2.url(),
+        &env2.state,
+        &env2.work,
+        "gw-off",
+        &[("LUMEWARP_CONFIG_STREAM_LIVENESS_TIMEOUT_MS", "0")],
+    );
+    let mut conn2 = cp2.accept().await;
+    let _ = hello(&mut conn2).await;
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    assert_eq!(gw2.get(gw2.admin, "/healthz", None).await.0, 200);
+    drop((conn2, gw2));
 }

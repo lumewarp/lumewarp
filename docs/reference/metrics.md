@@ -91,7 +91,8 @@ the whole process, so counters are never reset by a config change.
 | `lumewarp_config_version` | Gauge | None; active snapshot version, standalone YAML is `0`. |
 | `lumewarp_config_info` | Gauge | `source="yaml"`, `sha256` (first 12 lowercase hex characters of the YAML file hash); value `1`. Standalone mode only. |
 | `lumewarp_config_apply_failures_total` | Counter | `code` (`base_mismatch`, `invalid_config`, `unsupported_feature`, `persist_failed`, `unspecified`). |
-| `lumewarp_config_stream_connected` | Gauge | None; `1` while connected to the control plane. |
+| `lumewarp_config_stream_connected` | Gauge | None; `1` from the `Welcome` that opens a stream until the session ends, `0` otherwise (always `0` in standalone YAML). |
+| `lumewarp_config_stream_last_message_timestamp_seconds` | Gauge | None; Unix time of the last control-plane message on the stream. Absent in standalone YAML and when the control plane sends no heartbeats. |
 | `lumewarp_upstream_credential_missing` | Gauge | `upstream`; `1` while the gateway has no credential for the upstream and excludes it from routing, `0` otherwise. One series per configured upstream, rewritten at every config swap. |
 | `lumewarp_target_credential_missing` | Gauge | `kind` (`mcp`, `a2a`), `target`; `1` while an MCP server or A2A agent has no resolvable credential. |
 | `lumewarp_usage_capture_total` | Counter | `state` (`unspecified`, `reported`, `missing`, `partial`, `invalid`); metering gaps. |
@@ -108,7 +109,10 @@ The `lumewarp_shared_limits_*` series exist only when
 URL, namespace and interval carry the session-affinity override exchange;
 `lumewarp_session_affinity_sync_errors_total` exists only then too. The
 config-stream series move in control-plane mode; `lumewarp_config_info` is
-set only in standalone mode. Usage event counters, queue depth, the spool and budget-guard series move in
+set only in standalone mode. `lumewarp_config_stream_last_message_timestamp_seconds`
+exists only on streams that receive heartbeats (the gateway advertises
+`stream_heartbeat` and the control plane sends them; `Welcome.heartbeat_interval_ms`
+carries the interval). Usage event counters, queue depth, the spool and budget-guard series move in
 control-plane mode. Token and spend series move in both modes whenever the
 upstream reports usage; control-plane mode forces stream usage where the
 upstream supports it.
@@ -314,7 +318,10 @@ histogram_quantile(
 # Zones with uncompiled config changes
 lumewarp_cp_outbox_pending > 0
 
-# Gateways behind their zone's latest published version
-(lumewarp_config_version * on(namespace, instance) group_left(zone) lumewarp_gateway_info)
-  < on(zone) group_left() lumewarp_cp_config_version
+# Gateways behind their own zone's latest published version
+(lumewarp_config_version * on(namespace, instance) group_left(zone) max by (namespace, instance, zone) (lumewarp_gateway_info))
+  != on(namespace, zone) group_left max by (namespace, zone) (lumewarp_cp_config_version)
+
+# Seconds since the last control-plane message on each gateway stream
+time() - lumewarp_config_stream_last_message_timestamp_seconds
 ```

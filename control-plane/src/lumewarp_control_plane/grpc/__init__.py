@@ -943,8 +943,23 @@ class _ConfigService(config_service_pb2_grpc.ConfigServiceServicer):
             )
 
         async with self.registry.stream(identity, hello, peer_address(context.peer())) as state:
+            heartbeat_seconds = (
+                self.settings.grpc_heartbeat_seconds
+                if self.settings.grpc_heartbeat_seconds > 0
+                and "stream_heartbeat" in state.capabilities
+                else 0.0
+            )
+            heartbeat_interval_ms = (
+                max(1, round(heartbeat_seconds * 1000)) if heartbeat_seconds > 0 else 0
+            )
             yield config_service_pb2.ConfigUpdate(
-                welcome=config_service_pb2.Welcome(gateway_id=state.gateway_id)
+                welcome=config_service_pb2.Welcome(
+                    gateway_id=state.gateway_id,
+                    heartbeat_interval_ms=heartbeat_interval_ms,
+                )
+            )
+            next_heartbeat_at = (
+                time.monotonic() + heartbeat_seconds if heartbeat_seconds > 0 else None
             )
             update = await _desired_update(
                 state, self.settings, self.session_factory, self.registry
@@ -960,11 +975,21 @@ class _ConfigService(config_service_pb2_grpc.ConfigServiceServicer):
                     # One-off probes are independent of the config ACK state machine.
                     while state.probe_requests:
                         yield config_service_pb2.ConfigUpdate(probe=state.probe_requests.popleft())
+                    # Application-level liveness tick; independent of the ACK state machine
+                    # and checked on every iteration so frequent gateway messages cannot
+                    # starve it.
+                    if next_heartbeat_at is not None and time.monotonic() >= next_heartbeat_at:
+                        next_heartbeat_at = time.monotonic() + heartbeat_seconds
+                        yield config_service_pb2.ConfigUpdate(
+                            heartbeat=config_service_pb2.Heartbeat()
+                        )
                     if wake_task is None:
                         wake_task = asyncio.create_task(state.wake.wait())
                     pending = state.pending
                     now = time.monotonic()
                     deadlines = [_PUBLISH_POLL_SECONDS]
+                    if next_heartbeat_at is not None:
+                        deadlines.append(max(0.0, next_heartbeat_at - now))
                     if pending is not None:
                         if pending.retry_at is not None:
                             deadlines.append(max(0.0, pending.retry_at - now))

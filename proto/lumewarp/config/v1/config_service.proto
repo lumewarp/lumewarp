@@ -163,7 +163,14 @@ message Welcome {
   // [A-Za-z0-9._-]. Every stream gets a new id, a reconnect included; the
   // gateway puts it on its usage reports until the next Welcome.
   string gateway_id = 1;
+  // Interval in milliseconds between server-sent Heartbeat messages on this
+  // stream; 0 means this stream receives no heartbeats.
+  uint32 heartbeat_interval_ms = 2;
 }
+
+// Application-level liveness tick; never ACKed, not a config version, sent
+// only to a gateway that advertises capability `stream_heartbeat`.
+message Heartbeat {}
 
 // Rate-limit counting of one gateway, as Hello reports it.
 message SharedLimits {
@@ -306,6 +313,9 @@ message ConfigUpdate {
     ProbeRequest probe = 4;
     // Always the first message of a stream; never ACKed.
     Welcome welcome = 5;
+    // Application-level liveness tick; never ACKed, not a config version, sent
+    // only to a gateway that advertises capability `stream_heartbeat`.
+    Heartbeat heartbeat = 6;
   }
   // Control plane's digest of the resulting snapshot version (opaque to the
   // gateway: stored next to the snapshot and echoed in Hello.have_digest).

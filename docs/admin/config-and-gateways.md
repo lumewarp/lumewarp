@@ -56,6 +56,8 @@ format, the gateway flags and what a gateway needs to connect are in
 
 A warning above the table appears only when there is something to fix:
 
+- no gateway is connected to this zone (`No gateway is connected to zone <name>.`);
+  disconnected rows are history and raise no per-gateway warning;
 - connected gateways in this zone run different build versions;
 - connected gateways disagree on shared limits, each named with its namespace or "per gateway";
 - a connected gateway has an outstanding NACK, with its code and reason;

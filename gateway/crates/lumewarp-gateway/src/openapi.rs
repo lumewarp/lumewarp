@@ -545,8 +545,8 @@ fn healthz() -> Value {
         "tags": ["health"],
         "operationId": "healthz",
         "summary": "Liveness",
-        "description": "The process is serving HTTP. Upstreams are not probed. On both listeners.",
-        "responses": plain("`ok`", "text/plain"),
+        "description": "The process is serving HTTP. Upstreams are not probed. On both listeners; only the admin listener answers 503, when `--config-stream-liveness-timeout-ms` is set.",
+        "responses": with_errors(plain("`ok`", "text/plain"), &[Scope::Admin], &[503]),
     })
 }
 

@@ -176,6 +176,12 @@ class Settings(BaseSettings):
     max_snapshot_keys: int = 200_000
     grpc_max_message_bytes: int = 64 * MIB
     ack_timeout_seconds: float = 30.0
+    # Interval between application-level Heartbeat messages on config streams
+    # whose gateway advertises `stream_heartbeat`. 0 disables heartbeats.
+    # A gateway reconnects after three silent intervals, and a snapshot still in transfer
+    # counts as silence: keep three intervals at or above `ack_timeout_seconds`, or a slow
+    # transfer the ACK timeout allows is cut and repeated on every reconnect.
+    grpc_heartbeat_seconds: float = Field(default=15.0, ge=0, le=3600)
     config_versions_retained: int = 50
     # Usage ingestion keeps every key/request id IN-list under asyncpg's 32767-parameter cap.
     max_usage_batch_events: int = Field(default=10_000, ge=1, le=10_000)
